@@ -90,16 +90,17 @@ Dialog {
                 AppButton {
                     id: pitStopPause
                     objectName: "pitStopPause"
+                    focusPolicy: Qt.TabFocus
                     text: app.paused ? "Resume" : "Pause"
                     glyph: app.paused ? "play" : "pause"
-                    hint: (app.paused ? "Resume review" : "Pause review") + " (" + shortcuts.bindings.pause + ")"
+                    hint: (app.paused ? "Resume review" : "Pause review") + " (" + shortcuts.displayBindings.pause + ")"
                     enabled: dialog.inReview && !app.busy && !dialog.ui.pitStopToolOpen
                     onClicked: dialog.togglePause()
                 }
                 GlyphButton {
                     id: pitStopClose
                     glyph: "close"
-                    hint: "Close Review Pit Stop (Q, Esc)"
+                    hint: "Close Review Pit Stop (q, Esc)"
                     enabled: !app.busy && !dialog.ui.pitStopToolOpen
                     onClicked: dialog.requestClose()
                 }
@@ -114,7 +115,11 @@ Dialog {
                     Layout.minimumWidth: 0
                     spacing: 7
                     Label {
-                        text: dialog.card.deckName || ""
+                        text: dialog.ui.deckPath(dialog.card.deckId || "") || dialog.card.deckName || ""
+                        ToolTip.visible: pitStopDeckPath.truncated && deckPathHover.hovered
+                        ToolTip.text: text
+                        HoverHandler { id: deckPathHover }
+                        id: pitStopDeckPath
                         textFormat: Text.PlainText
                         color: Theme.inkMuted
                         font.pixelSize: 15
@@ -216,6 +221,7 @@ Dialog {
         }
     }
     function togglePause() {
+        if (pitStopPause.activeFocus) contentItem.forceActiveFocus()
         backgroundPaused = false
         toolPaused = false
         if (app.paused) app.resumeReview()
@@ -294,13 +300,14 @@ Dialog {
             onDismissRequested: dialog.requestClose()
         }
         Instantiator {
-            model: ["review", "gradeMissed", "gradePartial", "gradeHard", "gradeGood", "gradeEasy", "pause"]
+            model: ["review", "editReviewCard", "gradeMissed", "gradePartial", "gradeHard", "gradeGood", "gradeEasy", "pause"]
             delegate: Shortcut {
                 required property string modelData
                 sequence: shortcuts.bindings[modelData] || ""
                 autoRepeat: false
                 enabled: dialog.visible && dialog.activeFocus && dialog.inReview && !app.busy
                     && !dialog.ui.pitStopToolOpen && (!app.paused || modelData === "pause")
+                    && (modelData !== "editReviewCard" || app.answerRevealed)
                     && !dialog.isDismissSequence(shortcuts.bindings[modelData] || "")
                     && (modelData !== "review" || !(pitStopPause.activeFocus || pitStopClose.activeFocus
                         || pitStopHelp.activeFocus || pitStopGenerate.activeFocus || pitStopStudy.activeFocus || leaveButton.activeFocus))
@@ -308,6 +315,7 @@ Dialog {
                     switch (modelData) {
                     case "review": if (!app.answerRevealed) app.revealAnswer(); break
                     case "pause": dialog.togglePause(); break
+                    case "editReviewCard": dialog.ui.openCardEditor(app.currentCard.cardId || app.currentCard.id); break
                     case "gradePartial": if (app.answerRevealed) dialog.ui.openPartial(); break
                     case "gradeMissed": if (app.answerRevealed) app.grade(0); break
                     case "gradeHard": if (app.answerRevealed) app.grade(2); break

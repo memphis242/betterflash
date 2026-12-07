@@ -212,3 +212,6 @@ at the audit baseline and 1.404 seconds with shared patterns and the document
 cache. Repeating preparation with unchanged cards took 59 milliseconds. These
 are local measurements of short synthetic cards, not device-wide latency or
 memory guarantees.
+
+Click the active Library search icon to clear its query and return to the
+regular list. The deck search icon clears both deck-name and deck-content queries.

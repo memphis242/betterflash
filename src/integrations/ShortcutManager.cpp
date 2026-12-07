@@ -14,6 +14,7 @@ QVariantMap ShortcutManager::defaultBindings() {
         {QStringLiteral("newCard"), QStringLiteral("Ctrl+N")},
         {QStringLiteral("newDeck"), QStringLiteral("Ctrl+Shift+N")},
         {QStringLiteral("editCard"), QStringLiteral("Ctrl+E")},
+        {QStringLiteral("editReviewCard"), QStringLiteral("E")},
         {QStringLiteral("review"), QStringLiteral("Space")},
         {QStringLiteral("previousCard"), QStringLiteral("Left")},
         {QStringLiteral("nextCard"), QStringLiteral("Right")},
@@ -36,13 +37,26 @@ QVariantMap ShortcutManager::defaultBindings() {
         {QStringLiteral("saveCard"), QStringLiteral("Ctrl+S")}
     };
 }
+QVariantMap ShortcutManager::displayBindings() const {
+    QVariantMap display = m_bindings;
+    for (auto it = display.begin(); it != display.end(); ++it) {
+        QString key = it.value().toString();
+        if (!key.contains(QStringLiteral("Shift+")) && !key.isEmpty()
+            && key.back() >= QLatin1Char('A') && key.back() <= QLatin1Char('Z')
+            && (key.size() == 1 || key.at(key.size() - 2) == QLatin1Char('+'))) {
+            key[key.size() - 1] = key.back().toLower();
+            it.value() = key;
+        }
+    }
+    return display;
+}
 ShortcutManager::ShortcutManager(QObject *parent) : QObject(parent), m_bindings(defaultBindings()) {
     const QVariantMap stored = m_settings.value(QStringLiteral("keyboard/bindings")).toMap();
     for (auto it = stored.cbegin(); it != stored.cend(); ++it) {
         if (m_bindings.contains(it.key())) m_bindings[it.key()] = it.value();
     }
-    const QStringList historyActions = {QStringLiteral("undo"), QStringLiteral("redo"), QStringLiteral("redoAlternate")};
-    for (const QString &action : historyActions) {
+    const QStringList addedActions = {QStringLiteral("undo"), QStringLiteral("redo"), QStringLiteral("redoAlternate"), QStringLiteral("editReviewCard")};
+    for (const QString &action : addedActions) {
         if (stored.contains(action)) continue;
         const QString candidate = m_bindings.value(action).toString();
         bool used = false;

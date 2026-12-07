@@ -318,7 +318,7 @@ Dialog {
                             glyph: "edit"
                             primary: true
                             enabled: !!detail.card.id
-                            hint: "Edit this card (E)"
+                            hint: "Edit this card (e)"
                             onClicked: detail.requestEdit()
                         }
                         AppButton {

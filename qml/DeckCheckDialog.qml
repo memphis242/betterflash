@@ -181,7 +181,7 @@ Dialog {
             policyEnabled: !deckChecker.busy
             Layout.fillWidth: true
         }
-        ProgressBar {
+        ModelProgressBar {
             visible: dialog.started
             from: 0; to: Math.max(1, deckChecker.total); value: deckChecker.completed
             Layout.fillWidth: true

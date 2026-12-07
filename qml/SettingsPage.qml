@@ -286,8 +286,8 @@ Item {
                 Label {
                     text: settingsPage.voiceController.reviewMode === "always-on"
                         ? "Voice Control listens between utterances while it is enabled."
-                        : shortcuts.bindings.microphone
-                            ? "Press " + shortcuts.bindings.microphone + " to speak once. Press again to cancel."
+                        : shortcuts.displayBindings.microphone
+                            ? "Press " + shortcuts.displayBindings.microphone + " to speak once. Press again to cancel."
                             : "Assign a microphone shortcut in Settings > Key bindings."
                     color: Theme.inkMuted
                     font.pixelSize: 13
@@ -383,7 +383,7 @@ Item {
                             Layout.maximumWidth: settingsContent.width
                             maxBodyHeight: Math.max(180, settingsScroll.availableHeight - 110)
                             commands: settingsPage.ui.shortcutCommands
-                            bindings: shortcuts.bindings
+                            bindings: shortcuts.displayBindings
                             onCommandActivated: settingsPage.ui.openRebind(action)
                         }
                     }

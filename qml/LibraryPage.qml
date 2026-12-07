@@ -605,13 +605,24 @@ Item {
     }
 
     function toggleDeckSearch() {
-        if (!deckSearchVisible) focusDeckSearch()
-        else { deckSearchVisible = false; treeList.forceActiveFocus() }
+        if (!deckSearchVisible && !searchingDecks) {
+            focusDeckSearch()
+        } else {
+            deckSearchText = ""
+            deckContentSearchText = ""
+            deckSearchVisible = false
+            treeList.forceActiveFocus()
+        }
     }
     function toggleCardSearch() {
-        cardSearchVisible = !cardSearchVisible
-        if (cardSearchVisible) cardSearch.forceActiveFocus()
-        else focusCards()
+        if (!cardSearchVisible && !searchingCards) {
+            cardSearchVisible = true
+            cardSearch.forceActiveFocus()
+        } else {
+            ui.cardSearchText = ""
+            cardSearchVisible = false
+            focusCards()
+        }
     }
     function updateDeckSearch() {
         if (!searchReady) return
@@ -890,7 +901,7 @@ Item {
                     Item { Layout.fillWidth: true }
                     GlyphButton {
                         glyph: "search"; selected: library.searchingDecks || library.deckSearchVisible
-                        hint: (library.deckSearchVisible ? "Hide deck search" : "Show deck search") + " (" + shortcuts.bindings.deckSearch + ")"
+                        hint: (library.searchingDecks ? "Clear deck search" : library.deckSearchVisible ? "Hide deck search" : "Show deck search") + " (" + shortcuts.displayBindings.deckSearch + ")"
                         onClicked: library.toggleDeckSearch()
                     }
                     GlyphButton {
@@ -1231,7 +1242,7 @@ Item {
                         }
                         onClicked: ui.openCardEditor("")
                     }
-                    GlyphButton { glyph: "search"; selected: library.searchingCards || library.cardSearchVisible; hint: library.cardSearchVisible ? "Hide card search" : "Show card search"; onClicked: library.toggleCardSearch() }
+                    GlyphButton { glyph: "search"; selected: library.searchingCards || library.cardSearchVisible; hint: library.searchingCards ? "Clear card search" : library.cardSearchVisible ? "Hide card search" : "Show card search"; onClicked: library.toggleCardSearch() }
                     Row {
                         spacing: 8
                         GlyphButton {

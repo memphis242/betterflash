@@ -131,12 +131,13 @@ sequence so wall-clock changes cannot move a shown card ahead in the rotation.
 
 Press **Q** or **Escape** to dismiss the Pit Stop without grading.
 These keys apply only to the Pit Stop itself; dialogs opened from it retain
-their own input controls. Space retains its normal review binding, including within the Pit Stop.
+their own input controls. Space retains its normal review binding, including within the Pit Stop. Press
+**e** after revealing an answer to edit the active card.
 
 The popup shares the normal review card panel: the question remains visible,
 the large **Reveal answer** control reveals the answer below it, and the timer,
 rating buttons, and partial-recall adjustment use the normal presentation.
-The header shows the deck and tags, a labeled Pause/Resume button with its
+The header shows the full deck path and tags, a labeled Pause/Resume button with its
 play/pause icon, **Generate similar
 card**, and **Recall & study help**. The title's question-mark tooltip explains
 the feature and points to **Settings > Review** to disable it. The setting is

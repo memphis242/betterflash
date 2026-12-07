@@ -113,7 +113,7 @@ ColumnLayout {
                 objectName: "revealAnswer"
                 visible: !app.answerRevealed
                 text: "Reveal answer"
-                hint: shortcuts.bindings.review
+                hint: shortcuts.displayBindings.review
                 primary: false
                 Layout.fillWidth: true
                 Layout.preferredHeight: panel.viewportWidth < 600 ? 148 : 188
@@ -223,13 +223,13 @@ ColumnLayout {
                     Layout.preferredHeight: panel.viewportWidth < 600 ? 60 : 68
                     padding: 5
                     enabled: !app.paused && !app.busy
-                    hint: modelData.label + " recall (" + shortcuts.bindings[modelData.action] + ")"
+                    hint: modelData.label + " recall (" + shortcuts.displayBindings[modelData.action] + ")"
                     contentItem: Column {
                         spacing: 2
                         Label {
                             textFormat: Text.PlainText
                             width: parent.width
-                            text: shortcuts.bindings[modelData.action]
+                            text: shortcuts.displayBindings[modelData.action]
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
                             font.family: Theme.monoFont

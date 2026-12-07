@@ -380,7 +380,7 @@ Dialog {
                 font.bold: atomic.busy
                 Accessible.role: Accessible.StaticText
             }
-            ProgressBar {
+            ModelProgressBar {
                 objectName: "atomicProgress"
                 visible: atomic.busy
                 indeterminate: atomic.busy

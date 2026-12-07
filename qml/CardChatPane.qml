@@ -193,7 +193,7 @@ Item {
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
-        ProgressBar { visible: cardChat.busy; indeterminate: true; Layout.fillWidth: true }
+        ModelProgressBar { visible: cardChat.busy; indeterminate: true; Layout.fillWidth: true }
         Flow {
             visible: cardChat.busy
             Layout.fillWidth: true

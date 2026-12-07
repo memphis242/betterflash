@@ -218,7 +218,7 @@ Dialog {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                 }
-                ProgressBar {
+                ModelProgressBar {
                     visible: cardGenerator.busy
                     indeterminate: true
                     Layout.fillWidth: true

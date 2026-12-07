@@ -142,7 +142,7 @@ Dialog {
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
-        ProgressBar {
+        ModelProgressBar {
             visible: cardChecker.busy
             indeterminate: true
             Layout.fillWidth: true
@@ -211,6 +211,8 @@ Dialog {
                             Layout.fillWidth: true
                         }
                         TextEdit {
+                            id: summaryText
+                            ContextMenu.menu: TextEditingMenu { editor: summaryText }
                             text: dialog.report.summary || ""
                             textFormat: TextEdit.PlainText
                             readOnly: true
@@ -241,6 +243,8 @@ Dialog {
                             Layout.fillWidth: true
                         }
                         TextEdit {
+                            id: explanationText
+                            ContextMenu.menu: TextEditingMenu { editor: explanationText }
                             text: modelData.explanation + (modelData.suggestion ? "\n\nSuggested adjustment: " + modelData.suggestion : "")
                                 + ((modelData.sourceIds || []).length ? "\n\nSources: " + modelData.sourceIds.join(", ") : "")
                             textFormat: TextEdit.PlainText

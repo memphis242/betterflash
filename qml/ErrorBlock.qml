@@ -35,6 +35,7 @@ Rectangle {
         spacing: 8
         TextEdit {
             id: codeText
+            ContextMenu.menu: TextEditingMenu { editor: codeText }
             textFormat: TextEdit.PlainText
             text: block.displayCode
             visible: text.length > 0
@@ -53,6 +54,7 @@ Rectangle {
         }
         TextEdit {
             id: messageText
+            ContextMenu.menu: TextEditingMenu { editor: messageText }
             textFormat: TextEdit.PlainText
             font.pixelSize: block.textSize
             font.family: Theme.uiFont
@@ -71,6 +73,8 @@ Rectangle {
             Layout.preferredHeight: Math.max(contentHeight, font.pixelSize * 1.35)
         }
         TextEdit {
+            id: actionText
+            ContextMenu.menu: TextEditingMenu { editor: actionText }
             textFormat: TextEdit.PlainText
             text: block.displayAction
             visible: text.length > 0
@@ -101,6 +105,7 @@ Rectangle {
         }
         TextEdit {
             id: detailsText
+            ContextMenu.menu: TextEditingMenu { editor: detailsText }
             textFormat: TextEdit.PlainText
             text: block.details
             visible: block.expanded

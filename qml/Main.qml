@@ -264,6 +264,10 @@ ApplicationWindow {
             label: "Edit selected card"
         },
         {
+            action: "editReviewCard",
+            label: "Edit revealed review card"
+        },
+        {
             action: "review",
             label: "Reveal answer"
         },
@@ -869,7 +873,7 @@ ApplicationWindow {
     function escapeCardEditor() {
         if (!editorKeyboardContext() || !editingCardId || editingGeneratedCard || app.busy || media.busy) return
         if (editorEscapeDirty) {
-            editorExitHint = "Unsaved changes. Press " + (shortcuts.bindings.saveCard || "Ctrl+S")
+            editorExitHint = "Unsaved changes. Press " + (shortcuts.displayBindings.saveCard || "Ctrl+S")
                 + " to save and return to the card."
             return
         }
@@ -1087,6 +1091,8 @@ ApplicationWindow {
         if (modalOpen)
             return false
         switch (action) {
+        case "editReviewCard":
+            return page === 0 && !typing && app.reviewing && app.answerRevealed && !app.busy && !!app.currentCard.id
         case "review":
         case "previousCard":
         case "nextCard":
@@ -1142,6 +1148,7 @@ ApplicationWindow {
         case "newDeck":
             openDeckEditor("")
             break
+        case "editReviewCard":
         case "editCard":
             {
                 const id = page === 0 && app.currentCard.id ? (app.currentCard.cardId || app.currentCard.id) : selectedCardId
@@ -1212,6 +1219,7 @@ ApplicationWindow {
             postponeDialog.open()
             break
         case "pause":
+            review.releasePauseFocus()
             if (app.paused)
                 app.resumeReview()
             else
@@ -1356,7 +1364,7 @@ ApplicationWindow {
             GlyphButton {
                 objectName: "commandPaletteButton"
                 glyph: "keyboard"
-                hint: "Command palette (" + shortcuts.bindings.commandPalette + ")"
+                hint: "Command palette (" + shortcuts.displayBindings.commandPalette + ")"
                 onClicked: commandPalette.open()
             }
             AppButton {
@@ -1433,7 +1441,7 @@ ApplicationWindow {
             toggleVariant: 0
             toggleVisible: window.width >= 700
             currentIndex: window.page
-            bindings: shortcuts.bindings
+            bindings: shortcuts.displayBindings
             onToggleRequested: window.navCollapsed = !window.navCollapsed
             onPageRequested: index => window.page = index
         }
@@ -1581,7 +1589,7 @@ ApplicationWindow {
                         }
                         Label {
                             textFormat: Text.PlainText
-                            text: modelData.deck ? "Deck" : modelData.card ? "Card" : (shortcuts.bindings[modelData.action] || "")
+                            text: modelData.deck ? "Deck" : modelData.card ? "Card" : (shortcuts.displayBindings[modelData.action] || "")
                             color: Theme.inkMuted
                             font.family: Theme.monoFont
                             font.pixelSize: 11
@@ -2086,13 +2094,13 @@ ApplicationWindow {
                 }
                 GlyphButton {
                     glyph: "image"
-                    hint: "Insert image (" + shortcuts.bindings.editorImage + ")"
+                    hint: "Insert image (" + shortcuts.displayBindings.editorImage + ")"
                     enabled: editorTabs.currentIndex === 0 && !media.busy && !window.editorModelBusy
                     onClicked: chooseImage()
                 }
                 GlyphButton {
                     glyph: "eye-closed-lashes"
-                    hint: "Hide selected words (" + shortcuts.bindings.editorCloze + ")"
+                    hint: "Hide selected words (" + shortcuts.displayBindings.editorCloze + ")"
                     enabled: editorTabs.currentIndex === 0 && !window.editorModelBusy
                     onClicked: hideSelection()
                 }
@@ -2294,7 +2302,7 @@ ApplicationWindow {
             }
             Label {
                 textFormat: Text.PlainText
-                text: "Ctrl+Tab / Ctrl+Shift+Tab switches Source and Preview. " + shortcuts.bindings.editorSplit + " separates front and back or moves between them. " + shortcuts.bindings.editorCloze + " hides a selection."
+                text: "Ctrl+Tab / Ctrl+Shift+Tab switches Source and Preview. " + shortcuts.displayBindings.editorSplit + " separates front and back or moves between them. " + shortcuts.displayBindings.editorCloze + " hides a selection."
                 color: Theme.inkMuted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
@@ -2576,7 +2584,7 @@ ApplicationWindow {
                         objectName: "saveCard"
                         text: editorSavePending ? "Saving card..." : editingGeneratedCard ? "Accept generated card" : repairingStoredCard ? "Repair card" : "Save card"
                         primary: true
-                        hint: shortcuts.bindings.saveCard
+                        hint: shortcuts.displayBindings.saveCard
                         enabled: !media.busy && !editorSavePending && !editorModelBusy && !app.busy
                         onClicked: submitCard()
                     }
@@ -3574,7 +3582,7 @@ ApplicationWindow {
             readonly property bool historyShortcut: modelData === "undo" || modelData === "redo" || modelData === "redoAlternate"
             sequence: shortcuts.bindings[modelData] || ""
             context: Qt.WindowShortcut
-            autoRepeat: modelData !== "microphone" && !historyShortcut
+            autoRepeat: modelData !== "microphone" && modelData !== "pause" && modelData !== "editReviewCard" && !historyShortcut
             enabled: window.shortcutAllowed(modelData) && (!historyShortcut || !detailDialog.visible)
             onActivated: window.runAction(modelData)
         }
