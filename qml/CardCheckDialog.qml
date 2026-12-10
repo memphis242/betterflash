@@ -210,9 +210,9 @@ Dialog {
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
-                        TextEdit {
+                        ReportTextEdit {
                             id: summaryText
-                            ContextMenu.menu: TextEditingMenu { editor: summaryText }
+
                             text: dialog.report.summary || ""
                             textFormat: TextEdit.PlainText
                             readOnly: true
@@ -242,9 +242,9 @@ Dialog {
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
-                        TextEdit {
+                        ReportTextEdit {
                             id: explanationText
-                            ContextMenu.menu: TextEditingMenu { editor: explanationText }
+
                             text: modelData.explanation + (modelData.suggestion ? "\n\nSuggested adjustment: " + modelData.suggestion : "")
                                 + ((modelData.sourceIds || []).length ? "\n\nSources: " + modelData.sourceIds.join(", ") : "")
                             textFormat: TextEdit.PlainText

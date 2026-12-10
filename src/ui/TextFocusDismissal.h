@@ -8,6 +8,9 @@ class TextFocusDismissal final : public QObject {
 public:
     explicit TextFocusDismissal(QObject *parent = nullptr);
 
+signals:
+    void plainSpacePressed();
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 };

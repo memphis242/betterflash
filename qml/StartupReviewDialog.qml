@@ -17,6 +17,7 @@ Dialog {
     property int resultGrade: -1
     readonly property bool inReview: app.startupReviewActive && app.reviewing
         && app.currentCard.variantId === app.startupReviewCard.variantId
+    readonly property bool canRevealWithSpace: visible && activeFocus && inReview && !ui.pitStopToolOpen && !finishing
     readonly property bool unavailable: app.startupReviewActive && !inReview && !app.busy
     readonly property var card: inReview ? app.currentCard : app.startupReviewCard
     readonly property var tags: ReviewPresentation.cardTags(card)

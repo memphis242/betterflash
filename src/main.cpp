@@ -297,6 +297,7 @@ int main(int argc, char **argv) {
 #endif
     qmlRegisterType<MarkdownView>("BetterFlash.Native", 1, 0, "MarkdownView");
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("textFocusDismissal"), &textFocusDismissal);
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &app);
     engine.rootContext()->setContextProperty(QStringLiteral("actionHistory"), &actionHistory);
     engine.rootContext()->setContextProperty(QStringLiteral("voice"), &voice);

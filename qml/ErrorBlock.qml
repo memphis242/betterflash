@@ -33,9 +33,9 @@ Rectangle {
         id: content
         x: 12; y: 12; width: Math.max(0, parent.width - 24)
         spacing: 8
-        TextEdit {
+        ReportTextEdit {
             id: codeText
-            ContextMenu.menu: TextEditingMenu { editor: codeText }
+
             textFormat: TextEdit.PlainText
             text: block.displayCode
             visible: text.length > 0
@@ -52,9 +52,9 @@ Rectangle {
             selectedTextColor: Theme.ink
             Layout.preferredHeight: Math.max(contentHeight, font.pixelSize * 1.35)
         }
-        TextEdit {
+        ReportTextEdit {
             id: messageText
-            ContextMenu.menu: TextEditingMenu { editor: messageText }
+
             textFormat: TextEdit.PlainText
             font.pixelSize: block.textSize
             font.family: Theme.uiFont
@@ -72,9 +72,9 @@ Rectangle {
             selectedTextColor: Theme.ink
             Layout.preferredHeight: Math.max(contentHeight, font.pixelSize * 1.35)
         }
-        TextEdit {
+        ReportTextEdit {
             id: actionText
-            ContextMenu.menu: TextEditingMenu { editor: actionText }
+
             textFormat: TextEdit.PlainText
             text: block.displayAction
             visible: text.length > 0
@@ -103,9 +103,9 @@ Rectangle {
                 width: Math.min(implicitWidth, parent.width)
             }
         }
-        TextEdit {
+        ReportTextEdit {
             id: detailsText
-            ContextMenu.menu: TextEditingMenu { editor: detailsText }
+
             textFormat: TextEdit.PlainText
             text: block.details
             visible: block.expanded

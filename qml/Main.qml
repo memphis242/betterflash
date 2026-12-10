@@ -3575,6 +3575,15 @@ ApplicationWindow {
             window.showError(code, message, "")
         }
     }
+    Connections {
+        target: textFocusDismissal
+        function onPlainSpacePressed() {
+            if (!app.reviewing || app.paused || app.busy || app.answerRevealed || !app.currentCard.id)
+                return
+            if (app.startupReviewActive ? startupReviewDialog.canRevealWithSpace : window.page === 0 && !window.modalOpen)
+                app.revealAnswer()
+        }
+    }
     Instantiator {
         model: window.shortcutCommands.filter(c => c.action.indexOf("editor") !== 0 && c.action !== "saveCard").map(c => c.action)
         delegate: Shortcut {

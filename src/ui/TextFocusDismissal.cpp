@@ -3,6 +3,7 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QMouseEvent>
+#include <QKeyEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTouchEvent>
@@ -93,13 +94,31 @@ bool TextFocusDismissal::eventFilter(QObject *watched, QEvent *event)
     if (event == nullptr)
         return QObject::eventFilter(watched, event);
 
-    const bool isMousePress = event->type() == QEvent::MouseButtonPress;
-    const bool isTouchBegin = event->type() == QEvent::TouchBegin;
-    if (!isMousePress && !isTouchBegin)
-        return QObject::eventFilter(watched, event);
-
     QQuickWindow *const window = qobject_cast<QQuickWindow *>(watched);
     if (window == nullptr)
+        return QObject::eventFilter(watched, event);
+
+    const auto type = event->type();
+    if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress || type == QEvent::KeyRelease) {
+        const auto *const key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Space && key->modifiers() == Qt::NoModifier) {
+            QQuickItem *const editor = focusedEditor(window->activeFocusItem());
+            if (type == QEvent::ShortcutOverride) {
+                event->accept();
+                return true;
+            }
+            if (editor != nullptr && !editor->property("readOnly").toBool())
+                return false;
+            event->accept();
+            if (type == QEvent::KeyPress && !key->isAutoRepeat())
+                emit plainSpacePressed();
+            return true;
+        }
+    }
+
+    const bool isMousePress = type == QEvent::MouseButtonPress;
+    const bool isTouchBegin = type == QEvent::TouchBegin;
+    if (!isMousePress && !isTouchBegin)
         return QObject::eventFilter(watched, event);
 
     if (isMousePress) {
