@@ -30,6 +30,29 @@ Dialog {
         open()
     }
 
+    component PreviewShortcut: Shortcut {
+        context: Qt.WindowShortcut
+        autoRepeat: false
+    }
+    readonly property bool shortcutContext: visible && ui.popupOwnsKeyboardFocus(preview)
+        && !previewCardMenu.visible
+
+    PreviewShortcut {
+        sequence: "Shift+A"
+        enabled: preview.shortcutContext && addAnother.enabled
+        onActivated: addAnother.clicked()
+    }
+    PreviewShortcut {
+        sequence: "Shift+E"
+        enabled: preview.shortcutContext && editCard.enabled
+        onActivated: editCard.clicked()
+    }
+    PreviewShortcut {
+        sequence: "Q"
+        enabled: preview.shortcutContext
+        onActivated: preview.close()
+    }
+
     header: Item {
         implicitHeight: 64
         RowLayout {
@@ -76,7 +99,7 @@ Dialog {
             }
             GlyphButton {
                 glyph: "close"
-                hint: "Close card preview"
+                hint: "Close card preview (q or Esc)"
                 onClicked: preview.close()
             }
         }
@@ -131,8 +154,10 @@ Dialog {
     }
     footer: Flow {
         spacing: 10
-        AppButton { text: "Close"; onClicked: preview.close() }
+        AppButton { text: "Close"; hint: "q or Esc"; onClicked: preview.close() }
         AppButton {
+            id: editCard
+            hint: "Shift+E"
             objectName: "previewEditCard"
             text: "Edit card"
             enabled: !app.busy && !!preview.card.id
@@ -143,6 +168,8 @@ Dialog {
             }
         }
         AppButton {
+            id: addAnother
+            hint: "Shift+A"
             objectName: "previewAddAnotherCard"
             text: "Add another card"
             primary: true
