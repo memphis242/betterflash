@@ -15,6 +15,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSet>
+#include <QRegularExpression>
 #include <QtConcurrent>
 #include <cassert>
 #include <cmath>
@@ -24,6 +25,26 @@ namespace {
 inline constexpr qsizetype maxSyncImages = 64;
 inline constexpr qint64 maxResponseBytes = 32 * 1024 * 1024;
 static_assert(betterflash::model::maxMediaBytes >= betterflash::model::maxImageBytes);
+
+QString recovery(const int status, const QByteArray &body, const QString &fallback) {
+    const QString code = QJsonDocument::fromJson(body.left(16384)).object()
+        .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+    if (code == QStringLiteral("STORAGE_FULL"))
+        return QStringLiteral("Server storage is full. Free space on the server and retry. Keep your local collection.");
+    if (code == QStringLiteral("STORAGE_QUOTA"))
+        return QStringLiteral("The account reached its storage limit. Ask the administrator to raise the database or attachment limit, then retry.");
+    if (code == QStringLiteral("COLLECTION_MISMATCH"))
+        return QStringLiteral("This account has a different collection. Restore the original account or server backup before syncing.");
+    switch (status) {
+    case 0: return QStringLiteral("Cannot reach the sync service. Check the VPN, server address and TLS certificate, then retry.");
+    case 429:
+    case 503: return QStringLiteral("Sync is temporarily unavailable. Wait a few seconds and retry. If this persists, check server readiness and logs.");
+    case 507: return QStringLiteral("Server storage is full. Free space on the server and retry. Keep your local collection.");
+    case 500: return QStringLiteral("The server could not finish this operation. Check the request ID in Details against the server log before retrying.");
+    case 426: return QStringLiteral("Upgrade the sync server and all devices to compatible versions before retrying.");
+    default: return fallback;
+    }
+}
 
 QString normalizedEndpoint(const QString &endpoint) {
     const QString value = endpoint.trimmed();
@@ -219,7 +240,9 @@ QString SyncController::responseDetail(const QNetworkReply *reply, const QByteAr
         network = log->redact(network);
     }
     const bool truncated = response.size() > 16000 || body.size() > 16000;
-    if (truncated) response = QStringLiteral("(omitted because the response exceeds the display limit)");
+    const QString id = QString::fromLatin1(reply->rawHeader("X-Request-ID"));
+    static const QRegularExpression requestId(QStringLiteral("^[a-f0-9]{32}$"));
+    if (requestId.match(id).hasMatch()) network = QStringLiteral("Request ID: ") + id + QLatin1Char('\n') + network;
     return QStringLiteral("Endpoint: %1\nHTTP status: %2\nNetwork: %3\nResponse body%4:\n%5")
         .arg(reply->url().toString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment))
         .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt())
@@ -312,9 +335,9 @@ void SyncController::identifyCollection() {
         const QByteArray body = reply->readAll();
         reply->deleteLater();
         if (!success) {
-            fail(QStringLiteral("SYNC_IDENTITY"), status == 401 || status == 403
+            fail(QStringLiteral("SYNC_IDENTITY"), recovery(status, body, status == 401 || status == 403
                 ? QStringLiteral("Check your sync access token.")
-                : QStringLiteral("Cannot identify this sync collection. Check the connection and server response, then retry."), responseDetail(reply, body));
+                : QStringLiteral("Cannot identify this sync collection. Check the connection and server response, then retry.")), responseDetail(reply, body));
             return;
         }
         const QJsonDocument document = QJsonDocument::fromJson(body);
@@ -379,8 +402,8 @@ void SyncController::uploadNext() {
         const QByteArray body = success ? QByteArray() : reply->read(16385);
         reply->deleteLater();
         if (!success) { fail(QStringLiteral("SYNC_IMAGE_UPLOAD_%1").arg(status),
-            status == 401 || status == 403 ? QStringLiteral("The sync server denied image upload. Check your sync access token.")
-                                         : QStringLiteral("The sync server could not accept an image. Check the server response and retry."),
+            recovery(status, body, status == 401 || status == 403 ? QStringLiteral("The sync server denied image upload. Check your sync access token.")
+                                         : QStringLiteral("The sync server could not accept an image. Check the server response and retry.")),
             responseDetail(reply, body)); return; }
         uploadNext();
     });
@@ -414,7 +437,7 @@ void SyncController::postBatch() {
             const QString message = httpStatus == 401 || httpStatus == 403
                 ? QStringLiteral("The sync server denied access. Check your sync access token.")
                 : QStringLiteral("The sync server could not complete the request. Check the server response, then try again.");
-            fail(QStringLiteral("SYNC_HTTP_%1").arg(httpStatus), message, responseDetail(reply, body)); return;
+            fail(QStringLiteral("SYNC_HTTP_%1").arg(httpStatus), recovery(httpStatus, body, message), responseDetail(reply, body)); return;
         }
         if (body.size() > maxResponseBytes) {
             fail(QStringLiteral("SYNC_RESPONSE_LIMIT"), QStringLiteral("The server returned an oversized sync page. Update the server or try again.")); return;
@@ -504,8 +527,8 @@ void SyncController::downloadNext() {
         reply->deleteLater();
         if (!success) {
             fail(QStringLiteral("SYNC_IMAGE_DOWNLOAD_%1").arg(status),
-                status == 401 || status == 403 ? QStringLiteral("The sync server denied image download. Check your sync access token.")
-                    : QStringLiteral("The sync server could not provide an image. Check the server response and retry."),
+                recovery(status, bytes, status == 401 || status == 403 ? QStringLiteral("The sync server denied image download. Check your sync access token.")
+                    : QStringLiteral("The sync server could not provide an image. Check the server response and retry.")),
                 responseDetail(reply, bytes.left(16385))); return;
         }
         if (bytes.isEmpty() || bytes.size() > betterflash::model::maxImageBytes) {

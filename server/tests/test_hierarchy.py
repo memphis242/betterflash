@@ -153,8 +153,11 @@ class HierarchyTests(unittest.TestCase):
                   self.event(second, "", device, "latest")]
         with closing(sqlite3.connect(path)) as database, database:
             database.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT UNIQUE NOT NULL,device_id TEXT NOT NULL,event_json TEXT NOT NULL,created_at TEXT NOT NULL)")
+            database.execute("CREATE TABLE server_metadata(collection_id TEXT NOT NULL)")
+            database.execute("INSERT INTO server_metadata VALUES(?)", (str(uuid4()),))
             database.executemany("INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
                                  [(event["id"], device, json.dumps(event, separators=(",", ":"), sort_keys=True), event["createdAt"]) for event in events])
+        (root / "legacy-media").mkdir()
         store = main.Store(path, root / "legacy-media")
         with closing(store.connect()) as database:
             self.assertEqual(database.execute("SELECT COUNT(*) FROM events").fetchone()[0], 3)

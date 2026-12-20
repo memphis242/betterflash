@@ -553,5 +553,68 @@ class GraduationTests(unittest.TestCase):
         self.assertEqual(response["contentConflictCount"], 0)
 
 
+    def test_replay_history_ownership_and_card_lifecycle(self):
+        with closing(self.store.connect()) as database:
+            phase = main.GraduationProjection(database, self.store.collection_id, main.validate_event,
+                                               main.stored_instant, main.ProtocolError, replay=True)
+            phase.initialize()
+            phase.known_cards.add(self.card['id'])
+            phase.deleted_decks.add(self.deck['id'])
+            event = self.event(self.pc, 'history.apply', {'changes': [
+                {'entity': 'deck', 'id': self.deck['id'], 'after': self.deck},
+                {'entity': 'card', 'id': self.card['id'], 'after': self.card},
+                {'entity': 'variant', 'id': self.variant['id'], 'after': self.variant},
+                {'entity': 'owner', 'id': self.variant['id'], 'after': {'reviewId': 'review-owner'}}]})
+            _, barriers = phase.consume(event, 700)
+            self.assertIn(self.variant['id'], barriers)
+            self.assertEqual(phase.head(self.variant['id'])['owner'], 'review-owner')
+            self.assertNotIn(self.deck['id'], phase.deleted_decks)
+            context = self.event(self.pc, 'history.apply', {'changes': [
+                {'entity': 'variant', 'id': self.variant['id'], 'after': self.variant, 'contextOnly': True},
+                {'entity': 'owner', 'id': self.variant['id'], 'after': None, 'contextOnly': True}]})
+            phase.consume(context, 701)
+            self.assertEqual(phase.head(self.variant['id'])['owner'], 'review-owner')
+            deletion = self.event(self.pc, 'history.apply', {'changes': [
+                {'entity': 'card', 'id': self.card['id'], 'after': None}]})
+            _, barriers = phase.consume(deletion, 702)
+            self.assertIn(self.variant['id'], barriers)
+            self.assertIsNone(phase.head(self.variant['id']))
+            phase.consume(context, 703)
+            self.assertIsNone(phase.head(self.variant['id']))
+            database.rollback()
+
+    def test_projection_delete_and_restore_paths(self):
+        with closing(self.store.connect()) as database:
+            phase = main.GraduationProjection(database, self.store.collection_id, main.validate_event,
+                                               main.stored_instant, main.ProtocolError, replay=True)
+            phase.initialize()
+            phase.deleted_decks.add(self.deck['id'])
+            phase.consume(self.event(self.pc, 'deck.upsert', {'deck': self.deck, 'restore': True}), 710)
+            self.assertNotIn(self.deck['id'], phase.deleted_decks)
+            phase.known_cards.add(self.card['id'])
+            phase.consume(self.event(self.pc, 'history.apply', {'changes': [
+                {'entity': 'variant', 'id': self.variant['id'], 'after': None}]}), 711)
+            self.assertIsNone(phase.head(self.variant['id']))
+            phase.deleted_cards.add(self.card['id'])
+            event = self.event(self.pc, 'card.upsert', {'card': self.card, 'variants': [self.variant]})
+            phase.consume(event, 712)
+            self.assertIsNone(phase.head(self.variant['id']))
+            review = self.review(self.pc, True, 4)
+            phase.consume(review, 713)
+            self.assertIsNone(phase.head(self.variant['id']))
+            database.rollback()
+
+    def test_duplicate_graduation_resolution_is_rejected(self):
+        with closing(self.store.connect()) as database:
+            phase = main.GraduationProjection(database, self.store.collection_id, main.validate_event,
+                                               main.stored_instant, main.ProtocolError)
+            phase.initialize()
+            event = self.event(self.pc, 'variant.upsert', {'variant': self.variant})
+            database.execute('INSERT INTO graduation_resolutions VALUES (?, ?)', (event['id'], 12345))
+            with self.assertRaisesRegex(main.ProtocolError, 'already references sequence 12345'):
+                phase.append_repair(event, {})
+            database.rollback()
+
+
 if __name__ == "__main__":
     unittest.main()

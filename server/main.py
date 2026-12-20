@@ -2,7 +2,9 @@
 """Private account event and attachment transport for BetterFlash."""
 
 import argparse
-from contextlib import closing
+import errno
+import time
+from contextlib import closing, ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -16,6 +18,7 @@ import re
 import sqlite3
 import socket
 import stat
+import sys
 import tempfile
 import threading
 import unicodedata
@@ -25,9 +28,18 @@ try:
     from PIL import Image, UnidentifiedImageError, features
 except ImportError:
     raise SystemExit("SYNC_IMAGE_DECODER: Install python3-pillow (Fedora) or python3-pil (Debian) before starting the server.") from None
-if not features.check("jpg") or not features.check("webp"):
-    raise SystemExit("SYNC_IMAGE_DECODER: Install Pillow with JPEG and WebP decoding support before starting the server.")
+Image.init()
+if not features.check("jpg") or not features.check("webp") or not {"PNG", "GIF"}.issubset(Image.OPEN):
+    raise SystemExit("SYNC_IMAGE_DECODER: Install Pillow with PNG, GIF, JPEG and WebP decoding support before starting the server.")
 from types import MappingProxyType
+
+if __package__:
+    from . import diagnostics, storage
+    from .budget import StorageBudget
+else:
+    import diagnostics
+    import storage
+    from budget import StorageBudget
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
 
@@ -80,7 +92,7 @@ class Conflict(ProtocolError):
 class Accounts:
     """Immutable account credentials and stores loaded before serving requests."""
 
-    def __init__(self, path, data_dir):
+    def __init__(self, path, data_dir, *, initialize=True, journal_mode="WAL", locks=None):
         try:
             with Path(path).open("rb") as source:
                 document = decode_json(source.read())
@@ -90,11 +102,13 @@ class Accounts:
             raise SystemExit("SYNC_ACCOUNTS: The accounts file must contain only an accounts array.")
         root = Path(data_dir).resolve()
         stores, digests = {}, {}
+        pending = []
+        seen_ids, seen_tokens = set(), set()
         for account in document["accounts"]:
             if not isinstance(account, dict) or set(account) != {"id", "tokenSha256"}:
                 raise SystemExit("SYNC_ACCOUNTS: Each account must contain only id and tokenSha256.")
             account_id = account["id"]
-            if not valid_uuid(account_id) or account_id in stores:
+            if not valid_uuid(account_id) or account_id in seen_ids:
                 raise SystemExit("SYNC_ACCOUNTS: Account identifiers must be unique canonical UUIDs.")
             account_digests = account["tokenSha256"]
             if (not isinstance(account_digests, list)
@@ -102,10 +116,23 @@ class Accounts:
                            for digest in account_digests)
                     or len(set(account_digests)) != len(account_digests)):
                 raise SystemExit("SYNC_ACCOUNTS: Token digests must be unique lowercase SHA-256 values; an empty list disables access.")
-            if any(digest in digests for digest in account_digests):
+            if seen_tokens.intersection(account_digests):
                 raise SystemExit("SYNC_ACCOUNTS: Token digests must identify only one account.")
+            seen_ids.add(account_id)
+            seen_tokens.update(account_digests)
+            pending.append((account_id, account_digests))
+        for account_id, _ in pending:
             account_root = root / account_id
-            store = Store(account_root / "collection.sqlite3", account_root / "media")
+            database_path, media_path = account_root / "collection.sqlite3", account_root / "media"
+            if database_path.exists() or media_path.exists() or not initialize:
+                storage.require_existing(database_path, media_path)
+        for account_id, account_digests in pending:
+            account_root = root / account_id
+            if locks is not None:
+                if initialize:
+                    account_root.mkdir(parents=True, exist_ok=True)
+                locks.enter_context(storage.exclusive(account_root))
+            store = Store(account_root / "collection.sqlite3", account_root / "media", initialize=initialize, journal_mode=journal_mode)
             stores[account_id] = store
             for digest in account_digests:
                 digests[digest] = store
@@ -468,8 +495,6 @@ def validate_payload(kind, payload):
         case "review.add" | "review.correct":
             review = payload.get("review")
             validate_review(review)
-            if "historyOnly" in payload and type(payload["historyOnly"]) is not bool:
-                raise ProtocolError("INVALID_EVENT", "historyOnly must be a boolean.")
             if kind == "review.correct" and payload.get("historyOnly", False):
                 raise ProtocolError("INVALID_EVENT", "A review correction must include its schedule.")
             if not payload.get("historyOnly", False):
@@ -577,7 +602,12 @@ def valid_media_bytes(name, data):
 
 
 class Store:
-    def __init__(self, path, media):
+    def __init__(self, path, media, *, initialize=True, journal_mode="WAL"):
+        existing = Path(path).exists()
+        if existing or not initialize:
+            storage.require_existing(path, media)
+        elif Path(media).exists():
+            raise SystemExit(f"SYNC_STORAGE: Partial storage at {path} or {media}. Preserve and restore both before initializing.")
         self.path = str(path)
         self.request_slots = threading.BoundedSemaphore(ACCOUNT_WORKERS)
         self._validated_media = {}
@@ -585,8 +615,13 @@ class Store:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.media = Path(media).resolve()
         self.media.mkdir(parents=True, exist_ok=True)
+        if initialize and not existing:
+            with closing(sqlite3.connect(self.path)):
+                pass
         with closing(self.connect()) as database:
-            database.execute("PRAGMA journal_mode=WAL")
+            actual_journal = database.execute("PRAGMA journal_mode=" + journal_mode).fetchone()[0]
+            if actual_journal.upper() != journal_mode:
+                raise SystemExit(f"SYNC_STORAGE: Cannot set {journal_mode} journal mode for {path}; SQLite selected {actual_journal}. Stop other database users and retry.")
             database.execute("CREATE TABLE IF NOT EXISTS events("
                              "seq INTEGER PRIMARY KEY AUTOINCREMENT,"
                              "event_id TEXT UNIQUE NOT NULL,device_id TEXT NOT NULL,"
@@ -610,6 +645,8 @@ class Store:
             metadata_rows = database.execute("SELECT collection_id FROM server_metadata").fetchall()
             if len(metadata_rows) > 1:
                 raise ProtocolError("STORAGE_ERROR", "The server collection metadata is not unique.", 500)
+            if not metadata_rows and existing:
+                raise ProtocolError("STORAGE_ERROR", "Collection identity disappeared. Stop sync and restore storage.", 500)
             if not metadata_rows:
                 collection_id = str(uuid4())
                 database.execute("INSERT INTO server_metadata(collection_id) VALUES(?)", (collection_id,))
@@ -696,9 +733,10 @@ class Store:
             except BaseException:
                 database.rollback()
                 raise
+        self.budget = StorageBudget(self.media)
 
     def connect(self):
-        database = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        database = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=rw", uri=True, timeout=15, isolation_level=None)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA synchronous=FULL")
         return database
@@ -959,8 +997,11 @@ class Store:
         for name in event_media(event):
             try:
                 metadata = (self.media / name).lstat()
-            except OSError:
-                raise ProtocolError("MEDIA_MISSING", "Upload the referenced image before sending its card.", 422) from None
+            except OSError as failure:
+                if failure.errno == errno.ENOENT:
+                    raise ProtocolError("MEDIA_MISSING", "Upload the referenced image before sending its card.", 422) from failure
+                diagnostics.record(40, "media_stat_failed", **diagnostics.cause(failure))
+                raise ProtocolError("MEDIA_STORAGE", "Cannot inspect server attachment storage. Check server logs.", 500) from failure
             if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= MEDIA_LIMIT:
                 raise ProtocolError("MEDIA_STORAGE", "A referenced image is missing or invalid. Restore the server media file.", 422)
             signature = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
@@ -976,8 +1017,9 @@ class Store:
                         data = source.read(MEDIA_LIMIT + 1)
                     if hashlib.sha256(data).hexdigest() != name.split(".")[0] or not valid_media_bytes(name, data):
                         raise ProtocolError("MEDIA_INVALID", "A referenced attachment is invalid. Restore valid media or recover this collection from a trusted backup.", 422)
-                except OSError:
-                    raise ProtocolError("MEDIA_STORAGE", "Cannot validate a referenced attachment. Restore the server media file.", 422) from None
+                except OSError as failure:
+                    diagnostics.record(40, "media_validation_failed", **diagnostics.cause(failure))
+                    raise ProtocolError("MEDIA_STORAGE", "Cannot validate server attachment storage. Check server logs.", 500) from failure
                 with self._media_validation_lock:
                     if len(self._validated_media) >= 256:
                         del self._validated_media[next(iter(self._validated_media))]
@@ -986,6 +1028,9 @@ class Store:
         if len(result) > PAGE_MEDIA_COUNT or sum(result.values()) > PAGE_MEDIA_LIMIT:
             raise ProtocolError("MEDIA_EVENT_LIMIT", "A card can reference at most 64 images and 64 MiB of attached data.", 413)
         return result
+
+    def media_budget(self, target, size):
+        return self.budget.upload(target, size, ProtocolError)
 
     def sync(self, body):
         if not isinstance(body, dict) or not valid_uuid(body.get("deviceId")):
@@ -1006,6 +1051,7 @@ class Store:
             try:
                 phase = GraduationProjection(database, self.collection_id, validate_event, stored_instant, ProtocolError)
                 latest = database.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
+                initial_latest = latest
                 if cursor < 0 or cursor > latest:
                     raise ProtocolError("INVALID_CURSOR", "The cursor is outside this server's event log.")
                 accepted = []
@@ -1084,6 +1130,8 @@ class Store:
                             "media": sorted(media_sizes), "collectionId": self.collection_id,
                             "contentConflicts": conflicts, "contentConflictCount": conflict_count,
                             "hierarchyResolutionCount": hierarchy_count}
+                if latest > initial_latest:
+                    self.budget.check_database(database, ProtocolError)
                 database.commit()
                 return response
             except BaseException:
@@ -1112,9 +1160,13 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(20)
         self._request_store = None
+        self._request_id = uuid4().hex
+        diagnostics.set_request_id(self._request_id)
+        self._started_at = time.monotonic()
         self._deadline = threading.Timer(REQUEST_SECONDS, self.expire_request)
         self._deadline.daemon = True
         self._deadline.start()
+        diagnostics.record(10, "connection_opened")
 
     def expire_request(self):
         # Shutdown interrupts buffered header/body reads as well as blocked writes.
@@ -1127,7 +1179,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             super().handle()
         except (ConnectionError, TimeoutError):
-            pass  # Disconnects and absolute deadlines end only this request.
+            diagnostics.record(20, "disconnected")
+        except Exception as failure:
+            diagnostics.record(40, "request_exception", **diagnostics.cause(failure))
+            self.close_connection = True
 
     def finish(self):
         self._deadline.cancel()
@@ -1137,6 +1192,12 @@ class Handler(BaseHTTPRequestHandler):
             if self._request_store is not None:
                 self._request_store.request_slots.release()
                 self._request_store = None
+            diagnostics.set_request_id(None)
+
+    def log_request(self, code="-", size="-"):
+        path = getattr(self, "path", "").partition("?")[0]
+        route = path if path in ("/health", "/ready", "/v1/info", "/v1/sync") else ("/v1/media/{id}" if MEDIA_RE.fullmatch(path) else "other")
+        diagnostics.record(20, "request", request_id=self._request_id, route=route, status=code, duration_ms=round((time.monotonic() - self._started_at) * 1000))
 
     def log_message(self, *_args):
         # HTTP headers and user content never enter the server log.
@@ -1148,12 +1209,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Request-ID", self._request_id)
+        if status in (429, 503):
+            self.send_header("Retry-After", "5")
         self.end_headers()
         if body:
             self.wfile.write(data)
 
     def send_error_value(self, failure, *, body=True):
-        self.send_json(failure.status, {"error": {"code": failure.code, "message": failure.message}}, body=body)
+        diagnostics.record(40 if failure.status >= 500 else 30, "request_failed", request_id=self._request_id, code=failure.code, status=failure.status)
+        self.send_json(failure.status, {"error": {"code": failure.code, "message": failure.message, "requestId": self._request_id}}, body=body)
 
     def authorized(self, *, body=True):
         if self.accounts is not None:
@@ -1168,11 +1233,11 @@ class Handler(BaseHTTPRequestHandler):
         if store is None:
             self.send_error_value(ProtocolError("UNAUTHORIZED", "Use the server's configured access token.", 401), body=body)
             return None
-        if self._request_store is None:
-            if not store.request_slots.acquire(blocking=False):
-                self.send_error_value(ProtocolError("ACCOUNT_BUSY", "This account has too many active requests. Retry shortly.", 429), body=body)
-                return None
-            self._request_store = store
+        assert self._request_store is None
+        if not store.request_slots.acquire(blocking=False):
+            self.send_error_value(ProtocolError("ACCOUNT_BUSY", "This account has too many active requests. Retry shortly.", 429), body=body)
+            return None
+        self._request_store = store
         return store
 
     def collection_matches(self, store, *, required, body=True):
@@ -1208,6 +1273,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self.send_json(200, {"ok": True}, body=body)
             return
+        if path == "/ready":
+            store = self.authorized(body=body)
+            if store is not None:
+                try:
+                    storage.readiness(store)
+                except (OSError, sqlite3.Error, ValueError) as failure:
+                    diagnostics.record(40, "readiness_failed", **diagnostics.cause(failure))
+                    self.send_error_value(ProtocolError("STORAGE_UNAVAILABLE", "Account storage is unavailable. Inspect server storage and logs.", 503), body=body)
+                else:
+                    self.send_json(200, {"ok": True}, body=body)
+            return
         if path == "/v1/info":
             store = self.authorized(body=body)
             if store is not None:
@@ -1227,16 +1303,22 @@ class Handler(BaseHTTPRequestHandler):
         file = store.media / filename
         try:
             descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
-            self.send_error_value(ProtocolError("MEDIA_NOT_FOUND", "The attached image was not found.", 404), body=body)
+        except OSError as failure:
+            if failure.errno in (errno.ENOENT, errno.ELOOP):
+                self.send_error_value(ProtocolError("MEDIA_NOT_FOUND", "The attached image was not found. Restore it from a backup or upload it again.", 404), body=body)
+            else:
+                diagnostics.record(40, "media_open_failed", request_id=self._request_id, **diagnostics.cause(failure))
+                self.send_error_value(ProtocolError("MEDIA_STORAGE", "Cannot read server attachment storage. Check server logs and storage.", 500), body=body)
             return
         with os.fdopen(descriptor, "rb") as source:
             metadata = os.fstat(source.fileno())
             length = metadata.st_size
             if not stat.S_ISREG(metadata.st_mode) or not 0 < length <= MEDIA_LIMIT:
-                self.send_error_value(ProtocolError("MEDIA_SIZE", "The stored image exceeds the size limit.", 413), body=body)
+                self.send_error_value(ProtocolError("MEDIA_SIZE", "Stored attachment is empty, oversized or not a regular file. Restore it from backup.", 413), body=body)
                 return
             self.send_response(200)
+            self.send_header("X-Request-ID", self._request_id)
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", self.media_type(filename))
             self.send_header("Content-Length", str(length))
             self.end_headers()
@@ -1267,26 +1349,32 @@ class Handler(BaseHTTPRequestHandler):
                     or not valid_media_bytes(match.group(1), data)):
                 raise ProtocolError("MEDIA_INVALID", "The media bytes do not match the filename or supported format.", 422)
             target = store.media / match.group(1)
-            if target.is_symlink():
-                raise ProtocolError("MEDIA_PATH", "The stored image path is invalid.", 409)
-            with tempfile.NamedTemporaryFile(dir=store.media, delete=False) as output:
-                temporary = Path(output.name)
-                if output.write(data) != len(data):
-                    raise OSError("Incomplete media write")
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, target)
-            temporary = None
-            directory = os.open(store.media, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-            self.send_json(201, {"filename": target.name})
+            with store.media_budget(target, len(data)):
+                if target.is_symlink():
+                    raise ProtocolError("MEDIA_PATH", "The stored image path is invalid.", 409)
+                with tempfile.NamedTemporaryFile(dir=store.media, delete=False) as output:
+                    temporary = Path(output.name)
+                    if output.write(data) != len(data):
+                        raise OSError("Incomplete media write")
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, target)
+                temporary = None
+                directory = os.open(store.media, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         except ProtocolError as failure:
             self.send_error_value(failure)
-        except OSError:
-            self.send_error_value(ProtocolError("MEDIA_STORAGE", "Cannot save the image. Check server storage.", 500))
+        except OSError as failure:
+            diagnostics.record(40, "media_write_failed", request_id=self._request_id, **diagnostics.cause(failure))
+            if failure.errno in (errno.ENOSPC, errno.EDQUOT):
+                self.send_error_value(ProtocolError("STORAGE_FULL", "Free server storage and retry the attachment upload.", 507))
+            else:
+                self.send_error_value(ProtocolError("MEDIA_STORAGE", "Cannot save the attachment. Check server storage and logs, then retry.", 500))
+        else:
+            self.send_json(201, {"filename": target.name})
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -1302,13 +1390,20 @@ class Handler(BaseHTTPRequestHandler):
             body = decode_json(self.read_body(BODY_LIMIT))
             if self.headers.get("X-BetterFlash-Protocol") != str(PROTOCOL_VERSION):
                 raise ProtocolError("CLIENT_UPGRADE_REQUIRED", "Upgrade every synced client to protocol 5 with short-interval schedules and numbered cloze markers before syncing this collection.", 426)
-            self.send_json(200, store.sync(body))
+            result = store.sync(body)
         except ProtocolError as failure:
             self.send_error_value(failure)
         except (ValueError, UnicodeError, RecursionError):
             self.send_error_value(ProtocolError("INVALID_JSON", "Send a valid JSON sync request."))
-        except (sqlite3.Error, OSError):
-            self.send_error_value(ProtocolError("STORAGE_ERROR", "Cannot commit this batch. Check server storage.", 500))
+        except (sqlite3.Error, OSError) as failure:
+            diagnostics.record(40, "sync_storage_failed", request_id=self._request_id, **diagnostics.cause(failure))
+            full = getattr(failure, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL or getattr(failure, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
+            code = "STORAGE_FULL" if full else "STORAGE_ERROR"
+            message = ("Server storage is full. Free space and retry. Local changes remain saved." if full else
+                       "Cannot complete synchronization. Check server storage and logs, then retry. Local changes remain saved.")
+            self.send_error_value(ProtocolError(code, message, 507 if full else 500))
+        else:
+            self.send_json(200, result)
 
     @staticmethod
     def media_type(name):
@@ -1325,15 +1420,21 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         super().__init__(*args, **kwargs)
         self.worker_slots = threading.BoundedSemaphore(max_workers)
 
+    def handle_error(self, request, client_address):
+        failure = sys.exception()
+        diagnostics.record(40, "request_handler_exception", **diagnostics.cause(failure))
+
     def process_request(self, request, client_address):
         if not self.worker_slots.acquire(blocking=False):
             try:
                 request.settimeout(1)
-                data = b'{"error":{"code":"SERVER_BUSY"}}'
+                request_id = uuid4().hex
+                diagnostics.record(30, "server_busy", request_id=request_id)
+                data = json.dumps({"error": {"code": "SERVER_BUSY", "message": "Server is busy. Retry shortly.", "requestId": request_id}}).encode()
                 request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
                                 b"Content-Type: application/json\r\n"
                                 b"Content-Length: " + str(len(data)).encode() + b"\r\n"
-                                b"Connection: close\r\n\r\n"
+                                b"X-Request-ID: " + request_id.encode() + b"\r\nRetry-After: 5\r\nConnection: close\r\n\r\n"
                                 + data)
             except OSError:
                 pass
@@ -1361,7 +1462,12 @@ def main():
     parser.add_argument("--media")
     parser.add_argument("--accounts-file")
     parser.add_argument("--data-dir")
+    parser.add_argument("--initialize-storage", action="store_true")
+    parser.add_argument("--sqlite-wal-fix-verified", action="store_true")
     arguments = parser.parse_args()
+    journal_mode = storage.require_sqlite(arguments.sqlite_wal_fix_verified)
+    if journal_mode != "WAL":
+        print(f"SYNC_SQLITE: SQLite {sqlite3.sqlite_version} uses DELETE journaling because its WAL fix is unverified.", file=sys.stderr, flush=True)
     os.umask(0o077)
     account_mode = arguments.accounts_file is not None or arguments.data_dir is not None
     explicit_legacy_storage = arguments.database is not None or arguments.media is not None
@@ -1369,15 +1475,36 @@ def main():
         raise SystemExit("SYNC_ACCOUNTS: --accounts-file and --data-dir must be supplied together.")
     if account_mode and (explicit_legacy_storage or TOKEN):
         raise SystemExit("SYNC_ACCOUNTS: Account mode cannot be combined with legacy token or storage options.")
+    try:
+        diagnostics.configure(arguments.data_dir or str(Path(arguments.database or "betterflash-sync.sqlite3").absolute().parent))
+    except (OSError, RuntimeError, ValueError) as failure:
+        raise SystemExit(f"SYNC_LOG: {failure}") from failure
+    diagnostics.record(20, "startup", journal_mode=journal_mode, sqlite_version=sqlite3.sqlite_version)
+    with ExitStack() as locks:
+        try:
+            serve(arguments, account_mode, journal_mode, locks)
+        except (OSError, sqlite3.Error, ProtocolError) as failure:
+            diagnostics.record(40, "startup_failed", **diagnostics.cause(failure))
+            raise SystemExit(f"SYNC_STARTUP: {failure}. Check state paths, permissions, port and other running instances.") from None
+
+
+def serve(arguments, account_mode, journal_mode, locks):
     if not account_mode:
         if len(TOKEN) < 24 or "\n" in TOKEN or "\r" in TOKEN:
             raise SystemExit("SYNC_TOKEN: Set BETTERFLASH_SYNC_TOKEN to at least 24 characters.")
         Handler.accounts = None
+        root = Path(arguments.database or "betterflash-sync.sqlite3").absolute().parent
+        if arguments.initialize_storage:
+            root.mkdir(parents=True, exist_ok=True)
+        locks.enter_context(storage.exclusive(root))
         Handler.store = Store(arguments.database or "betterflash-sync.sqlite3",
-                              arguments.media or "betterflash-media")
+                              arguments.media or "betterflash-media", initialize=arguments.initialize_storage, journal_mode=journal_mode)
     else:
         Handler.store = None
-        Handler.accounts = Accounts(arguments.accounts_file, arguments.data_dir)
+        Handler.accounts = Accounts(arguments.accounts_file, arguments.data_dir, initialize=arguments.initialize_storage, journal_mode=journal_mode, locks=locks)
+    if arguments.initialize_storage:
+        print("Storage initialized. Start again without --initialize-storage to serve.", flush=True)
+        return
     server = BoundedHTTPServer((arguments.listen, arguments.port), Handler)
     print(f"BetterFlash sync listening on http://{arguments.listen}:{server.server_port}", flush=True)
     try:
@@ -1386,6 +1513,7 @@ def main():
         pass
     finally:
         server.server_close()
+        diagnostics.record(20, "shutdown")
 
 
 if __name__ == "__main__":

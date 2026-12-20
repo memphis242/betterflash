@@ -5,6 +5,8 @@ After=network.target
 [Service]
 Type=simple
 DynamicUser=yes
+User=betterflash-sync
+EnvironmentFile=-/etc/betterflash-sync/limits.conf
 StateDirectory=betterflash-sync
 StateDirectoryMode=0700
 UMask=0077

@@ -16,8 +16,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install image validator
-        run: sudo apt-get update && sudo apt-get install -y python3-pil
+        run: sudo apt-get update && sudo apt-get install -y python3-pil python3-coverage
       - name: Verify account isolation, conflicts, hierarchy, and media
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: /usr/bin/python3 -W error::ResourceWarning -m unittest discover -s server/tests -v
+          COVERAGE_FILE: ${{ runner.temp }}/sync.coverage
+        run: |
+          /usr/bin/python3 -W error::ResourceWarning -m coverage run --branch --source=server --omit='*/tests/*' -m unittest discover -s server/tests -v
+          /usr/bin/python3 -m coverage report -m --fail-under=97

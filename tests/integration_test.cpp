@@ -96,7 +96,7 @@ public:
                         }
                     }
                     const auto send = [socket, response] {
-                        socket->write("HTTP/1.1 " + QByteArray::number(response.status) + " Fixture\r\nContent-Length: "
+                        socket->write("HTTP/1.1 " + QByteArray::number(response.status) + " Fixture\r\nX-Request-ID: 0123456789abcdef0123456789abcdef\r\nContent-Length: "
                                       + QByteArray::number(response.body.size()) + "\r\nConnection: close\r\n\r\n" + response.body);
                         socket->disconnectFromHost();
                     };
@@ -273,10 +273,17 @@ private slots:
         m_server.setProcessEnvironment(environment);
     }
     void init() {
-        m_server.start(QStringLiteral("python3"), {QStringLiteral(BETTERFLASH_SOURCE_DIR "/server/main.py"),
-            QStringLiteral("--port"), QStringLiteral("0"), QStringLiteral("--database"),
-            m_temporary.filePath(QStringLiteral("server-%1.sqlite").arg(betterflash::model::uuid())),
-            QStringLiteral("--media"), m_temporary.filePath(QStringLiteral("server-media-%1").arg(betterflash::model::uuid()))});
+        const QString database = m_temporary.filePath(QStringLiteral("server-%1.sqlite").arg(betterflash::model::uuid()));
+        const QString media = m_temporary.filePath(QStringLiteral("server-media-%1").arg(betterflash::model::uuid()));
+        const QStringList arguments{QStringLiteral(BETTERFLASH_SOURCE_DIR "/server/main.py"),
+            QStringLiteral("--port"), QStringLiteral("0"), QStringLiteral("--database"), database,
+            QStringLiteral("--media"), media};
+        QStringList initializeArguments = arguments;
+        initializeArguments.append(QStringLiteral("--initialize-storage"));
+        m_server.start(QStringLiteral("python3"), initializeArguments);
+        QVERIFY(m_server.waitForFinished(10000));
+        QCOMPARE(m_server.exitCode(), 0);
+        m_server.start(QStringLiteral("python3"), arguments);
         QVERIFY(m_server.waitForStarted(5000));
         QVERIFY(m_server.waitForReadyRead(5000));
         const QString message = QString::fromUtf8(m_server.readAllStandardOutput());
@@ -284,6 +291,24 @@ private slots:
         QVERIFY(match.hasMatch());
         m_endpoint = match.captured() + QStringLiteral("/v1/sync");
         qputenv("BETTERFLASH_SYNC_ENDPOINT", m_endpoint.toUtf8());
+    }
+    void storageFailureCarriesRequestIdAndAllowsRetry() {
+        bool full = true;
+        LocalHttpFixture server([&full](const struct HttpRequest &request) {
+            if (full) return HttpResponse{QByteArrayLiteral(R"({"error":{"code":"STORAGE_FULL"}})"), 507};
+            return HttpResponse{json(emptyResponse(request))};
+        });
+        QVERIFY(server.listen());
+        AppController app(m_temporary.filePath(QStringLiteral("storage-retry")));
+        QVERIFY(waitIdle(app));
+        SyncController sync(&app, app.mediaPath());
+        configureSync(sync, server.endpoint());
+        QVERIFY(!synchronize(sync));
+        QVERIFY(sync.error().startsWith(QStringLiteral("SYNC_HTTP_507")));
+        QVERIFY(sync.errorDetail().contains(QStringLiteral("0123456789abcdef0123456789abcdef")));
+        full = false;
+        QVERIFY(synchronize(sync));
+        QVERIFY(sync.errorDetail().isEmpty());
     }
     void environmentTokenIsNeverSentToAnotherEndpoint() {
         LocalHttpFixture other([](const struct HttpRequest &request) { return HttpResponse{json(emptyResponse(request))}; });

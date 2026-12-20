@@ -163,7 +163,7 @@ Read `docs/android.md` for the draft and the following source boundaries:
 | Packaging | Qt 6.12 arm64 debug APK builds; all 103 libraries pass 16 KiB ELF/native dependency inspection and ZIP alignment | Physical Android 17 launch pending; API 36 target retained |
 | Shared core | C++23/libc++ core cross-compiles, including `std::expected`, SQLite worker, transactions and outbox | Verify storage and offline review on the phone |
 | Rendering | `src/render/`, native TeX and bundled syntax data | Host `katehighlightingindexer` required; external language servers disabled on Android |
-| Credentials | `src/integrations/SecretStore.cpp` | Desktop Secret Service relies on `secret-tool`; Android persistence is session-only |
+| Credentials | `src/integrations/SecretStore.cpp` | Desktop Secret Service relies on `secret-tool`; Android sync tokens use Keystore encryption, provider keys remain session-only |
 | Images | `src/integrations/MediaStore.cpp` | Rejects document-provider `content:` URIs |
 | Models | `src/models/`, llama.cpp; Android ONNX AAR path | Native build, memory and model quality unverified; pinned Android ONNX version needs compatibility review |
 | Speech | `src/voice/`, runtime microphone permission | Managed speech assets/Whisper executable are desktop-specific; native Android inference needed |

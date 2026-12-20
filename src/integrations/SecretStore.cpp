@@ -8,6 +8,29 @@
 #include <QTimer>
 #include <QVariant>
 #include <functional>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#include <QCoreApplication>
+
+namespace {
+QString androidSecret(const char *method, const QString &service, const QString &value = {}) {
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return QStringLiteral("error:ContextUnavailable");
+    const QJniObject name = QJniObject::fromString(service);
+    QJniObject result;
+    if (qstrcmp(method, "save") == 0) {
+        const QJniObject secret = QJniObject::fromString(value);
+        result = QJniObject::callStaticObjectMethod("org/betterflash/app/SecureSecrets", method,
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            context.object(), name.object(), secret.object());
+    } else {
+        result = QJniObject::callStaticObjectMethod("org/betterflash/app/SecureSecrets", method,
+            "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", context.object(), name.object());
+    }
+    return result.isValid() ? result.toString() : QStringLiteral("error:AndroidBridgeUnavailable");
+}
+}
+#endif
 
 SecretStore::SecretStore(QString service, QString environmentVariable, QObject *parent)
     : QObject(parent), m_service(std::move(service)) {
@@ -119,8 +142,30 @@ void SecretStore::runNext() {
 void SecretStore::load() {
     if (m_revision != 0) return;
 #ifdef Q_OS_ANDROID
-    m_status = QStringLiteral("Enter a key to enable this service. Android keys are kept only until the app process exits.");
-    m_storageState = QStringLiteral("missing");
+    if (!m_service.startsWith(QStringLiteral("sync-"))) {
+        m_status = QStringLiteral("Enter a key to enable this service. Android keys are kept only until the app process exits.");
+        m_storageState = QStringLiteral("missing");
+        emit changed();
+        return;
+    }
+    const QString result = androidSecret("load", m_service);
+    if (result.startsWith(QStringLiteral("ok:"))) {
+        const QString secret = result.mid(3);
+        if (!secret.isEmpty() && secret.size() <= 4096 && !secret.contains(QLatin1Char('\n')) && !secret.contains(QLatin1Char('\r'))) {
+            m_key = secret;
+            m_status = QStringLiteral("Stored securely on this device.");
+            m_storageState = QStringLiteral("saved");
+        } else {
+            m_status = QStringLiteral("KEYSTORE_READ: The saved credential is invalid. Re-enter the key to replace it.");
+            m_storageState = QStringLiteral("load-failed");
+        }
+    } else if (result == QStringLiteral("missing")) {
+        m_status = QStringLiteral("Enter a key to enable this service.");
+        m_storageState = QStringLiteral("missing");
+    } else {
+        m_status = QStringLiteral("KEYSTORE_READ: Cannot read the saved credential (%1). Re-enter the key or check device security settings.").arg(result);
+        m_storageState = QStringLiteral("load-failed");
+    }
     emit changed();
 #else
     const quint64 revision = m_revision;
@@ -157,8 +202,20 @@ void SecretStore::setKey(const QString &key) {
     m_key = cleaned;
 #ifdef Q_OS_ANDROID
     ++m_revision;
-    m_status = QStringLiteral("Kept for this session only. Re-enter the key after restarting the app; secure Android credential storage is not available yet.");
-    m_storageState = QStringLiteral("session-only");
+    if (!m_service.startsWith(QStringLiteral("sync-"))) {
+        m_status = QStringLiteral("Kept for this session only. Re-enter the key after restarting the app; secure Android credential storage is not available yet.");
+        m_storageState = QStringLiteral("session-only");
+        emit changed();
+        return;
+    }
+    const QString result = androidSecret("save", m_service, cleaned);
+    if (result == QStringLiteral("ok")) {
+        m_status = QStringLiteral("Stored securely on this device.");
+        m_storageState = QStringLiteral("saved");
+    } else {
+        m_status = QStringLiteral("KEYSTORE_WRITE: Kept for this session only (%1). The previously saved key may remain. Check device security settings and retry.").arg(result);
+        m_storageState = QStringLiteral("session-only");
+    }
     emit changed();
 #else
     const quint64 revision = ++m_revision;
@@ -189,8 +246,20 @@ void SecretStore::clear() {
     m_key.clear();
 #ifdef Q_OS_ANDROID
     ++m_revision;
-    m_status = QStringLiteral("Session key removed. No key is saved on this device.");
-    m_storageState = QStringLiteral("removed");
+    if (!m_service.startsWith(QStringLiteral("sync-"))) {
+        m_status = QStringLiteral("Session key removed. No key is saved on this device.");
+        m_storageState = QStringLiteral("removed");
+        emit changed();
+        return;
+    }
+    const QString result = androidSecret("clear", m_service);
+    if (result == QStringLiteral("ok")) {
+        m_status = QStringLiteral("Key removed.");
+        m_storageState = QStringLiteral("removed");
+    } else {
+        m_status = QStringLiteral("KEYSTORE_REMOVE: Key cleared for this session, but the saved key may remain (%1). Retry removal.").arg(result);
+        m_storageState = QStringLiteral("removal-failed");
+    }
     emit changed();
 #else
     const quint64 revision = ++m_revision;

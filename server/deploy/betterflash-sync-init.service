@@ -1,0 +1,21 @@
+[Unit]
+Description=Initialize new BetterFlash account storage
+Conflicts=betterflash-sync.service
+Before=betterflash-sync.service
+After=network.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=betterflash-sync
+EnvironmentFile=-/etc/betterflash-sync/limits.conf
+StateDirectory=betterflash-sync
+StateDirectoryMode=0700
+UMask=0077
+LoadCredential=accounts.json:/etc/betterflash-sync/accounts.json
+ExecStart=/usr/bin/python3 /opt/betterflash/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file %d/accounts.json --data-dir /var/lib/betterflash-sync --initialize-storage
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

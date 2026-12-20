@@ -213,5 +213,5 @@ if(BUILD_TESTING AND NOT ANDROID)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME sync-server COMMAND "${Python3_EXECUTABLE}" -W error::ResourceWarning
         -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/server/tests")
-    set_tests_properties(sync-server PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    set_tests_properties(sync-server PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()

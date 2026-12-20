@@ -24,10 +24,13 @@ Run the service with a bearer token of at least 24 characters:
 
 ```sh
 export BETTERFLASH_SYNC_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-python3 server/main.py --port 8765 \
+python3 server/main.py --initialize-storage --port 8765 \
   --database /workspace/betterflash-sync/collection.sqlite \
   --media /workspace/betterflash-sync/media
 ```
+
+The initialization command exits without listening. Run the same Python command
+without `--initialize-storage` to serve. On subsequent starts only use serve mode.
 
 Configure `http://127.0.0.1:8765` in desktop Sync settings and enter the same token.
 For an environment token, also export `BETTERFLASH_SYNC_ENDPOINT` as the exact
@@ -49,7 +52,9 @@ No graphical display is needed. Keep the decoder package updated with the host's
 security updates. A missing Pillow installation fails startup before listening.
 
 For multiple user accounts, omit `BETTERFLASH_SYNC_TOKEN` and start with an
-immutable credential registry and data root:
+immutable credential registry and data root. First provision the registry as shown below.
+For a new account only, run the following command once with an extra
+`--initialize-storage` argument, then run it as written:
 
 ```sh
 python3 server/main.py --port 8765 \
@@ -110,8 +115,8 @@ The native client permits plaintext HTTP only on localhost. Example
 [systemd](../server/deploy/betterflash-sync.service) and
 [Caddy](../server/deploy/Caddyfile) configurations are provided. Install the
 server code under `/opt/betterflash/server/`, put the root-readable registry at
-`/etc/betterflash-sync/accounts.json`, install the unit, replace the Caddy
-hostname, and enable both services. systemd passes the registry through its
+`/etc/betterflash-sync/accounts.json`, install both service units, replace the Caddy
+hostname, and follow the [first deployment runbook](sync-operations.md). systemd passes the registry through its
 credential directory and grants write access only to the service state
 directory. Never expose the backend port directly; keep its loopback binding.
 The examples require systemd credential support and Caddy with the
@@ -132,16 +137,10 @@ committed events. Preserve the credential registry separately, and keep raw
 device tokens out of collection backups. Restore the complete database,
 including `server_metadata`, to keep existing devices bound. Event logs and
 attachment history are retained without automatic pruning so an offline device
-can catch up. Monitor disk usage; no log compaction or aggregate media quota is
-implemented. For this private VPN/personal deployment, accounts are trusted
-and there is no signup or public registration surface. Put the state directory
-on a dedicated filesystem or filesystem quota with capacity reserved for the
-host, and alert on free bytes and inodes. The application does not provide
-per-account storage-capacity guarantees: a compromised device can exhaust that state
-budget, including through unreferenced attachments. Before admitting mutually
-untrusted accounts, use separate service instances/filesystem budgets or add
-transactional account quotas for log bytes, media bytes, and attachment counts.
-Do not delete historical attachments merely because current cards no longer
+can catch up. The server bounds logical database size, media bytes and file count per
+account. Monitor actual disk space and inodes separately, including journals,
+temporary files and diagnostics. Reserve space for recovery on the host.
+See [storage limits and recovery](sync-operations.md). Do not delete historical attachments merely because current cards no longer
 reference them; an offline device may still need them during replay.
 
 The backend bounds a connection's network lifetime to 30 seconds, including

@@ -1,0 +1,69 @@
+"""Storage admission and readiness checks for the sync service."""
+
+from contextlib import closing, contextmanager
+import fcntl
+from pathlib import Path
+import os
+import sqlite3
+import tempfile
+from uuid import UUID, uuid4
+
+
+def require_sqlite(verified_backport=False):
+    version = sqlite3.sqlite_version_info
+    fixed = (version >= (3, 51, 3) or (version[:2] == (3, 50) and version >= (3, 50, 7))
+             or (version[:2] == (3, 44) and version >= (3, 44, 6)) or verified_backport)
+    return "WAL" if fixed else "DELETE"
+
+
+
+def require_existing(path, media):
+    path, media = Path(path), Path(media)
+    if not path.is_file() or not media.is_dir():
+        raise SystemExit(f"SYNC_STORAGE: Expected database {path} and media directory {media}. "
+                         "Restore the complete account storage, or explicitly initialize a new account.")
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=2)) as db:
+            rows = db.execute('SELECT collection_id FROM server_metadata').fetchall()
+            if len(rows) != 1:
+                raise ValueError('expected exactly one collection identity')
+            identity = rows[0][0]
+            try:
+                if not isinstance(identity, str) or str(UUID(identity)) != identity:
+                    raise ValueError('collection identity is not a canonical UUID')
+            except (ValueError, TypeError, AttributeError) as error:
+                raise ValueError('collection identity is not a canonical UUID') from error
+            db.execute('SELECT seq,event_id,device_id,event_json,created_at FROM events LIMIT 1').fetchone()
+    except (sqlite3.Error, OSError, ValueError) as error:
+        raise SystemExit(f"SYNC_STORAGE: Cannot open existing database {path}: {error}. Preserve and restore the account storage.") from error
+
+
+def readiness(store):
+    """Check a bounded read and actual media filesystem write for one account."""
+    with closing(sqlite3.connect(Path(store.path).resolve().as_uri() + '?mode=rw', uri=True, timeout=1)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT collection_id FROM server_metadata').fetchone()
+        if row is None or row[0] != store.collection_id:
+            db.rollback()
+            raise ValueError('collection identity does not match the running server')
+        try:
+            db.execute('UPDATE server_metadata SET collection_id = ?', (str(uuid4()),))
+        finally:
+            db.rollback()
+    with tempfile.TemporaryFile(dir=store.media) as output:
+        output.write(b'check')
+        output.flush()
+        os.fsync(output.fileno())
+
+@contextmanager
+def exclusive(root):
+    """Serialize service ownership and offline copies on local Linux storage."""
+    descriptor = os.open(root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as failure:
+            raise OSError(f"Storage in use at {root}. Stop sync or wait for backup to finish.") from failure
+        yield
+    finally:
+        os.close(descriptor)
