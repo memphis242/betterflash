@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#
+# Monthly restore drill (bfs-restore-drill.timer). Restores the latest restic
+# snapshot into scratch space on the encrypted volume and proves it is usable
+# without touching live data or stopping sync. Reports to HC_DRILL_URL.
+#
+# It asserts that:
+#   1. the registry, the secrets and the host configuration came back
+#   2. every registered account came back and passes backup.py verify
+#      (integrity, collection identity, event references, attachment hashes)
+#   3. the deployed release starts on the restored copy and answers /health
+set -Eeuo pipefail
+BFS_JOB=bfs-restore-drill
+BFS_UNIT=bfs-restore-drill.service
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+
+readonly DRILL_PORT=18765
+server_pid=""
+work=""
+cleanup() {
+  if [[ -n $server_pid ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
+  [[ -z $work ]] || rm -rf -- "$work"
+}
+# shellcheck disable=SC2034 # read by common.sh on exit
+BFS_CLEANUP=cleanup
+
+bfs_require_root
+bfs_ping_on_exit HC_DRILL_URL
+bfs_require_unlocked
+bfs_load_restic_env
+
+install -d -m 711 "$BFS_RESTORE_DIR"
+work=$(mktemp -d -p "$BFS_RESTORE_DIR" drill.XXXXXX)
+chmod 711 "$work" # lets the service account reach its own data below
+restic restore latest --retry-lock 30m --tag bfs --target "$work"
+
+for f in "$BFS_REGISTRY" "$BFS_SECRETS_DIR/backup.env" "$BFS_SECRETS_DIR/caddy.env" /etc/bfs/host.env; do
+  [[ -f $work$f ]] || bfs_die "$f is not in the snapshot; a total-loss restore would have to recreate it by hand"
+done
+
+ids=$(bfs_account_ids "$work$BFS_REGISTRY")
+[[ -n $ids ]] || bfs_die "the restored registry lists no accounts"
+# The restored tree keeps numeric owners; hand the data to this box's account.
+data="$work/data"
+install -d -m 700 -o "$BFS_USER" -g "$BFS_USER" "$data"
+count=0
+while IFS= read -r id; do
+  restored="$work$BFS_BACKUP_DIR/nightly/$id"
+  [[ -d $restored ]] || bfs_die "account $id is registered but not in the snapshot; check that bfs-backup ran (journalctl -u bfs-backup)"
+  chown -R "$BFS_USER:$BFS_USER" "$restored"
+  mv "$restored" "$data/$id"
+  bfs_python backup.py verify "$data/$id" || bfs_die "restored account $id fails verification (message above)"
+  count=$((count + 1))
+done <<<"$ids"
+
+install -m 600 -o "$BFS_USER" -g "$BFS_USER" "$work$BFS_REGISTRY" "$work/accounts.json"
+setpriv --reuid="$BFS_USER" --regid="$BFS_USER" --init-groups --reset-env -- \
+  env PYTHONDONTWRITEBYTECODE=1 "$BFS_PYTHON" "$BFS_CURRENT/server/main.py" --port "$DRILL_PORT" \
+  --accounts-file "$work/accounts.json" --data-dir "$data" &
+server_pid=$!
+for _ in $(seq 1 30); do
+  kill -0 "$server_pid" 2>/dev/null || break
+  curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$DRILL_PORT/health" 2>/dev/null && break
+  sleep 1
+done
+kill -0 "$server_pid" 2>/dev/null || bfs_die "the deployed release exits on the restored copy (message above); the backup may not be usable with it"
+curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$DRILL_PORT/health" \
+  || bfs_die "the deployed release does not answer on the restored copy within 30s"
+
+bfs_ok_summary="restore OK: $count account(s) verified and served"
+bfs_log "$bfs_ok_summary"

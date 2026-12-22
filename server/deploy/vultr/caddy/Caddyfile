@@ -1,0 +1,50 @@
+# Caddy configuration for BetterFlash sync, installed to /etc/caddy/Caddyfile
+# by bootstrap.sh. Values come from the environment (caddy.service):
+#   BFS_HOSTNAME   e.g. flashcards.example.com                  (/etc/bfs/host.env)
+#   BFS_BIND_IP    the box's NetBird address, 100.x.y.z         (/etc/bfs/host.env)
+#   CF_API_TOKEN   Cloudflare token, Zone:DNS:Edit on one zone  (/srv/bfs/secrets/caddy.env)
+{
+	# No admin API: nothing on the box can reconfigure Caddy at runtime.
+	admin off
+	persist_config off
+	# Certificates and the ACME account key live on the encrypted volume.
+	storage file_system /srv/bfs/caddy
+	# Listen only on the NetBird address, never on the public interface.
+	default_bind {$BFS_BIND_IP}
+	# There is no port 80 to redirect from, and no HTTP-01 challenge.
+	auto_https disable_redirects
+	servers {
+		# HTTP/1.1 and HTTP/2 over TCP only; no UDP listener for HTTP/3.
+		protocols h1 h2
+	}
+}
+
+{$BFS_HOSTNAME} {
+	tls {
+		# DNS-01 needs no inbound port. For another DNS provider see the
+		# runbook, section 8.
+		dns cloudflare {env.CF_API_TOKEN}
+		# NetBird manages this box's resolv.conf, so ask public resolvers.
+		resolvers 1.1.1.1 1.0.0.1
+	}
+
+	# The server accepts attachments up to 20 MiB.
+	request_body {
+		max_size 21MiB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8765 {
+		# The server gives a connection 30 seconds in total. Buffering whole
+		# requests and responses here keeps a slow phone link from using up
+		# that time: the server only ever talks to loopback.
+		request_buffers 21MiB
+		response_buffers 32MiB
+	}
+
+	# No access log.
+}

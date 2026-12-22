@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#
+# Nightly backup (bfs-backup.timer). Stops sync for the seconds it takes to
+# snapshot every account with the release's verifying backup.py, starts it
+# again, then pushes the snapshot, the secrets and the host configuration to
+# the restic repository on Backblaze B2 (encrypted on this box before upload).
+# Reports to the Healthchecks.io check HC_BACKUP_URL.
+#
+# Devices that sync during the pause get an error and retry; nothing is lost.
+# Retention, pruning and integrity checks are bfs-backup-verify (weekly).
+#
+# Not backed up: the live account directories (the snapshot replaces them),
+# Caddy's state (reissued from the DNS token), swap, caches, logs, releases.
+set -Eeuo pipefail
+BFS_JOB=bfs-backup
+BFS_UNIT=bfs-backup.service
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+
+# shellcheck disable=SC2034 # read by common.sh on exit
+BFS_CLEANUP=bfs_resume_sync
+
+bfs_require_root
+bfs_ping_on_exit HC_BACKUP_URL
+bfs_require_unlocked
+bfs_load_restic_env
+bfs_lock_maintenance
+
+readonly STAGE="$BFS_BACKUP_DIR/nightly"
+rm -rf -- "$STAGE.new"
+bfs_pause_sync
+bfs_snapshot_accounts "$STAGE.new"
+bfs_resume_sync || bfs_die "the snapshot is complete but sync did not restart, so nothing was uploaded: journalctl -u bfs-sync -n 50"
+rm -rf -- "$STAGE"
+mv -T "$STAGE.new" "$STAGE"
+
+# --retry-lock waits for a weekly verify that is still running.
+restic backup --retry-lock 30m --tag bfs "$STAGE" "$BFS_SECRETS_DIR" /etc/bfs
+
+bfs_ok_summary="backed up $bfs_snapshot_summary"
+bfs_log "$bfs_ok_summary"

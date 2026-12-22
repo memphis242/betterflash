@@ -1,0 +1,7 @@
+# Caddy and the sync server. Never enabled at boot: the data volume is locked
+# after every reboot, so bfs-unlock starts this target once a human has typed
+# the passphrase. Stopping it stops both.
+[Unit]
+Description=BetterFlash sync (Caddy and server)
+Wants=caddy.service bfs-sync.service
+After=caddy.service bfs-sync.service

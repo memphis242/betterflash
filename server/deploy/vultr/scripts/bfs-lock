@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# Stop sync and lock the encrypted volume, in order, before a planned
+# reboot or a volume snapshot:  bfs-lock && reboot
+#
+# A bare reboot also works (systemd stops everything first), but this makes
+# the order explicit and lets the server and SQLite close cleanly first.
+set -Eeuo pipefail
+BFS_JOB=bfs-lock
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+
+bfs_require_root
+
+# Timers fire into a locked volume harmlessly (they refuse and report), but a
+# job already running holds files open; wait for it rather than kill it.
+for unit in bfs-backup bfs-backup-verify bfs-restore-drill; do
+  if systemctl is-active --quiet "$unit.service"; then
+    bfs_die "$unit.service is running; wait for it (journalctl -u $unit -f) and rerun bfs-lock"
+  fi
+done
+
+systemctl stop bfs.target caddy.service bfs-sync.service
+bfs_log "services stopped"
+
+if swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE"; then
+  swapoff "$BFS_SWAPFILE"
+  bfs_log "swap off"
+fi
+if bfs_is_unlocked; then
+  umount "$BFS_MOUNT" || bfs_die "umount $BFS_MOUNT failed; something still has files open: fuser -vm $BFS_MOUNT"
+  bfs_log "unmounted $BFS_MOUNT"
+fi
+if [[ -e /dev/mapper/$BFS_MAPPER ]]; then
+  cryptsetup close "$BFS_MAPPER"
+  bfs_log "closed /dev/mapper/$BFS_MAPPER"
+fi
+bfs_log "locked; reboot when ready"

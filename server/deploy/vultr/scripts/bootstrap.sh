@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+#
+# Idempotent host setup for BetterFlash sync on AlmaLinux 10. Run as root from an
+# unpacked release tarball (build-release.sh), which carries this deploy/
+# directory and the Caddy binary:
+#
+#   deploy/scripts/bootstrap.sh host     packages, firewall, sshd, users,
+#                                         directories, scripts, units, Caddy,
+#                                         SELinux labels, updates, core dumps
+#   deploy/scripts/bootstrap.sh volume   directories, labels and swap on the
+#                                         unlocked LUKS volume (after bfs-unlock
+#                                         --no-start, or the first luksFormat)
+#
+# Safe to rerun at any time; every deploy reruns `host` so the box's scripts
+# and units always match the release. It never formats a disk, never touches
+# secrets, and never overwrites host.env,
+# healthchecks.env or limits.conf once they exist.
+set -Eeuo pipefail
+BFS_JOB=bootstrap
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+readonly DEPLOY_DIR=${here%/scripts}
+readonly BUNDLE_DIR=${DEPLOY_DIR%/deploy}
+# shellcheck source=lib/common.sh
+. "$here/lib/common.sh"
+
+readonly HOSTNAME_WANTED=bfs-host
+readonly SWAP_MB=2048
+readonly TIMERS=(bfs-health.timer bfs-backup.timer bfs-backup-verify.timer bfs-restore-drill.timer bfs-cert-check.timer)
+
+changed_caddy=0
+
+check_os() {
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  [[ ${ID:-} == almalinux && ${VERSION_ID:-} == 10* ]] \
+    || bfs_die "this script targets AlmaLinux 10; found ${PRETTY_NAME:-unknown}. Adjust it before using another OS."
+  [[ $(getenforce) == Enforcing ]] \
+    || bfs_warn "SELinux is $(getenforce), not Enforcing. Set SELINUX=enforcing in /etc/selinux/config, touch /.autorelabel and reboot before going on."
+}
+
+install_packages() {
+  dnf -y -q install epel-release
+  # The server runs on the system Python; Pillow comes from EPEL.
+  # curl is deliberately absent: the image ships curl-minimal, which conflicts.
+  dnf -y -q install firewalld cryptsetup sqlite restic python3 python3-pillow openssl tar \
+    policycoreutils-python-utils dnf-automatic dnf-plugins-core util-linux
+}
+
+setup_hostname() {
+  if [[ $(hostnamectl --static) != "$HOSTNAME_WANTED" ]]; then
+    hostnamectl set-hostname "$HOSTNAME_WANTED"
+    bfs_warn "hostname set to $HOSTNAME_WANTED. It names the NetBird peer and the restic snapshot group; keep it on any replacement box."
+  fi
+}
+
+setup_firewall() {
+  systemctl enable --now firewalld
+  firewall-cmd -q --permanent --zone=trusted --query-interface=wt0 \
+    || firewall-cmd -q --permanent --zone=trusted --add-interface=wt0
+  [[ $(firewall-cmd --get-default-zone) == drop ]] || firewall-cmd -q --set-default-zone=drop
+  # An interface bound explicitly to another zone (e.g. public by the image's
+  # NetworkManager profile) would bypass the default zone; move it.
+  local zone ifaces iface
+  while read -r zone; do
+    [[ -z $zone || $zone == drop || $zone == trusted ]] && continue
+    ifaces=$(firewall-cmd --permanent --zone="$zone" --list-interfaces)
+    for iface in $ifaces; do
+      firewall-cmd -q --permanent --zone=drop --change-interface="$iface"
+      bfs_log "moved $iface from zone $zone to drop"
+    done
+  done < <(firewall-cmd --get-zones | tr ' ' '\n')
+  firewall-cmd -q --reload
+  local active
+  active=$(firewall-cmd --get-active-zones)
+  grep -q '^trusted' <<<"$active" || bfs_warn "wt0 is not active in zone trusted yet (is NetBird up? netbird status)"
+  bfs_log "firewalld active zones: $(tr '\n' ' ' <<<"$active")"
+}
+
+setup_sshd() {
+  install -m 600 /dev/stdin /etc/ssh/sshd_config.d/10-bfs.conf <<'EOF'
+# Keys only. The box has no public inbound port; SSH arrives over NetBird.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+  sshd -t || bfs_die "sshd -t rejects the configuration; fix /etc/ssh/sshd_config.d/ before reloading"
+  systemctl reload sshd
+}
+
+harden_host() {
+  install -d /etc/systemd/coredump.conf.d
+  printf '[Coredump]\nStorage=none\nProcessSizeMax=0\n' >/etc/systemd/coredump.conf.d/bfs.conf
+  install -d /etc/sysctl.d
+  printf 'fs.suid_dumpable = 0\nvm.swappiness = 10\n' >/etc/sysctl.d/90-bfs.conf
+  sysctl -q -p /etc/sysctl.d/90-bfs.conf
+  if rpm -q abrt >/dev/null 2>&1; then
+    systemctl disable --now abrtd abrt-journal-core 2>/dev/null || true
+    bfs_warn "abrt was installed; its services are now disabled"
+  fi
+  install -d /etc/systemd/journald.conf.d
+  printf '[Journal]\nSystemMaxUse=500M\n' >/etc/systemd/journald.conf.d/bfs.conf
+  systemctl restart systemd-journald
+
+  # Security updates daily, never an automatic reboot: a reboot locks the
+  # volume and takes sync down until someone unlocks it.
+  local conf=/etc/dnf/automatic.conf
+  sed -i -E 's/^upgrade_type *=.*/upgrade_type = security/; s/^apply_updates *=.*/apply_updates = yes/; s/^reboot *=.*/reboot = never/' "$conf"
+  if ! grep -q '^upgrade_type = security' "$conf" || ! grep -q '^apply_updates = yes' "$conf"; then
+    bfs_die "could not set upgrade_type/apply_updates in $conf; edit it by hand"
+  fi
+  grep -q '^reboot = never' "$conf" || bfs_warn "$conf has no 'reboot =' line; dnf-automatic's default is never, but check"
+  systemctl enable --now dnf-automatic.timer
+}
+
+setup_users_and_dirs() {
+  getent passwd "$BFS_USER" >/dev/null \
+    || useradd --system --home-dir /srv/bfs/state --no-create-home --shell /usr/sbin/nologin "$BFS_USER"
+  getent passwd caddy >/dev/null \
+    || useradd --system --home-dir /var/lib/caddy --no-create-home --shell /usr/sbin/nologin caddy
+  install -d -m 750 -o root -g "$BFS_USER" /etc/bfs
+  install -d -m 755 /opt/bfs "$BFS_RELEASES" /etc/caddy
+  # Root-owned while the volume is locked: anything that tries to write under
+  # /srv/bfs then fails instead of creating an unencrypted copy on the boot disk.
+  install -d -m 755 -o root -g root "$BFS_MOUNT"
+}
+
+install_files() {
+  install -d -m 755 /usr/local/lib/bfs
+  install -m 644 "$DEPLOY_DIR/scripts/lib/common.sh" /usr/local/lib/bfs/common.sh
+  local f
+  for f in "$DEPLOY_DIR"/scripts/bfs-*; do
+    install -m 755 "$f" "/usr/local/sbin/$(basename "$f")"
+  done
+  for f in "$DEPLOY_DIR"/systemd/*; do
+    install -m 644 "$f" "/etc/systemd/system/$(basename "$f")"
+  done
+  install -m 644 "$DEPLOY_DIR/caddy/Caddyfile" /etc/caddy/Caddyfile
+  if [[ ! -f /etc/bfs/limits.conf ]]; then
+    install -m 644 "$DEPLOY_DIR/env/limits.conf" /etc/bfs/limits.conf
+  elif ! cmp -s "$DEPLOY_DIR/env/limits.conf" /etc/bfs/limits.conf; then
+    bfs_warn "/etc/bfs/limits.conf differs from this release's; review: diff $DEPLOY_DIR/env/limits.conf /etc/bfs/limits.conf"
+  fi
+  if [[ ! -f $BFS_HOST_ENV ]]; then
+    install -m 644 "$DEPLOY_DIR/env/host.env.example" "$BFS_HOST_ENV"
+    bfs_warn "created $BFS_HOST_ENV from the example; edit BFS_HOSTNAME, BFS_BIND_IP and BFS_LUKS_DEVICE"
+  fi
+  if [[ ! -f $BFS_HC_ENV ]]; then
+    install -m 600 "$DEPLOY_DIR/env/healthchecks.env.example" "$BFS_HC_ENV"
+    bfs_warn "created $BFS_HC_ENV from the example; paste the five Healthchecks.io ping URLs"
+  fi
+
+  local caddy_src="$BUNDLE_DIR/caddy/caddy"
+  if [[ -x $caddy_src ]]; then
+    if ! cmp -s "$caddy_src" /usr/local/bin/caddy; then
+      install -m 755 "$caddy_src" /usr/local/bin/caddy
+      changed_caddy=1
+      bfs_log "installed $(/usr/local/bin/caddy version | cut -d' ' -f1) to /usr/local/bin/caddy"
+    fi
+  else
+    [[ -x /usr/local/bin/caddy ]] || bfs_die "no Caddy binary at $caddy_src and none installed; build the release with server/deploy/vultr/scripts/build-release.sh"
+  fi
+  /usr/local/bin/caddy list-modules | grep -q '^dns.providers.cloudflare' \
+    || bfs_die "/usr/local/bin/caddy has no dns.providers.cloudflare module; rebuild it with build-release.sh"
+}
+
+setup_selinux() {
+  # The swapfile needs swapfile_t or swapon fails with a bare "permission
+  # denied". Everything else runs under the default labels (/opt/bfs is bin_t
+  # and usr_t; services run as unconfined_service_t inside their systemd
+  # sandboxes).
+  semanage fcontext -l | grep -q '^/srv/bfs/swapfile ' \
+    || semanage fcontext -a -t swapfile_t /srv/bfs/swapfile
+  restorecon -F /usr/local/bin/caddy
+  restorecon -RF /etc/caddy /opt/bfs
+}
+
+enable_units() {
+  systemctl daemon-reload
+  local t
+  for t in "${TIMERS[@]}"; do systemctl enable --now "$t" >/dev/null; done
+  # Started only by bfs-unlock (bfs.target), never at boot.
+  systemctl disable caddy.service bfs-sync.service >/dev/null 2>&1 || true
+  if (( changed_caddy )) && systemctl is-active --quiet caddy; then
+    systemctl restart caddy
+    bfs_log "restarted caddy on the new binary"
+  fi
+}
+
+cmd_host() {
+  bfs_require_root
+  check_os
+  install_packages
+  setup_hostname
+  setup_firewall
+  setup_sshd
+  harden_host
+  setup_users_and_dirs
+  install_files
+  setup_selinux
+  enable_units
+  rpm -q netbird >/dev/null 2>&1 || bfs_warn "netbird is not installed; cloud-init should have installed it (runbook step 6)"
+  bfs_log "host ready"
+}
+
+cmd_volume() {
+  bfs_require_root
+  bfs_require_unlocked
+  install -d -m 755 -o root -g root "$BFS_MOUNT"
+  install -d -m 700 -o "$BFS_USER" -g "$BFS_USER" "$BFS_STATE"
+  install -d -m 700 -o root -g root "$BFS_SECRETS_DIR" "$RESTIC_CACHE_DIR"
+  install -d -m 700 -o caddy -g caddy /srv/bfs/caddy
+  install -d -m 710 -o root -g "$BFS_USER" "$BFS_BACKUP_DIR"
+  install -d -m 711 -o root -g root "$BFS_RESTORE_DIR"
+
+  if [[ ! -f $BFS_SWAPFILE ]]; then
+    # dd, not fallocate: swapon rejects a file with unwritten extents. On the
+    # encrypted volume because swapped pages are process memory verbatim.
+    dd if=/dev/zero of="$BFS_SWAPFILE.partial" bs=1M count="$SWAP_MB" status=none
+    chmod 600 "$BFS_SWAPFILE.partial"
+    mv "$BFS_SWAPFILE.partial" "$BFS_SWAPFILE"
+    restorecon "$BFS_SWAPFILE"
+    mkswap -q "$BFS_SWAPFILE"
+  fi
+  # An empty registry lets the server start before the first account exists.
+  # With account data present, a missing registry is a loss to restore.
+  if [[ ! -f $BFS_REGISTRY ]]; then
+    if [[ -n $(find "$BFS_STATE" -mindepth 1 -maxdepth 1 -type d ! -name logs -print -quit) ]]; then
+      bfs_warn "$BFS_REGISTRY is missing but $BFS_STATE holds accounts; restore the registry from the latest backup before starting sync"
+    else
+      install -m 600 /dev/stdin "$BFS_REGISTRY" <<<'{"accounts": []}'
+    fi
+  fi
+  restorecon -RF "$BFS_MOUNT"
+  swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE" || swapon "$BFS_SWAPFILE"
+
+  local f missing=()
+  for f in caddy.env backup.env restic-password; do
+    [[ -f $BFS_SECRETS_DIR/$f ]] || missing+=("$f")
+  done
+  (( ${#missing[@]} == 0 )) || bfs_warn "secrets still to write in $BFS_SECRETS_DIR: ${missing[*]} (RUNBOOK 'Secrets and configuration')"
+  bfs_log "volume ready: $(df -h --output=size,avail "$BFS_MOUNT" | tail -1 | tr -s ' ')"
+}
+
+case ${1:-} in
+  host) cmd_host ;;
+  volume) cmd_volume ;;
+  *) bfs_die "usage: bootstrap.sh host|volume" ;;
+esac

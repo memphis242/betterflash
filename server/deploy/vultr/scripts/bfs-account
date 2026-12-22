@@ -1,0 +1,219 @@
+#!/usr/bin/python3 -I
+"""Manage sync accounts and device tokens on the box. Run as root.
+
+  bfs-account create ACCOUNT              new account with empty storage
+  bfs-account add-device ACCOUNT DEVICE   print a new token for one device, once
+  bfs-account revoke-device ACCOUNT DEVICE
+  bfs-account list
+
+The registry holds only SHA-256 digests. Names live beside it in
+account-names.json, which the server never reads. Registry changes restart
+bfs-sync, because the server loads the registry at startup.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from uuid import uuid4
+
+SECRETS = Path("/srv/bfs/secrets")
+REGISTRY = SECRETS / "accounts.json"
+NAMES = SECRETS / "account-names.json"
+STATE = Path("/srv/bfs/state")
+LOCK = Path("/srv/bfs/backup/.maintenance.lock")
+SERVER = "/opt/bfs/current/server/main.py"
+USER = "bfs"
+UNIT = "bfs-sync.service"
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+class Failure(Exception):
+    """An actionable message for the operator."""
+
+
+def read_json(path, missing=None):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if missing is not None:
+            return missing
+        raise Failure(f"{path} is missing. Run bootstrap.sh volume on a new box, or restore it from backup.") from None
+    except (OSError, ValueError) as failure:
+        raise Failure(f"Cannot read {path}: {failure}. Restore it from the latest backup.") from failure
+
+
+def write_json(path, value):
+    """Replace a root-only file atomically and durably."""
+    descriptor, temporary = tempfile.mkstemp(prefix=".bfs-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            json.dump(value, output, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def restart_server():
+    if subprocess.run(["systemctl", "is-active", "--quiet", UNIT], check=False).returncode != 0:
+        print(f"{UNIT} is not running; the change applies when it starts.", file=sys.stderr)
+        return
+    subprocess.run(["systemctl", "restart", UNIT], check=True)
+    cause = "no attempt made"
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2):
+                return
+        except (urllib.error.URLError, OSError) as failure:
+            cause = failure
+            time.sleep(1)
+    raise Failure(f"The change is saved but {UNIT} does not answer after its restart ({cause}). See: journalctl -u {UNIT} -n 50")
+
+
+def initialize_storage(account_id):
+    """Create the account's storage as the service user, before registering it."""
+    owner = pwd.getpwnam(USER)
+    descriptor, temporary = tempfile.mkstemp(prefix="bfs-init-", dir="/run")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            json.dump({"accounts": [{"id": account_id, "tokenSha256": []}]}, output)
+        os.chown(temporary, owner.pw_uid, owner.pw_gid)
+        result = subprocess.run(
+            ["/usr/bin/python3", SERVER, "--accounts-file", temporary, "--data-dir", str(STATE), "--initialize-storage"],
+            user=owner.pw_uid, group=owner.pw_gid, extra_groups=[], umask=0o077, cwd="/",
+            env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    if result.returncode != 0:
+        raise Failure(f"Storage initialization for the new account failed (message above). It was not registered; inspect {STATE / account_id}.")
+
+
+def find_account(registry, names, label):
+    account_id = next((key for key, value in names.items() if value["name"] == label), None)
+    if account_id is None:
+        known = ", ".join(sorted(value["name"] for value in names.values())) or "none"
+        raise Failure(f"No account is named {label}. Known accounts: {known}.")
+    account = next((item for item in registry["accounts"] if item["id"] == account_id), None)
+    if account is None:
+        raise Failure(f"Account {label} ({account_id}) is named in {NAMES} but not in {REGISTRY}. Restore the registry from backup.")
+    return account
+
+
+def create(registry, names, label):
+    if any(value["name"] == label for value in names.values()):
+        raise Failure(f"An account named {label} already exists.")
+    account_id = str(uuid4())
+    initialize_storage(account_id)
+    names[account_id] = {"name": label, "devices": {}}
+    write_json(NAMES, names)
+    registry["accounts"].append({"id": account_id, "tokenSha256": []})
+    write_json(REGISTRY, registry)
+    restart_server()
+    print(f"Account {label} created: {account_id}\nNext: bfs-account add-device {label} DEVICE")
+
+
+def add_device(registry, names, label, device):
+    account = find_account(registry, names, label)
+    devices = names[account["id"]]["devices"]
+    if device in devices.values():
+        raise Failure(f"Account {label} already has a device named {device}. Revoke it first to replace its token.")
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    # Name first: an interruption can leave a name without access, never
+    # access without a name.
+    devices[digest] = device
+    write_json(NAMES, names)
+    account["tokenSha256"].append(digest)
+    write_json(REGISTRY, registry)
+    # The token cannot be recovered later, so show it even if the restart fails.
+    print(f"Token for {device} on account {label}, shown only now. Store it in the password manager:\n\n{token}\n", flush=True)
+    restart_server()
+
+
+def revoke_device(registry, names, label, device):
+    account = find_account(registry, names, label)
+    devices = names[account["id"]]["devices"]
+    digests = {key for key, value in devices.items() if value == device}
+    if not digests:
+        raise Failure(f"Account {label} has no device named {device}. See: bfs-account list")
+    account["tokenSha256"] = [item for item in account["tokenSha256"] if item not in digests]
+    write_json(REGISTRY, registry)
+    restart_server()
+    for digest in digests:
+        del devices[digest]
+    write_json(NAMES, names)
+    print(f"Revoked {device} on account {label}.")
+
+
+def show(registry, names):
+    if not registry["accounts"]:
+        print("No accounts. Create one with: bfs-account create main")
+    for account in registry["accounts"]:
+        entry = names.get(account["id"], {"name": "(unnamed)", "devices": {}})
+        print(f"{entry['name']}  {account['id']}")
+        for digest in account["tokenSha256"]:
+            print(f"  {entry['devices'].get(digest, '(unnamed device)')}  sha256:{digest[:12]}")
+
+
+def valid_name(value):
+    if not NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("use 1 to 32 lowercase letters, digits and hyphens")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list")
+    commands.add_parser("create").add_argument("account", type=valid_name)
+    for name in ("add-device", "revoke-device"):
+        command = commands.add_parser(name)
+        command.add_argument("account", type=valid_name)
+        command.add_argument("device", type=valid_name)
+    arguments = parser.parse_args()
+    if os.geteuid() != 0:
+        raise Failure("Run as root on the box.")
+    if not os.path.ismount("/srv/bfs"):
+        raise Failure("/srv/bfs is not mounted, so the encrypted volume is locked. Run bfs-unlock first.")
+    os.umask(0o077)
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure("A backup, deploy or other account change is running. Retry when it finishes.") from None
+        registry, names = read_json(REGISTRY), read_json(NAMES, missing={})
+        match arguments.command:
+            case "create":
+                create(registry, names, arguments.account)
+            case "add-device":
+                add_device(registry, names, arguments.account, arguments.device)
+            case "revoke-device":
+                revoke_device(registry, names, arguments.account, arguments.device)
+            case "list":
+                show(registry, names)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Failure, OSError, subprocess.CalledProcessError) as failure:
+        raise SystemExit(f"bfs-account: {failure}") from None

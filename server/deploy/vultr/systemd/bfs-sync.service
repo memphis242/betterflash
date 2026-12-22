@@ -1,0 +1,53 @@
+# The sync server, on loopback only; Caddy terminates TLS in front of it.
+# Not enabled: bfs.target (started by bfs-unlock) pulls it in.
+[Unit]
+Description=BetterFlash sync server
+# While the volume is locked this fails the start with "Assertion failed"
+# instead of creating unencrypted state on the boot disk.
+AssertPathIsMountPoint=/srv/bfs
+After=network.target
+PartOf=bfs.target
+
+[Service]
+Type=simple
+User=bfs
+Group=bfs
+EnvironmentFile=/etc/bfs/limits.conf
+Environment=PYTHONDONTWRITEBYTECODE=1
+LoadCredential=accounts.json:/srv/bfs/secrets/accounts.json
+ExecStart=/usr/bin/python3 /opt/bfs/current/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file %d/accounts.json --data-dir /srv/bfs/state
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+# Decoding one 32-megapixel image takes about 128 MB; four can run at once.
+MemoryHigh=896M
+MemoryMax=1G
+# The server never makes outbound connections.
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/bfs/state
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

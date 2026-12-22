@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#
+# Unlock the encrypted data volume after a reboot and start sync.
+# Run as root, interactively, over SSH through NetBird (or on the Vultr web
+# console if NetBird is down). It asks for the LUKS passphrase.
+#
+#   bfs-unlock            unlock, mount, swap on, start bfs.target, check health,
+#                         start a catch-up backup
+#   bfs-unlock --no-start unlock and mount only (for restores and maintenance)
+#
+# Idempotent: each step is skipped when already done.
+set -Eeuo pipefail
+BFS_JOB=bfs-unlock
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+
+start=1
+case ${1:-} in
+  '') ;;
+  --no-start) start=0 ;;
+  *) bfs_die "unknown argument '$1'; usage: bfs-unlock [--no-start]" ;;
+esac
+
+bfs_require_root
+bfs_source_env "$BFS_HOST_ENV"
+: "${BFS_LUKS_DEVICE:?$BFS_HOST_ENV must set BFS_LUKS_DEVICE (for example /dev/disk/by-uuid/<luks uuid>)}"
+
+if [[ -e /dev/mapper/$BFS_MAPPER ]]; then
+  bfs_log "/dev/mapper/$BFS_MAPPER is already open"
+else
+  [[ -e $BFS_LUKS_DEVICE ]] || bfs_die "$BFS_LUKS_DEVICE does not exist. Is the Block Storage volume attached? Check the Vultr panel (Storage) and lsblk."
+  bfs_log "opening $BFS_LUKS_DEVICE (type the LUKS passphrase)"
+  cryptsetup open "$BFS_LUKS_DEVICE" "$BFS_MAPPER" \
+    || bfs_die "cryptsetup open failed (wrong passphrase, or see the message above). Retry bfs-unlock."
+fi
+
+if bfs_is_unlocked; then
+  bfs_log "$BFS_MOUNT is already mounted"
+else
+  mount -o nodev,nosuid,noexec "/dev/mapper/$BFS_MAPPER" "$BFS_MOUNT"
+  bfs_log "mounted $BFS_MOUNT"
+fi
+
+if [[ -f $BFS_SWAPFILE ]]; then
+  if swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE"; then
+    bfs_log "swap already on"
+  else
+    swapon "$BFS_SWAPFILE"
+    bfs_log "swap on"
+  fi
+else
+  bfs_warn "no $BFS_SWAPFILE; run bootstrap.sh volume to create it"
+fi
+
+# A state directory that is not 700 bfs is a sign the volume was restored or edited by hand.
+if [[ -d $BFS_STATE ]]; then
+  owner=$(stat -c '%U:%a' "$BFS_STATE")
+  [[ $owner == "$BFS_USER:700" ]] || bfs_warn "$BFS_STATE is $owner, expected $BFS_USER:700 (chown $BFS_USER:$BFS_USER $BFS_STATE; chmod 700 $BFS_STATE)"
+fi
+
+(( start )) || { bfs_log "unlocked; services not started (--no-start)"; exit 0; }
+
+systemctl start bfs.target
+bfs_log "started bfs.target; waiting for the sync server"
+bfs_wait_sync || bfs_die "bfs-sync did not answer within 60s: journalctl -u bfs-sync -n 50"
+
+# Check health before the catch-up backup, which briefly stops sync. Caddy may
+# need a moment, so retry quietly and then run once with reporting.
+for _ in $(seq 1 12); do
+  BFS_NO_PING=1 bfs-health >/dev/null 2>&1 && break
+  sleep 5
+done
+bfs-health || bfs_die "unlocked and started, but bfs-health reports problems (above)"
+
+# A backup whose time fell inside the locked window failed and reported it.
+systemctl start --no-block bfs-backup.service
+bfs_log "catch-up backup started (journalctl -u bfs-backup -f)"
+bfs_log "sync is up"
