@@ -34,7 +34,7 @@ if ! bfs_is_unlocked; then
   bfs_die "encrypted volume is locked ($BFS_MOUNT not mounted), so sync is down. Unlock it: ssh root@<host> then bfs-unlock."
 fi
 
-swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE" \
+swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null \
   || fail "swap $BFS_SWAPFILE is not active (swapon $BFS_SWAPFILE)"
 
 # bfs-backup and bfs-release stop the server for a short snapshot.

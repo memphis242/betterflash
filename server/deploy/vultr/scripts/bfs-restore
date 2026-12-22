@@ -2,14 +2,19 @@
 #
 # Restore account data from the restic repository.
 #
-#   bfs-restore [SNAPSHOT]     (default: latest; ids from restic snapshots)
+#   bfs-restore [SNAPSHOT]                  (default: latest)
+#   bfs-restore --registry-only [SNAPSHOT]
 #
 # Replaces every account in the snapshot's registry with the snapshot's copy,
 # moving any current copy to /srv/bfs/backup/replaced-<time>. On a new volume,
 # whose registry is still empty, it also restores the registry and any secret
 # file that is missing.
 #
-# It leaves sync STOPPED on purpose. A device that synced after the snapshot
+# --registry-only brings back a lost or damaged accounts.json and its names file
+# and leaves account data alone. Tokens added since the snapshot stop working,
+# and tokens revoked since then work again.
+#
+# A full restore leaves sync STOPPED on purpose. A device that synced after the snapshot
 # holds a position in the event log that the restored server has not reached.
 # Letting it reconnect can hide changes from it, so read runbook section 7
 # before starting sync again.
@@ -18,7 +23,9 @@ BFS_JOB=bfs-restore
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
 
-(( $# <= 1 )) || bfs_die "usage: bfs-restore [SNAPSHOT]"
+registry_only=0
+if [[ ${1:-} == --registry-only ]]; then registry_only=1; shift; fi
+(( $# <= 1 )) || bfs_die "usage: bfs-restore [--registry-only] [SNAPSHOT]"
 snapshot=${1:-latest}
 [[ $snapshot =~ ^(latest|[0-9a-f]{8,64})$ ]] || bfs_die "'$snapshot' is not a restic snapshot id; list them with: restic snapshots --tag bfs"
 work=""
@@ -39,6 +46,28 @@ source_registry="$work$BFS_REGISTRY"
 ids=$(bfs_account_ids "$source_registry")
 [[ -n $ids ]] || bfs_die "the registry in snapshot $snapshot lists no accounts"
 
+if (( registry_only )); then
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  for f in "$BFS_REGISTRY" "$BFS_SECRETS_DIR/account-names.json"; do
+    [[ ! -e $f ]] || mv "$f" "$f.replaced-$stamp"
+    [[ ! -f $work$f ]] || install -m 600 -o root -g root "$work$f" "$f"
+  done
+  systemctl restart bfs-sync.service
+  bfs_wait_sync || bfs_die "the registry is restored but sync does not answer: journalctl -u bfs-sync -n 50"
+  bfs_log "registry restored from snapshot $snapshot; account data was not touched. Compare bfs-account list with your devices: add missing ones and revoke any you had revoked since."
+  exit 0
+fi
+
+# Without a readable registry, live accounts would be replaced by older copies
+# when only the registry was lost.
+if [[ -f $BFS_REGISTRY ]]; then
+  current=$(bfs_account_ids)
+elif [[ -n $(find "$BFS_STATE" -mindepth 1 -maxdepth 1 -type d ! -name logs -print -quit) ]]; then
+  bfs_die "$BFS_REGISTRY is missing but $BFS_STATE holds accounts. Restore only the registry first: bfs-restore --registry-only"
+else
+  current=""
+fi
+
 # Verify everything before touching live data.
 data="$work$BFS_BACKUP_DIR/nightly"
 chown "$BFS_USER:$BFS_USER" "$data"
@@ -49,7 +78,6 @@ while IFS= read -r id; do
   bfs_python backup.py verify "$data/$id" || bfs_die "account $id in snapshot $snapshot fails verification (message above); choose another snapshot. Live data was not touched."
 done <<<"$ids"
 
-if [[ -f $BFS_REGISTRY ]]; then current=$(bfs_account_ids); else current=""; fi
 systemctl stop bfs-sync.service
 if [[ -z $current ]]; then
   cp -an "$work$BFS_SECRETS_DIR/." "$BFS_SECRETS_DIR/"

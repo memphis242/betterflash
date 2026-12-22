@@ -20,10 +20,15 @@ for unit in bfs-backup bfs-backup-verify bfs-restore-drill; do
   fi
 done
 
+# Checked before anything stops, so a refusal leaves sync running.
+if bfs_is_unlocked && [[ $(readlink "/proc/$PPID/cwd") == "$BFS_MOUNT"* ]]; then
+  bfs_die "your shell is inside $BFS_MOUNT, which would keep the volume busy. Run: cd / ; then rerun bfs-lock"
+fi
+
 systemctl stop bfs.target caddy.service bfs-sync.service
 bfs_log "services stopped"
 
-if swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE"; then
+if swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null; then
   swapoff "$BFS_SWAPFILE"
   bfs_log "swap off"
 fi

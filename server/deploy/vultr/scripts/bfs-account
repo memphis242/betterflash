@@ -48,9 +48,9 @@ def read_json(path, missing=None):
     except FileNotFoundError:
         if missing is not None:
             return missing
-        raise Failure(f"{path} is missing. Run bootstrap.sh volume on a new box, or restore it from backup.") from None
+        raise Failure(f"{path} is missing. On a new box run bootstrap.sh volume; otherwise run: bfs-restore --registry-only") from None
     except (OSError, ValueError) as failure:
-        raise Failure(f"Cannot read {path}: {failure}. Restore it from the latest backup.") from failure
+        raise Failure(f"Cannot read {path}: {failure}. Restore the registry with: bfs-restore --registry-only") from failure
 
 
 def write_json(path, value):

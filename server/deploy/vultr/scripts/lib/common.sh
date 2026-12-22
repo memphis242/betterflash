@@ -192,8 +192,10 @@ bfs_resume_sync() {
 bfs_account_ids() {
   local file=${1:-$BFS_REGISTRY}
   "$BFS_PYTHON" -I -c 'import json,sys,uuid
-for a in json.load(open(sys.argv[1]))["accounts"]: print(uuid.UUID(a["id"]))' "$file" \
-    || bfs_die "cannot read account ids from $file; restore the registry from the latest backup (docs/sync-deploy-vultr.md section 7)"
+try: ids=[uuid.UUID(a["id"]) for a in json.load(open(sys.argv[1]))["accounts"]]
+except (OSError,ValueError,KeyError,TypeError,AttributeError) as e: sys.exit(f"{type(e).__name__}: {e}")
+for i in ids: print(i)' "$file" \
+    || bfs_die "cannot read account ids from $file; if this is the live registry, restore it alone with: bfs-restore --registry-only"
 }
 
 # Run a script of the live release (or BFS_CODE_DIR) as the service account.

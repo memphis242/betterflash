@@ -42,7 +42,7 @@ else
 fi
 
 if [[ -f $BFS_SWAPFILE ]]; then
-  if swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE"; then
+  if swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null; then
     bfs_log "swap already on"
   else
     swapon "$BFS_SWAPFILE"

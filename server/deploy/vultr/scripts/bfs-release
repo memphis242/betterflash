@@ -53,7 +53,7 @@ cmd_list() {
 }
 
 cmd_install() {
-  local tarball=${1:-} id dir previous old kept=0
+  local tarball=${1:-} id ids dir previous old kept=0
   [[ -n $tarball && -f $tarball ]] || bfs_die "release tarball '${tarball}' not found; copy it over first (runbook section 6)"
   bfs_require_unlocked
   bfs_lock_maintenance
@@ -73,8 +73,10 @@ cmd_install() {
     || bfs_die "release $id does not start on this box (message above); the live service was not touched"
 
   [[ -z $previous ]] || printf '%s\n' "$previous" >"$incoming/PREVIOUS"
+  # Assigned on its own so that an unreadable registry stops the deploy.
+  ids=$(bfs_account_ids)
   bfs_pause_sync
-  if [[ -n $previous && -n $(bfs_account_ids) ]]; then
+  if [[ -n $previous && -n $ids ]]; then
     # Only the newest pre-deploy snapshot is kept; restic holds the history.
     rm -rf -- "$PRE_DEPLOY.new"
     bfs_snapshot_accounts "$PRE_DEPLOY.new"

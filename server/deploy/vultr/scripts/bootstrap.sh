@@ -131,6 +131,9 @@ install_files() {
   for f in "$DEPLOY_DIR"/scripts/bfs-*; do
     install -m 755 "$f" "/usr/local/sbin/$(basename "$f")"
   done
+  # A running Caddy keeps its old configuration until it is restarted.
+  cmp -s "$DEPLOY_DIR/caddy/Caddyfile" /etc/caddy/Caddyfile || changed_caddy=1
+  cmp -s "$DEPLOY_DIR/systemd/caddy.service" /etc/systemd/system/caddy.service || changed_caddy=1
   for f in "$DEPLOY_DIR"/systemd/*; do
     install -m 644 "$f" "/etc/systemd/system/$(basename "$f")"
   done
@@ -159,7 +162,7 @@ install_files() {
   else
     [[ -x /usr/local/bin/caddy ]] || bfs_die "no Caddy binary at $caddy_src and none installed; build the release with server/deploy/vultr/scripts/build-release.sh"
   fi
-  /usr/local/bin/caddy list-modules | grep -q '^dns.providers.cloudflare' \
+  /usr/local/bin/caddy list-modules | grep '^dns.providers.cloudflare' >/dev/null \
     || bfs_die "/usr/local/bin/caddy has no dns.providers.cloudflare module; rebuild it with build-release.sh"
 }
 
@@ -168,7 +171,7 @@ setup_selinux() {
   # denied". Everything else runs under the default labels (/opt/bfs is bin_t
   # and usr_t; services run as unconfined_service_t inside their systemd
   # sandboxes).
-  semanage fcontext -l | grep -q '^/srv/bfs/swapfile ' \
+  semanage fcontext -l | grep '^/srv/bfs/swapfile ' >/dev/null \
     || semanage fcontext -a -t swapfile_t /srv/bfs/swapfile
   restorecon -F /usr/local/bin/caddy
   restorecon -RF /etc/caddy /opt/bfs
@@ -181,8 +184,13 @@ enable_units() {
   # Started only by bfs-unlock (bfs.target), never at boot.
   systemctl disable caddy.service bfs-sync.service >/dev/null 2>&1 || true
   if (( changed_caddy )) && systemctl is-active --quiet caddy; then
+    (
+      bfs_source_env "$BFS_HOST_ENV"
+      bfs_source_env "$BFS_SECRETS_DIR/caddy.env"
+      /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+    ) || bfs_die "the new Caddy configuration does not validate, so the running Caddy was left alone. It would fail at the next restart. Check it as shown in runbook section 9."
     systemctl restart caddy
-    bfs_log "restarted caddy on the new binary"
+    bfs_log "restarted caddy on the new binary or configuration"
   fi
 }
 
@@ -231,7 +239,7 @@ cmd_volume() {
     fi
   fi
   restorecon -RF "$BFS_MOUNT"
-  swapon --show=NAME --noheadings | grep -qx "$BFS_SWAPFILE" || swapon "$BFS_SWAPFILE"
+  swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null || swapon "$BFS_SWAPFILE"
 
   local f missing=()
   for f in caddy.env backup.env restic-password; do

@@ -351,6 +351,7 @@ cp /root/rel/<id>/deploy/env/backup.env.example backup.env
 vi backup.env                       # bucket URL, B2 keyID and applicationKey
 vi /etc/bfs/healthchecks.env        # the five ping URLs
 ( set -a; . ./backup.env; restic init )
+cd /root; umask 022
 ```
 
 **Verify:** "created restic repository", and `ls -l /srv/bfs/secrets` shows
@@ -411,7 +412,7 @@ shared by all collections on the PC. Pass the rehearsal token through the
 environment instead, so it is never saved:
 
 ```bash
-read -rs -p 'rehearsal pc token: ' BETTERFLASH_SYNC_TOKEN && export BETTERFLASH_SYNC_TOKEN; echo
+printf 'rehearsal pc token: '; read -rs BETTERFLASH_SYNC_TOKEN; export BETTERFLASH_SYNC_TOKEN; echo
 BETTERFLASH_SYNC_ENDPOINT=https://flashcards.example.com \
   scripts/run-desktop.sh --data-dir ~/.cache/bfs-rehearsal
 unset BETTERFLASH_SYNC_TOKEN
@@ -556,9 +557,22 @@ accounts to `/srv/bfs/backup/replaced-<time>`. After the check above:
 `systemctl start bfs.target && bfs-health`. Delete the `replaced-` directory
 once you are sure; it takes space.
 
+**Only the registry is lost or damaged** (`accounts.json`): run
+`bfs-restore --registry-only`. It leaves account data alone and restarts sync.
+Then compare `bfs-account list` with your devices, because tokens go back to
+how they were at the backup, including any you revoked since.
+
 ### Restore C: the instance is gone
 
 Run `vultr-provision.sh inventory` and look for the volume `bfs-data`.
+
+In both cases, first remove the old box's identity. **[YOU]** Delete the old
+`bfs-host` peer in NetBird, or the new box gets a different name. **[PC]**
+Forget its SSH host key, and the old address if you used it:
+
+```bash
+ssh-keygen -R bfs-host.netbird.cloud
+```
 
 **Instance gone, volume intact.** Nothing needs restoring, and no device is
 affected.
@@ -585,7 +599,7 @@ affected.
 `restic init`. Then:
 
 ```bash
-bfs-release install /root/bfs-release-<id>.tar.gz    # reports that Caddy has no token yet
+bfs-release install /root/bfs-release-<id>.tar.gz    # Caddy cannot start yet
 bfs-restore                                          # brings back accounts, registry and caddy.env
 ```
 
@@ -648,6 +662,13 @@ text says what failed. Then:
 bfs-health                                   # everything wrong right now
 journalctl -u bfs-sync -u caddy -n 50
 tail /srv/bfs/state/logs/sync.log            # find the request ID the app shows
+```
+
+To check the Caddy configuration by hand:
+
+```bash
+( set -a; . /etc/bfs/host.env; . /srv/bfs/secrets/caddy.env; set +a
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile )
 ```
 
 ## 10. What will bite
