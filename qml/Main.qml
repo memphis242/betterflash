@@ -1529,8 +1529,9 @@ ApplicationWindow {
         readonly property real safeBottom: fitEditor && parent ? parent.SafeArea.margins.bottom : 0
         readonly property rect keyboard: Qt.inputMethod.keyboardRectangle
         readonly property bool typingOnPhone: fitEditor && window.androidPlatform && Qt.inputMethod.visible
-        readonly property real bottomEdge: typingOnPhone && keyboard.height > 0 && keyboard.y > 0
-            ? Math.min(window.height - safeBottom, keyboard.y) : window.height - safeBottom
+        readonly property real bottomEdge: !typingOnPhone ? window.height - safeBottom
+            : keyboard.height > 0 && keyboard.y > 0 && keyboard.y < window.height
+                ? keyboard.y : Math.round(window.height * 0.47)
         readonly property real editorSpace: Math.max(0, bottomEdge - safeTop - 2 * window.gutter)
         x: Math.round((window.width - width) / 2)
         y: Math.round(safeTop + (bottomEdge - safeTop - height) / 2)
@@ -1738,6 +1739,7 @@ ApplicationWindow {
                 visible: deckDialog.typingOnPhone
                 text: "Save"
                 primary: true
+                Accessible.name: "Save deck"
                 enabled: saveDeckButton.enabled
                 onClicked: window.submitDeck()
             }
@@ -2221,6 +2223,7 @@ ApplicationWindow {
                 ScrollView {
                     id: editorScroll
                     objectName: "editorScroll"
+                    onAvailableHeightChanged: if (cardDialog.composing) Qt.callLater(editorSource.followCursor)
                     clip: true
                     contentWidth: availableWidth
                     TextArea {
@@ -2228,6 +2231,16 @@ ApplicationWindow {
                         ContextMenu.menu: TextEditingMenu { editor: editorSource }
                         readOnly: window.editorModelBusy
                         objectName: "editorSource"
+                        function followCursor() {
+                            if (!cardDialog.composing) return
+                            const view = editorScroll.contentItem
+                            const bottom = cursorRectangle.y + cursorRectangle.height + bottomPadding
+                            if (bottom > view.contentY + view.height)
+                                view.contentY = Math.max(0, Math.min(view.contentHeight, bottom) - view.height)
+                            else if (cursorRectangle.y < view.contentY)
+                                view.contentY = Math.max(0, cursorRectangle.y - topPadding)
+                        }
+                        onCursorRectangleChanged: if (cardDialog.composing) Qt.callLater(followCursor)
                         Keys.priority: Keys.BeforeItem
                         Keys.onShortcutOverride: function(event) {
                             if (window.editorKeyboardContext() && window.isEditorTabNavigationKey(event))
@@ -2637,6 +2650,7 @@ ApplicationWindow {
             }
             GridLayout {
                 Layout.fillWidth: true
+                visible: !cardDialog.typingOnPhone
                 columns: cardDialog.width < 600 ? 1 : 3
                 columnSpacing: 10
                 rowSpacing: 10

@@ -28,18 +28,24 @@ ColumnLayout {
     function recallLabel(fraction, points) { return ReviewPresentation.recallLabel(fraction, points) }
     function resetScroll() { reviewContentScroll.contentItem.contentY = 0 }
 
+    Timer {
+        id: positionAnswer
+        property string variant: ""
+        interval: 60
+        onTriggered: {
+            if (!panel.visible || !app.answerRevealed || variant !== app.currentCard.variantId) return
+            const viewport = reviewContentScroll.contentItem
+            const limit = Math.max(0, viewport.contentHeight - viewport.height)
+            if (answerHeading.y > viewport.contentY + viewport.height * 0.6)
+                viewport.contentY = Math.min(limit, Math.max(0, answerHeading.y - viewport.height * 0.2))
+        }
+    }
     Connections {
         target: app
         function onAnswerRevealedChanged() {
             if (!panel.compact || !panel.visible || !app.answerRevealed) return
-            const variant = app.currentCard.variantId
-            Qt.callLater(function () {
-                if (!panel.visible || !app.answerRevealed || variant !== app.currentCard.variantId) return
-                const viewport = reviewContentScroll.contentItem
-                const limit = Math.max(0, viewport.contentHeight - viewport.height)
-                if (answerHeading.y > viewport.contentY + viewport.height * 0.6)
-                    viewport.contentY = Math.min(limit, Math.max(0, answerHeading.y - viewport.height * 0.2))
-            })
+            positionAnswer.variant = app.currentCard.variantId
+            positionAnswer.restart()
         }
     }
 
@@ -50,8 +56,10 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentWidth: availableWidth
+        contentHeight: readingColumn.implicitHeight
         clip: true
         ColumnLayout {
+            id: readingColumn
             width: reviewContentScroll.availableWidth
             spacing: panel.compact ? 10 : 18
             ScrollView {

@@ -106,9 +106,12 @@ Dialog {
     readonly property int recordedDays: summary.firstRecordedAt
         ? Math.max(0, Math.floor((now - new Date(summary.firstRecordedAt).getTime()) / 86400000)) : 0
     parent: Overlay.overlay
-    anchors.centerIn: parent
+    readonly property real safeTop: parent ? parent.SafeArea.margins.top : 0
+    readonly property real safeBottom: parent ? parent.SafeArea.margins.bottom : 0
+    x: (ui.width - width) / 2
+    y: safeTop + (ui.height - safeTop - safeBottom - height) / 2
     width: Math.min(chatOpen ? 2000 : 1560, ui.width - 2 * ui.gutter)
-    height: Math.min(900, ui.height - 2 * ui.gutter)
+    height: Math.min(900, ui.height - safeTop - safeBottom - 2 * ui.gutter)
     padding: width < 650 ? 14 : 24
     modal: true
     focus: true
