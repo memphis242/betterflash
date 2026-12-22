@@ -1017,23 +1017,24 @@ Item {
                     delegate: Item {
                         id: treeRow; required property var entry; required property int index
                         readonly property var modelData: entry
+                        readonly property real indent: Math.min(modelData.depth * 20, width * 0.25)
                         width: treeList.width; height: 50
                         function openContextMenu() { deckContextMenu.popup(treeRow, 0, height) }
                         Rectangle {
-                            anchors.fill: parent; anchors.leftMargin: 4 + treeRow.modelData.depth * 20; anchors.rightMargin: 4; radius: 5
+                            anchors.fill: parent; anchors.leftMargin: 4 + treeRow.indent; anchors.rightMargin: 4; radius: 5
                             color: ui.selectedDeck.id === treeRow.modelData.id ? Theme.accentSoft : (treeMouse.containsMouse ? Theme.surfaceRaised : Theme.transparent)
                             border.width: library.dragging && library.dropDeckId === treeRow.modelData.id || ui.selectedDeck.id === treeRow.modelData.id || treeList.activeFocus && treeList.currentIndex === treeRow.index ? 2 : 0
                             border.color: library.dragging && library.dropDeckId === treeRow.modelData.id ? (library.dropValid ? Theme.accent : Theme.inkMuted) : ui.selectedDeck.id === treeRow.modelData.id ? Theme.accent : Theme.rule
                         }
                         RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 10 + treeRow.modelData.depth * 20; anchors.rightMargin: 12; spacing: 9
+                            anchors.fill: parent; anchors.leftMargin: 10 + treeRow.indent; anchors.rightMargin: 12; spacing: 9
                             GlyphButton {
                                 visible: treeRow.modelData.hasChildren; glyph: treeRow.modelData.expanded ? "down" : "chevron-right"; glyphSize: 15; implicitWidth: 26; implicitHeight: 30
                                 hint: treeRow.modelData.expanded ? "Collapse deck" : "Expand deck"; onClicked: library.toggleDeck(treeRow.modelData.id)
                             }
                             Item { visible: !treeRow.modelData.hasChildren; implicitWidth: 26; implicitHeight: 30 }
                             Icon { kind: treeRow.modelData.expanded ? "folder-open" : "folder"; width: 22; height: 22; stroke: ui.selectedDeck.id === treeRow.modelData.id ? Theme.accent : Theme.inkMuted }
-                            Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: treeRow.modelData.deck.name; color: library.searchingDecks && !treeRow.modelData.actualMatch ? Theme.inkMuted : Theme.ink; font.family: Theme.contentFont; font.pixelSize: 17; elide: Text.ElideRight }
+                            Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: treeRow.modelData.deck.name; Layout.minimumWidth: 0; wrapMode: Text.Wrap; maximumLineCount: library.compactLayout ? 2 : 1; color: library.searchingDecks && !treeRow.modelData.actualMatch ? Theme.inkMuted : Theme.ink; font.family: Theme.contentFont; font.pixelSize: 17; elide: Text.ElideRight }
                             Label {
                                 visible: library.searchingDecks && treeRow.modelData.actualMatch
                                 text: library.deckMatchLabel(treeRow.modelData)
@@ -1052,7 +1053,7 @@ Item {
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             anchors.left: parent.left
-                            anchors.leftMargin: 42 + treeRow.modelData.depth * 20
+                            anchors.leftMargin: 42 + treeRow.indent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             property point pressPosition: Qt.point(0, 0)
@@ -1173,7 +1174,7 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
                         Label { Layout.minimumWidth: 0; elide: Text.ElideRight; text: "Cards"; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 24; font.weight: Font.DemiBold }
-                        Label { Layout.minimumWidth: 0; textFormat: Text.PlainText; text: (ui.selectedDeck.id ? ui.selectedDeck.name + " / " + library.scopeDescription() : "Entire collection") + " / " + library.visibleCards.length + " cards"; color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                        Label { Layout.minimumWidth: 0; textFormat: Text.PlainText; text: (ui.selectedDeck.id ? ui.selectedDeck.name + (library.compactLayout ? "" : " / " + library.scopeDescription()) : "Entire collection") + " / " + library.visibleCards.length + " cards"; color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
                     }
                     PaneToggleButton { visible: !library.compactLayout; rightSide: true; hint: "Close card pane"; onClicked: library.setCardsVisible(false) }
                 }
@@ -1490,7 +1491,7 @@ Item {
                             contentItem: ColumnLayout {
                                 spacing: 5
                                 RowLayout { Layout.fillWidth: true; spacing: 8
-                                    Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); Layout.minimumWidth: 0; wrapMode: Text.Wrap; maximumLineCount: library.compactLayout ? 2 : 1; color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
                                     Label {
                                         visible: !!(cardRow.modelData.loadError && cardRow.modelData.loadError.code)
                                         text: "Needs repair"
@@ -1599,7 +1600,7 @@ Item {
                             event.accepted = true
                         }
                     }
-                    Label { parent: cardList; visible: cardList.count === 0 && (!library.searchEngine.busy || !library.searchingCards); anchors.centerIn: parent; text: library.activeFilterCount > 0 ? "No cards match these filters." : ui.cardSearchText ? "No cards match this search." : ui.selectedDeck.id ? "This deck has no cards yet." : "No cards in the library yet."; color: Theme.inkMuted; wrapMode: Text.Wrap }
+                    Label { parent: cardList; width: Math.max(0, cardList.width - 24); horizontalAlignment: Text.AlignHCenter; visible: cardList.count === 0 && (!library.searchEngine.busy || !library.searchingCards); anchors.centerIn: parent; text: library.activeFilterCount > 0 ? "No cards match these filters." : ui.cardSearchText ? "No cards match this search." : ui.selectedDeck.id ? "This deck has no cards yet." : "No cards in the library yet."; color: Theme.inkMuted; wrapMode: Text.Wrap }
                 }
             }
         }

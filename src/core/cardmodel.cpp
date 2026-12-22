@@ -420,7 +420,9 @@ std::expected<QList<struct Card>,QString> atomicCardsFromProposals(const struct 
         if (questions.contains(question))
             return std::unexpected(QStringLiteral("Give every proposed card a distinct question."));
         questions.insert(question);
-        for (const QString &name:*cardMediaReferences(proposed)) {
+        const auto references = cardMediaReferences(proposed);
+        if (!references) return std::unexpected(references.error());
+        for (const QString &name : *references) {
             if (!validImageName(name)) continue;
             if (!allowedImages.contains(name))
                 return std::unexpected(QStringLiteral("A proposed card references an image that is absent from the original card."));
@@ -579,7 +581,9 @@ std::expected<struct Collection, QString> collectionFromJson(const QJsonObject &
         variantIds.insert(record->id);variants.insert(record->id,*record);result.variants.append(*record);
     }
     for (const struct Card &card : result.cards) {
-        for (const QString &key : *variantKeys(card)) {
+        const auto keys = variantKeys(card);
+        if (!keys) return std::unexpected(keys.error());
+        for (const QString &key : *keys) {
             if (!variantIds.contains(variantId(card.id,key)))
                 return std::unexpected(QStringLiteral("Source note is missing a review variant."));
         }

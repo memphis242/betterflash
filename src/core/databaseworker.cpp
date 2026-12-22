@@ -405,7 +405,7 @@ bool DatabaseWorker::migrate()
                 if (!valid) continue;
                 const QDate oldDue = QDate::fromString(old.value(7).toString(),Qt::ISODate);
                 const QString due = oldDue.isValid() ? oldDue.startOfDay(QTimeZone::systemTimeZone()).toUTC().toString(Qt::ISODateWithMs) : model::nowUtc();
-                for (const QString &key : *model::variantKeys(note)) {
+                for (const auto keys = model::variantKeys(note); const QString &key : *keys) {
                     const struct model::Variant schedule{model::variantId(note.id,key),note.id,key,due,old.value(8).toInt(),std::clamp(old.value(9).toDouble(),betterflash::scheduler::minimumStabilityDays,betterflash::scheduler::maximumStabilityDays),std::clamp(old.value(10).toDouble(),0.0,1.0),old.value(8).toInt()>0};
                     if (!upsertVariant(schedule)) return false;
                 }
@@ -1515,7 +1515,8 @@ void DatabaseWorker::saveCard(const QString &id,const QString &deckId,const QStr
     }
     const struct HistoryScope history(this,QStringLiteral("Save card"),!repairing);
     if (!history) {emit cardSaved(recordId,requestId,false);return;}
-    for (const QString &key : *model::variantKeys(record)) {
+    Q_ASSERT(draftKeys);
+    for (const QString &key : *draftKeys) {
         const QString variantId=model::variantId(record.id,key);
         const auto found=std::find_if(existing.begin(),existing.end(),[&](const struct model::Variant &v){return v.id==variantId;});
         schedules.append(found==existing.end()?model::Variant{variantId,record.id,key,model::nowUtc()}:*found);
@@ -4025,7 +4026,7 @@ void DatabaseWorker::loadExample()
             model::setCardEditDates(note,nullptr,example.createdAt);
             const auto valid=model::cardFromMap(model::toMap(note));assert(valid.has_value());
             if (!upsertCard(note)) return false;
-            for (const QString &key : *model::variantKeys(note)) {
+            for (const auto keys = model::variantKeys(note); const QString &key : *keys) {
                 const struct model::Variant schedule{model::variantId(note.id,key),note.id,key,model::nowUtc()};
                 if (!upsertVariant(schedule)) return false;
             }

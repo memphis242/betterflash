@@ -14,7 +14,8 @@ Dialog {
     width: Math.min(1000, ui.width - 2 * ui.gutter)
     height: Math.min(760, ui.height - 2 * ui.gutter)
     padding: width < 650 ? 14 : 24
-    title: "Card preview"
+    readonly property bool compact: width < 520
+    title: compact ? "Saved" : "Card preview"
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
@@ -59,12 +60,12 @@ Dialog {
             anchors.fill: parent
             anchors.leftMargin: preview.padding
             anchors.rightMargin: preview.padding
-            spacing: 12
+            spacing: preview.compact ? 6 : 12
             Label {
                 text: preview.title
                 textFormat: Text.PlainText
                 font.family: Theme.uiFont
-                font.pixelSize: 24
+                font.pixelSize: preview.compact ? 19 : 24
                 font.bold: true
                 color: Theme.ink
                 elide: Text.ElideRight
@@ -128,6 +129,7 @@ Dialog {
                 Label { text: "Front"; color: Theme.inkMuted; visible: !!preview.card.id }
                 MarkdownPane {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredHeight: implicitHeight
                     markdown: preview.card.front || ""
                     clozePreview: preview.card.kind === "cloze"
@@ -139,6 +141,7 @@ Dialog {
                 MarkdownPane {
                     visible: !!preview.card.back
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredHeight: implicitHeight
                     markdown: preview.card.back || ""
                     selectable: true
@@ -153,8 +156,8 @@ Dialog {
         }
     }
     footer: Flow {
-        spacing: 10
-        AppButton { text: "Close"; hint: "q or Esc"; onClicked: preview.close() }
+        spacing: preview.compact ? 6 : 10
+        AppButton { visible: !preview.compact; text: "Close"; hint: "q or Esc"; onClicked: preview.close() }
         AppButton {
             id: editCard
             hint: "Shift+E"
@@ -171,7 +174,7 @@ Dialog {
             id: addAnother
             hint: "Shift+A"
             objectName: "previewAddAnotherCard"
-            text: "Add another card"
+            text: preview.compact ? "Add another" : "Add another card"
             primary: true
             enabled: !app.busy && !!preview.ui.deckById(preview.deckId).id
             onClicked: {

@@ -24,9 +24,13 @@ Dialog {
     readonly property color rimColor: resultGrade >= 0
         ? ReviewPresentation.gradeColor(resultGrade, Theme) : Theme.ledgerRule
     parent: Overlay.overlay
-    anchors.centerIn: parent
+    readonly property bool compact: width < 600
+    readonly property real safeTopMargin: parent ? parent.SafeArea.margins.top : 0
+    readonly property real safeBottomMargin: parent ? parent.SafeArea.margins.bottom : 0
+    x: (ui.width - width) / 2
+    y: safeTopMargin + (ui.height - safeTopMargin - safeBottomMargin - height) / 2
     width: Math.min(1120, ui.width - 2 * ui.gutter)
-    height: Math.min(900, ui.height - 2 * ui.gutter)
+    height: Math.min(900, ui.height - safeTopMargin - safeBottomMargin - 2 * ui.gutter)
     padding: width < 600 ? 14 : 24
     title: "Review Pit Stop"
     modal: true
@@ -72,7 +76,8 @@ Dialog {
                 Layout.fillWidth: true
                 spacing: 8
                 Label {
-                    text: dialog.title
+                    text: dialog.compact ? "Pit Stop" : dialog.title
+                    Layout.fillWidth: dialog.compact
                     color: Theme.ink
                     font.family: Theme.contentFont
                     font.pixelSize: dialog.width < 600 ? 21 : 27
@@ -82,12 +87,13 @@ Dialog {
                 }
                 GlyphButton {
                     id: pitStopHelp
+                    visible: !dialog.compact
                     glyph: "help"
                     hint: "Review Pit Stop offers one short due card at startup. Disable it in Settings > Review."
                     Accessible.name: "About Review Pit Stop"
                     toolTipOnFocus: true
                 }
-                Item { Layout.fillWidth: true }
+                Item { visible: !dialog.compact; Layout.fillWidth: true }
                 AppButton {
                     id: pitStopPause
                     objectName: "pitStopPause"
@@ -97,6 +103,19 @@ Dialog {
                     hint: (app.paused ? "Resume review" : "Pause review") + " (" + shortcuts.displayBindings.pause + ")"
                     enabled: dialog.inReview && !app.busy && !dialog.ui.pitStopToolOpen
                     onClicked: dialog.togglePause()
+                }
+                GlyphButton {
+                    id: pitStopTools
+                    visible: dialog.compact
+                    glyph: "more"
+                    hint: "Study tools"
+                    onClicked: toolsMenu.open()
+                    AppMenu {
+                        id: toolsMenu
+                        y: parent.height
+                        AppMenuItem { text: "Generate similar card"; enabled: pitStopGenerate.enabled; onTriggered: dialog.openGeneration() }
+                        AppMenuItem { text: "Recall and study help"; enabled: pitStopStudy.enabled; onTriggered: dialog.openStudyHelp() }
+                    }
                 }
                 GlyphButton {
                     id: pitStopClose
@@ -121,6 +140,9 @@ Dialog {
                         ToolTip.text: text
                         HoverHandler { id: deckPathHover }
                         id: pitStopDeckPath
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
                         textFormat: Text.PlainText
                         color: Theme.inkMuted
                         font.pixelSize: 15
@@ -150,6 +172,7 @@ Dialog {
                     }
                 }
                 Flow {
+                    visible: !dialog.compact
                     Layout.fillWidth: true
                     Layout.preferredWidth: implicitWidth
                     Layout.alignment: Qt.AlignRight | Qt.AlignTop

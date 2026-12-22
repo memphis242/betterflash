@@ -26,12 +26,17 @@ Item {
         target: ai
         function onCacheChanged() { page.refreshVoiceCorrectionCacheInfo() }
     }
-    property bool queueCollapsed: preferences.reviewQueueCollapsed
+    readonly property bool compact: width < 600
+    readonly property bool queueCollapsed: compact ? preferences.phoneQueueCollapsed : preferences.reviewQueueCollapsed
+    function setQueueCollapsed(collapsed) {
+        if (compact) preferences.phoneQueueCollapsed = collapsed
+        else preferences.reviewQueueCollapsed = collapsed
+    }
     property Settings preferences: Settings {
         category: "review"
         property bool reviewQueueCollapsed: false
+        property bool phoneQueueCollapsed: true
     }
-    onQueueCollapsedChanged: preferences.reviewQueueCollapsed = queueCollapsed
     readonly property var reviewCards: app.reviewCards
     readonly property var weakness: app.currentCard.weakness || ({})
     readonly property bool weakCard: !!weakness.assessed && Number(weakness.score) >= 25
@@ -138,21 +143,21 @@ Item {
         anchors.margins: page.ui.gutter
         ColumnLayout {
             anchors.fill: parent
-            spacing: 14
+            spacing: page.compact ? 6 : 14
             RowLayout {
                 objectName: "reviewHeader"
                 Layout.fillWidth: true
-                Layout.bottomMargin: 8
-                spacing: 14
+                Layout.bottomMargin: page.compact ? 0 : 8
+                spacing: page.compact ? 6 : 14
                 ColumnLayout {
                     id: reviewHeaderInfo
-                    readonly property real titleMaxWidth: Math.max(0, Math.min(width, reviewWorkspace.width * 0.42))
+                    readonly property real titleMaxWidth: page.compact ? Math.max(0, width - headerActions.width - 10) : Math.max(0, Math.min(width, reviewWorkspace.width * 0.42))
                     Layout.minimumWidth: 0
                     Layout.fillWidth: true
-                    spacing: 7
+                    spacing: page.compact ? 0 : 7
                     Flow {
                         Layout.fillWidth: true
-                        spacing: 14
+                        spacing: page.compact ? 8 : 14
                         Label {
                             id: titleLabel
                             objectName: "reviewDeckTitle"
@@ -160,13 +165,16 @@ Item {
                             text: page.hasCard ? (app.currentCard.deckName || ui.selectedDeck.name || "Review") : "Review"
                             color: Theme.ink
                             font.family: Theme.contentFont
-                            font.pixelSize: page.ui.width < 600 ? 21 : 27
+                            font.pixelSize: page.compact ? 19 : 27
+                            maximumLineCount: page.compact ? 2 : 1
+                            wrapMode: page.compact ? Text.Wrap : Text.NoWrap
                             elide: Text.ElideRight
                             width: Math.min(reviewHeaderInfo.titleMaxWidth, implicitWidth)
-                            height: 44
+                            height: page.compact ? Math.max(44, implicitHeight) : 44
                             verticalAlignment: Text.AlignVCenter
                         }
                         Row {
+                            id: headerActions
                             spacing: 10
                             ReviewUtilityButton {
                                 id: reviewPause
@@ -187,6 +195,7 @@ Item {
                             }
                             AppButton {
                                 objectName: "reviewSummary"
+                                visible: !page.compact
                                 text: reviewHeaderInfo.width >= 460 ? "Summarize remaining cards" : "Summarize"
                                 hint: "Summarize remaining cards"
                                 height: 44
@@ -256,6 +265,7 @@ Item {
                 }
             }
             ReviewProgress {
+                visible: !page.compact
                 Layout.fillWidth: true
                 cards: page.reviewCards
                 reviewedCount: app.reviewedCount
@@ -266,7 +276,15 @@ Item {
                 Layout.minimumHeight: 44
                 Layout.maximumHeight: 44
                 Item {
+                    visible: !page.compact
                     Layout.fillWidth: true
+                }
+                ReviewProgress {
+                    visible: page.compact
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 14
+                    cards: page.reviewCards
+                    reviewedCount: app.reviewedCount
                 }
                 ReviewUtilityButton {
                     id: returnToActive
@@ -281,14 +299,14 @@ Item {
                     visible: !page.queueCollapsed
                     glyph: "up"
                     hint: "Hide review queue"
-                    onClicked: page.queueCollapsed = true
+                    onClicked: page.setQueueCollapsed(true)
                 }
                 GlyphButton {
                     objectName: "reviewQueueReopen"
                     visible: page.queueCollapsed
                     glyph: "down"
                     hint: "Show review queue"
-                    onClicked: page.queueCollapsed = false
+                    onClicked: page.setQueueCollapsed(false)
                 }
             }
             ColumnLayout {
@@ -739,6 +757,7 @@ Item {
                     anchors.margins: 10
                     spacing: page.ui.width < 600 ? 12 : 20
                     ReviewNavigationBar {
+                        visible: !page.compact
                         objectName: "reviewPreviousCardBar"
                         Layout.preferredWidth: page.ui.width < 600 ? 28 : 38
                         Layout.fillHeight: true
@@ -754,6 +773,7 @@ Item {
                         spacing: 10
                         ReviewCardPanel {
                             id: reviewCardPanel
+                            showStudyActions: !page.compact
                             ui: page.ui
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -771,7 +791,14 @@ Item {
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 x: Math.max(0, Math.min((parent.width - width) / 2, parent.width - width - voiceUtility.width - 12))
-                                spacing: 12
+                                spacing: page.compact ? 6 : 12
+                                ReviewUtilityButton {
+                                    visible: page.compact
+                                    glyph: "arrow-left"
+                                    hint: "Previous card"
+                                    enabled: reviewQueuePreviewList.logicalActiveIndex > 0 && !app.busy && !app.paused
+                                    onClicked: app.navigateReview(-1)
+                                }
                                 ReviewUtilityButton {
                                     id: deferUtility
                                     objectName: "deferCard"
@@ -787,6 +814,13 @@ Item {
                                     hint: "Review this card on a later date" + (shortcuts.displayBindings.postpone ? " (" + shortcuts.displayBindings.postpone + ")" : "")
                                     enabled: !app.busy && page.hasCard && page.cardGrade(app.currentCard) < 0
                                     onClicked: ui.openPostpone()
+                                }
+                                ReviewUtilityButton {
+                                    visible: page.compact
+                                    glyph: "arrow-right"
+                                    hint: "Next card"
+                                    enabled: reviewQueuePreviewList.logicalActiveIndex < page.reviewCards.length - 1 && !app.busy && !app.paused
+                                    onClicked: app.navigateReview(1)
                                 }
                             }
                             ReviewUtilityButton {
@@ -833,6 +867,7 @@ Item {
                         }
                     }
                     ReviewNavigationBar {
+                        visible: !page.compact
                         objectName: "reviewNextCardBar"
                         Layout.preferredWidth: page.ui.width < 600 ? 28 : 38
                         Layout.fillHeight: true
