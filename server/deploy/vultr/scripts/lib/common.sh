@@ -73,7 +73,7 @@ bfs_is_unlocked() {
 }
 
 bfs_require_unlocked() {
-  bfs_is_unlocked || bfs_die "$BFS_MOUNT is not mounted, so the encrypted volume is locked and there is no data or secrets to work with. Unlock it with bfs-unlock (RUNBOOK 'Unlock after a reboot'), then rerun."
+  bfs_is_unlocked || bfs_die "$BFS_MOUNT is not mounted, so the encrypted volume is locked and there is no data or secrets to work with. Unlock it with bfs-unlock (runbook section 5), then rerun."
 }
 
 # Source KEY=value lines and export every key. A missing or unreadable file

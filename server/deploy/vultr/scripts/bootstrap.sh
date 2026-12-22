@@ -237,7 +237,7 @@ cmd_volume() {
   for f in caddy.env backup.env restic-password; do
     [[ -f $BFS_SECRETS_DIR/$f ]] || missing+=("$f")
   done
-  (( ${#missing[@]} == 0 )) || bfs_warn "secrets still to write in $BFS_SECRETS_DIR: ${missing[*]} (RUNBOOK 'Secrets and configuration')"
+  (( ${#missing[@]} == 0 )) || bfs_warn "secrets still to write in $BFS_SECRETS_DIR: ${missing[*]} (runbook step 11)"
   bfs_log "volume ready: $(df -h --output=size,avail "$BFS_MOUNT" | tail -1 | tr -s ' ')"
 }
 

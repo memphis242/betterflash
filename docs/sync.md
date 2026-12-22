@@ -120,6 +120,9 @@ selected by its endpoint and token, so verify them before the initial sync.
 
 ## Hosted deployment
 
+The [Vultr runbook](sync-deploy-vultr.md) covers a complete private server step
+by step. The rest of this section describes the generic requirements.
+
 Use a server reachable from both devices, with a public DNS name and HTTPS.
 The native client permits plaintext HTTP only on localhost. Example
 [systemd](../server/deploy/betterflash-sync.service) and

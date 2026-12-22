@@ -43,7 +43,7 @@ start_and_check() { # <release id>
 
 cmd_list() {
   local current dir mark
-  current=$(readlink -f "$BFS_CURRENT" 2>/dev/null || true)
+  current=$(readlink -e "$BFS_CURRENT" 2>/dev/null || true)
   for dir in "$BFS_RELEASES"/*/; do
     dir=${dir%/}
     [[ -f $dir/RELEASE ]] || continue
@@ -64,14 +64,14 @@ cmd_install() {
   id=$(sed -n 's/^id=//p' "$incoming/RELEASE")
   [[ $id =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || bfs_die "RELEASE in $tarball has an invalid id '$id'"
   dir="$BFS_RELEASES/$id"
-  [[ ! -e $dir ]] || bfs_die "release $id is already installed at $dir (bfs-release list)"
+  previous=$(readlink -e "$BFS_CURRENT" 2>/dev/null || true)
+  [[ $previous != "$dir" ]] || bfs_die "release $id is already live"
   chmod 755 "$incoming"
   restorecon -RF "$incoming" 2>/dev/null || bfs_warn "restorecon on the new release failed; check SELinux labels if the server cannot start"
   # Importing main.py checks the interpreter and every image decoder.
   BFS_CODE_DIR=$incoming bfs_python main.py --help >/dev/null \
     || bfs_die "release $id does not start on this box (message above); the live service was not touched"
 
-  previous=$(readlink -f "$BFS_CURRENT" 2>/dev/null || true)
   [[ -z $previous ]] || printf '%s\n' "$previous" >"$incoming/PREVIOUS"
   bfs_pause_sync
   if [[ -n $previous && -n $(bfs_account_ids) ]]; then
@@ -82,6 +82,9 @@ cmd_install() {
     mv -T "$PRE_DEPLOY.new" "$PRE_DEPLOY"
     bfs_log "snapshot before the switch: $PRE_DEPLOY ($bfs_snapshot_summary)"
   fi
+  # An installed release that is not live, for example after a rollback, is
+  # replaced by the tarball's copy.
+  rm -rf -- "$dir"
   mv -T "$incoming" "$dir"
   incoming=""
   activate "$dir"
@@ -99,7 +102,7 @@ cmd_rollback() {
   local current previous
   bfs_require_unlocked
   bfs_lock_maintenance
-  current=$(readlink -f "$BFS_CURRENT" 2>/dev/null) || bfs_die "no live release at $BFS_CURRENT"
+  current=$(readlink -e "$BFS_CURRENT" 2>/dev/null) || bfs_die "no live release at $BFS_CURRENT"
   [[ -f $current/PREVIOUS ]] || bfs_die "$current has no previous release recorded; install the wanted tarball instead"
   previous=$(<"$current/PREVIOUS")
   [[ -f $previous/server/main.py ]] || bfs_die "previous release $previous is gone; install its tarball instead"

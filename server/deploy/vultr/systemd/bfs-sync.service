@@ -7,6 +7,10 @@ Description=BetterFlash sync server
 AssertPathIsMountPoint=/srv/bfs
 After=network.target
 PartOf=bfs.target
+# Every account change and backup restarts the server. systemd's default limit of
+# five starts in ten seconds would refuse a few of those in a row and leave it
+# down. RestartSec paces crash restarts, and bfs-health reports them.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

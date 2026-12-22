@@ -1,5 +1,9 @@
 # Private sync deployment and recovery
 
+For a complete server from nothing, follow the
+[Vultr runbook](sync-deploy-vultr.md): VPN-only access, an encrypted volume,
+automatic backups and device tokens. This page is the reference for any host.
+
 Use a supported Linux distribution with local storage, Python 3.11+, SQLite,
 Pillow with PNG, JPEG, WebP and GIF, systemd credentials and Caddy. Install
 security updates for the OS, Python, SQLite, Caddy and image codecs. Check the
