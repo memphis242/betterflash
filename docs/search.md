@@ -58,6 +58,23 @@ and network responses have query epochs; typing a new query, changing the
 selected deck or card scope, changing providers, and disabling search invalidate
 obsolete results. Errors leave the text layers available and offer retry.
 
+## Remote embedding providers
+
+Select **Remote** in Library search. Google Gemini Embedding 2 uses native
+batch embedding requests with separate query and passage instructions.
+BetterFlash sends text, including image labels. Image bytes stay local.
+OpenAI starts with `text-embedding-3-small`. Enter a different embedding
+model ID or choose a custom OpenAI-compatible embeddings URL if needed.
+Anthropic does not provide its own embeddings API. You can use Claude for
+language features while another service handles retrieval.
+
+Saving a different remote connection or replacing the active embedding
+key turns remote semantic matching off. Enable it explicitly after checking
+the destination. Searches can send the query, both card faces, tags and deck
+ancestry for the entire search scope. Cached vectors reduce repeat requests.
+Rebuilding the index can send the same content again and incur charges.
+The live model test bypasses the index and sends only built-in examples.
+
 ## Local semantic retrieval
 
 Semantic matching is enabled by default. Settings > Search can turn it off.

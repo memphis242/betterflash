@@ -6,6 +6,11 @@ ColumnLayout {
     id: settings
     readonly property var search: librarySearch
     readonly property bool dialogOpen: embeddingKeyEditor.dialogOpen || remoteModelPicker.dialogOpen
+    readonly property string googleUrl: "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:batchEmbedContents"
+    readonly property string openAiUrl: "https://api.openai.com/v1/embeddings"
+    readonly property bool google: remoteEndpoint.text.trim() === googleUrl
+    readonly property string draftModel: google ? "gemini-embedding-2" : remoteModelPicker.draftModelName.trim()
+    readonly property bool pending: remoteEndpoint.text.trim() !== search.remoteEndpoint || draftModel !== search.remoteModel
     spacing: 18
     component SettingsButton: AppButton { font.pixelSize: 16 }
     component SettingsCombo: AppComboBox { font.pixelSize: 17 }
@@ -45,6 +50,7 @@ ColumnLayout {
         Layout.minimumWidth: 0
         objectName: "semanticSearchEnabled"
         text: "Include semantic matches"
+        enabled: settings.search.provider !== "remote" || !settings.pending
         checked: settings.search.semanticEnabled
         onToggled: settings.search.semanticEnabled = checked
     }
@@ -66,13 +72,43 @@ ColumnLayout {
     }
     Label {
         visible: settings.search.provider === "remote"
+        text: "Embedding provider"
+        color: Theme.inkMuted
+        font.pixelSize: 15
+    }
+    SettingsCombo {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        visible: settings.search.provider === "remote"
+        model: ["Google Gemini Embedding 2", "OpenAI", "Custom"]
+        currentIndex: settings.google ? 0 : remoteEndpoint.text.trim() === settings.openAiUrl ? 1 : 2
+        onActivated: index => {
+            if (index === (settings.google ? 0 : remoteEndpoint.text.trim() === settings.openAiUrl ? 1 : 2)) return
+            const saved = settings.search.remoteEndpoint
+            const custom = saved !== settings.googleUrl && saved !== settings.openAiUrl
+            remoteEndpoint.text = [settings.googleUrl, settings.openAiUrl, custom ? saved : ""][index]
+            remoteModelPicker.draftModelName = remoteEndpoint.text === saved ? settings.search.remoteModel
+                : ["gemini-embedding-2", "text-embedding-3-small", ""][index]
+            remoteModelPicker.lastCommittedModel = remoteModelPicker.draftModelName
+        }
+    }
+    Label {
+        visible: settings.search.provider === "remote"
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: "When semantic matches are on, searches send your query and uncached card text, tags and deck names to this provider. Searching the whole library can send every card. Images stay on this device."
+        color: Theme.inkMuted
+        font.pixelSize: 15
+    }
+    Label {
+        visible: settings.search.provider === "remote" && !settings.google
         text: "Remote endpoint"
         color: Theme.inkMuted
         font.pixelSize: 15
     }
     TextField {
         id: remoteEndpoint
-        visible: settings.search.provider === "remote"
+        visible: settings.search.provider === "remote" && !settings.google
         Layout.fillWidth: true
         text: settings.search.remoteEndpoint
         placeholderText: "https://example.invalid/embeddings"
@@ -80,7 +116,7 @@ ColumnLayout {
     }
     RemoteModelPicker {
         id: remoteModelPicker
-        visible: settings.search.provider === "remote"
+        visible: settings.search.provider === "remote" && !settings.google
         binding: settings.search.apiKey
         endpoint: remoteEndpoint.text
         category: "embedding"
@@ -96,15 +132,16 @@ ColumnLayout {
             width: Math.min(implicitWidth, parent.width)
             text: "Save remote connection"
             primary: true
+            enabled: settings.pending && !!remoteEndpoint.text.trim() && !!settings.draftModel
             onClicked: {
-                settings.search.setRemoteConnection(remoteEndpoint.text.trim(), remoteModelPicker.draftModelName.trim())
+                settings.search.setRemoteConnection(remoteEndpoint.text.trim(), settings.draftModel)
             }
         }
     }
     ApiKeyEditor {
         id: embeddingKeyEditor
         visible: settings.search.provider === "remote"
-        enabled: remoteEndpoint.text.trim() === settings.search.remoteEndpoint.trim()
+        enabled: !settings.pending
         opacity: enabled ? 1 : 0.62
         binding: settings.search.apiKey
         credentialLabel: "Embedding API key"
@@ -112,7 +149,7 @@ ColumnLayout {
         Layout.fillWidth: true
     }
     Label {
-        visible: settings.search.provider === "remote" && remoteEndpoint.text.trim() !== settings.search.remoteEndpoint.trim()
+        visible: settings.search.provider === "remote" && settings.pending
         text: "Save remote connection to configure its API key."
         color: Theme.warning
         font.pixelSize: 14
@@ -161,7 +198,7 @@ ColumnLayout {
             width: Math.min(implicitWidth, parent.width)
             actionKind: "test"
             text: settings.search.testBusy ? "Testing..." : "Test model"
-            enabled: !settings.search.testBusy && (settings.search.provider === "remote" || settings.search.modelReady)
+            enabled: !settings.search.testBusy && (settings.search.provider === "remote" ? !settings.pending : settings.search.modelReady)
             hint: settings.search.testBusy ? "The model validation is running"
                 : settings.search.provider === "local" && !settings.search.modelReady ? "Download the local model before testing"
                 : "Compare embeddings for related and unrelated text without changing your cards"

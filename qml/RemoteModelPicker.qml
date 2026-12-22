@@ -34,6 +34,7 @@ ColumnLayout {
 
     signal modelEdited(string model)
 
+    Layout.minimumWidth: 0
     spacing: 7
     Layout.fillWidth: true
 
@@ -73,12 +74,18 @@ ColumnLayout {
         Layout.fillWidth: true
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 10
+        Layout.minimumWidth: 0
+        columns: picker.width < 500 ? 1 : 2
+        rowSpacing: 8
+        columnSpacing: 10
 
         AppComboBox {
             id: modelEditor
+            Layout.minimumWidth: 0
+            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+            Accessible.name: "Remote model"
             Layout.fillWidth: true
             editable: true
             model: picker.modelOptions
@@ -134,6 +141,8 @@ ColumnLayout {
         }
 
         ModelActionButton {
+            Layout.alignment: Qt.AlignRight
+            Layout.maximumWidth: picker.width
             actionKind: "download"
             text: catalog.busy ? "Cancel fetch" : "Fetch models"
             enabled: picker.enabled && picker.binding !== null && picker.binding !== undefined

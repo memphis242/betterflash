@@ -295,17 +295,18 @@ void SearchWorker::nextRemote(int channel, quint64 epoch) {
     if (work.epoch != epoch) return;
     work.inFlight.clear();
     QStringList texts;
+    QList<bool> queries;
     QString cacheError;
     while (!work.jobs.isEmpty() && work.inFlight.size() < 8) {
         const struct Job job = work.jobs.takeFirst();
         const auto vector = cached(work.scope, job.key, cacheError);
         if (!cacheError.isEmpty()) { emit failed(channel, epoch, cacheError); return; }
         if (!vector.isEmpty()) { work.vectors.insert(job.key, vector); ++work.completed; continue; }
-        work.inFlight.append(job); texts.append(job.text);
+        work.inFlight.append(job); texts.append(job.text); queries.append(job.query);
     }
     emit progress(channel, epoch, work.completed, work.total);
     if (texts.isEmpty()) { finish(channel, epoch); return; }
-    emit remoteNeeded(channel, epoch, texts);
+    emit remoteNeeded(channel, epoch, texts, queries);
 }
 void SearchWorker::acceptRemote(int channel, quint64 epoch, const QVariantList &vectors) {
     if (!current(channel, epoch)) return;

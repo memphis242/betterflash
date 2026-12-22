@@ -69,7 +69,30 @@ may leave partial files after a failed write. Local path exports use atomic
 replacement. Custom model directories and WAV fixture selection still require
 local paths.
 
-## Semantic search draft
+## Cloud models on Android
+
+In Settings, choose **Language model** to configure Groq, Google Gemini,
+OpenAI, Anthropic Messages or a compatible custom service. New Android
+profiles start on Groq. Choose **Enter key**, save it and check storage
+status before running **Test model**. Provider calls may incur charges.
+The same model powers card generation and refinement, chat, summaries,
+checks, splitting cards, tag suggestions and study guidance. Web search
+and remote speech have separate settings. Use **Reuse key** to share a
+Groq credential with speech recognition and speech output on the same origin.
+
+**Library search** starts with text matching. Google Gemini Embedding 2
+is preselected for remote semantic search. Configure the Google key or
+choose OpenAI or a custom endpoint, save the connection and configure its
+key. Test with the built-in example before enabling semantic matches.
+See [search privacy and provider details](search.md#remote-embedding-providers).
+
+Collection exports contain no API keys or sync configuration. Import a
+portable JSON file with **Collection data > Import collection** for a
+one-time transfer. Imports queue changes for sync. For ongoing sync, configure
+**Device sync** on both devices with the same server and collection.
+When starting from a PC collection, sync the PC first.
+
+## Local model profiles
 
 Automatic model selection uses BGE small English v1.5 on Android, with a
 roughly 34 MB quantized model download, rather than the desktop's roughly
@@ -83,7 +106,7 @@ Model download, lifecycle cancellation, memory use and retrieval latency need
 physical-device verification. Desktop builds and runtime
 launches do not establish Android readiness.
 
-The Android language-model default is the compact LFM 2.5 350M profile. The
+The automatic Android local language-model profile uses compact LFM 2.5 350M. The
 larger Gemma profile is reserved for desktop hardware. Android bundles the ARM64 library from Vosk Android 0.3.75.
 Select compact or balanced English under Voice Control and download the model
 before offline recognition. Output uses the Android system speech engine.

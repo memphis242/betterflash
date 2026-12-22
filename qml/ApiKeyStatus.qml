@@ -19,6 +19,7 @@ ColumnLayout {
     readonly property string credentialNoun: credentialLabel === "API key" ? credentialLabel : credentialLabel.toLowerCase()
     readonly property bool dialogOpen: helpDialog.visible
 
+    Layout.minimumWidth: 0
     implicitWidth: 290
     spacing: 7
 
@@ -27,7 +28,13 @@ ColumnLayout {
         switch (control.storageState) {
         case "saved":
         case "removed":
-            status = control.storageState === "saved" ? "Saved on this computer" : "No " + control.credentialNoun + " saved"
+            status = control.storageState === "saved" ? "Saved on this device" : "No " + control.credentialNoun + " saved"
+            break
+        case "load-failed":
+            status = "Could not read saved credential"
+            break
+        case "pending-failed":
+            status = "Credential change pending"
             break
         case "loading":
             status = "Checking saved key..."
@@ -71,13 +78,20 @@ ColumnLayout {
         case "environment": return Theme.info
         case "session-only": return Theme.warning
         case "removal-failed":
-        case "invalid": return Theme.error
+        case "invalid":
+        case "load-failed":
+        case "pending-failed": return Theme.error
         case "unavailable": return Theme.error
         default: return Theme.inkMuted
         }
     }
 
     function attentionText() {
+        if (control.storageState === "load-failed" || control.storageState === "pending-failed"
+            || (Qt.platform.os === "android" && (control.storageState === "removal-failed" || control.storageState === "session-only"))) {
+            const detail = control.storageStatus || "CREDENTIAL_STORAGE: Check secure storage and retry."
+            return detail + (control.reusingKey ? " Manage this key in " + (control.sourcePage || "its source settings") + "." : "")
+        }
         switch (control.storageState) {
         case "session-only":
             return control.reusingKey || control.reusesLanguageModelKey
@@ -112,6 +126,8 @@ ColumnLayout {
         }
         Label {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
+            Layout.minimumWidth: 0
             text: control.stateLabel()
             color: control.stateColor()
             font.family: Theme.uiFont
@@ -147,6 +163,7 @@ ColumnLayout {
             spacing: 8
             Label {
                 id: attentionLabel
+                textFormat: Text.PlainText
                 text: control.attentionText()
                 color: Theme.ink
                 font.family: Theme.contentFont

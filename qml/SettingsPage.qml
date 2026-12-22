@@ -31,7 +31,22 @@ Item {
     readonly property var sectionTitles: ["Appearance", "Key bindings", "Voice Control", "Language model", "Device sync", "Collection data", "Library search", "Code rendering", "Review", "Web search", "Logging"]
     property var sectionScrollPositions: ({})
     property var voiceTabScrollPositions: ({})
+    property int aiPresetDraft: ai.remotePreset
     property string aiEndpointDraft: ai.endpoint
+    property string aiEndpointError: ""
+    readonly property bool aiPending: aiPresetDraft !== ai.remotePreset || aiEndpointDraft.trim() !== ai.endpoint
+
+    function applyChatProvider(index, address) {
+        aiKeyEditor.clearSecretDraft()
+        if (!ai.selectRemotePreset(index, address)) {
+            aiEndpointError = "Enter a valid HTTPS endpoint without credentials, query parameters or fragments. HTTP is allowed on localhost."
+            return
+        }
+        aiEndpointError = ""
+        aiPresetDraft = ai.remotePreset
+        aiEndpointDraft = ai.endpoint
+        aiModelDraft = ai.model
+    }
     property string aiModelDraft: ai.model
     property string aiWorkspaceDraft: ai.workspaceId
     property string voiceKeyDraft: ""
@@ -51,7 +66,8 @@ Item {
     Connections {
         target: ai
         function onConfigurationChanged() {
-            if (!aiEndpointField.activeFocus) settingsPage.aiEndpointDraft = ai.endpoint;
+            if (!settingsPage.aiPending && !aiEndpointField.activeFocus)
+                settingsPage.aiEndpointDraft = ai.endpoint
             if (!aiModelPicker.editorActiveFocus) settingsPage.aiModelDraft = ai.model;
             if (!aiWorkspaceField.activeFocus) settingsPage.aiWorkspaceDraft = ai.workspaceId;
         }
@@ -477,8 +493,9 @@ Item {
                                 width: Math.min(implicitWidth, parent.width)
                                 actionKind: "test"
                                 text: ai.testBusy ? "Testing..." : "Test model"
-                                enabled: !ai.testBusy && !voice.modelTestBusy && (ai.provider === "remote" || ai.localModelReady)
-                                hint: enabled ? "Run a short language model validation against the configured backend. Always requests a fresh response." : "Download the local model before testing"
+                                enabled: !ai.testBusy && !voice.modelTestBusy && (ai.provider === "remote" ? !settingsPage.aiPending : ai.localModelReady)
+                                hint: settingsPage.aiPending && ai.provider === "remote" ? "Save the provider address before testing."
+                                    : "Run a fresh language model check. Remote providers may charge for this request."
                                 onClicked: if (typeof ai.testModel === "function") ai.testModel()
                             }
                         }
@@ -500,42 +517,100 @@ Item {
                             details: ai.localErrorDetail
                             Layout.fillWidth: true
                         }
-                        Label { visible: aiProvider.currentIndex === 1; text: "Remote API"; color: Theme.inkMuted; font.pixelSize: 15 }
+                        Label { visible: aiProvider.currentIndex === 1; text: "Provider"; color: Theme.inkMuted; font.pixelSize: 15 }
                         SettingsCombo {
+                            id: chatProvider
                             visible: aiProvider.currentIndex === 1
                             Layout.fillWidth: true
-                            model: ["OpenAI-compatible", "Anthropic Messages"]
-                            currentIndex: ai.remoteApi === "anthropic" ? 1 : 0
-                            onActivated: index => ai.remoteApi = index === 1 ? "anthropic" : "openai"
-                            comboHint: "Choose the API protocol used by the remote endpoint"
-                        }
-                        Label { visible: aiProvider.currentIndex === 1; text: "Remote endpoint"; color: Theme.inkMuted; font.pixelSize: 15 }
-                        TextField {
-                            id: aiEndpointField
-                            visible: aiProvider.currentIndex === 1
-                            Layout.fillWidth: true
-                            text: settingsPage.aiEndpointDraft
-                            onTextChanged: if (activeFocus) settingsPage.aiEndpointDraft = text
-                            onEditingFinished: ai.endpoint = settingsPage.aiEndpointDraft.trim()
-                            font.pixelSize: 17
-                            placeholderText: ai.remoteApi === "anthropic" ? "https://api.anthropic.com/v1/messages"
-                                : "https://api.groq.com/openai/v1/chat/completions"
+                            Layout.minimumWidth: 0
+                            model: ["Groq", "Google Gemini", "OpenAI", "Anthropic", "Custom (OpenAI)", "Custom (Anthropic)"]
+                            currentIndex: settingsPage.aiPresetDraft
+                            onActivated: index => {
+                                if (index < 4) {
+                                    settingsPage.applyChatProvider(index, "")
+                                    return
+                                }
+                                aiKeyEditor.clearSecretDraft()
+                                settingsPage.aiEndpointError = ""
+                                settingsPage.aiPresetDraft = index
+                                settingsPage.aiEndpointDraft = ai.customEndpoint(index === 5)
+                            }
+                            comboHint: "Google Gemini uses its OpenAI-compatible API. Custom providers must support the selected protocol."
                         }
                         Label {
-                            visible: aiProvider.currentIndex === 1 && ai.remoteApi === "anthropic"
+                            visible: chatProvider.visible
+                            text: settingsPage.aiPresetDraft >= 4 ? "Remote endpoint" : ai.endpoint
+                            textFormat: Text.PlainText
+                            color: Theme.inkMuted
+                            font.pixelSize: 15
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.Wrap
+                        }
+                        TextField {
+                            id: aiEndpointField
+                            visible: chatProvider.visible && settingsPage.aiPresetDraft >= 4
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: settingsPage.aiEndpointDraft
+                            onTextEdited: {
+                                settingsPage.aiEndpointDraft = text
+                                settingsPage.aiEndpointError = ""
+                            }
+                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                            onAccepted: settingsPage.applyChatProvider(settingsPage.aiPresetDraft, text)
+                            font.pixelSize: 17
+                            placeholderText: "https://"
+                            Accessible.name: "Remote endpoint"
+                        }
+                        SettingsError {
+                            visible: aiEndpointField.visible && !!message
+                            message: settingsPage.aiEndpointError
+                            Layout.fillWidth: true
+                        }
+                        Flow {
+                            visible: aiEndpointField.visible && settingsPage.aiPending
+                            Layout.fillWidth: true
+                            spacing: 8
+                            SettingsButton {
+                                text: "Save endpoint"
+                                enabled: !!settingsPage.aiEndpointDraft.trim()
+                                onClicked: settingsPage.applyChatProvider(settingsPage.aiPresetDraft, settingsPage.aiEndpointDraft)
+                            }
+                            SettingsButton {
+                                text: "Cancel"
+                                onClicked: {
+                                    settingsPage.aiPresetDraft = ai.remotePreset
+                                    settingsPage.aiEndpointDraft = ai.endpoint
+                                    settingsPage.aiEndpointError = ""
+                                }
+                            }
+                        }
+                        Label {
+                            visible: chatProvider.visible && settingsPage.aiPending
+                            text: "Save the endpoint to configure its key and model. Other actions still use the saved provider."
+                            color: Theme.inkMuted
+                            font.pixelSize: 14
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        Label {
+                            visible: chatProvider.visible && !settingsPage.aiPending && ai.remoteApi === "anthropic"
                             text: "Anthropic workspace ID (optional)"
                             color: Theme.inkMuted
                             font.pixelSize: 15
                         }
                         TextField {
                             id: aiWorkspaceField
-                            visible: aiProvider.currentIndex === 1 && ai.remoteApi === "anthropic"
+                            visible: chatProvider.visible && !settingsPage.aiPending && ai.remoteApi === "anthropic"
                             Layout.fillWidth: true
                             text: settingsPage.aiWorkspaceDraft
                             onTextChanged: if (activeFocus) settingsPage.aiWorkspaceDraft = text
                             onEditingFinished: ai.workspaceId = settingsPage.aiWorkspaceDraft.trim()
                             font.pixelSize: 17
-                            placeholderText: "Required for API keys that can access multiple workspaces"
+                            placeholderText: "Workspace ID"
+                            Layout.minimumWidth: 0
+                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                         }
                         Label {
                             visible: aiWorkspaceField.visible
@@ -547,9 +622,9 @@ Item {
                         }
                         RemoteModelPicker {
                             id: aiModelPicker
-                            visible: aiProvider.currentIndex === 1
+                            visible: chatProvider.visible && !settingsPage.aiPending
                             binding: ai.apiKey
-                            endpoint: settingsPage.aiEndpointDraft
+                            endpoint: ai.endpoint
                             category: "chat"
                             remoteApi: ai.remoteApi
                             workspaceId: ai.workspaceId
@@ -565,6 +640,8 @@ Item {
                             visible: aiProvider.currentIndex === 1
                             ApiKeyEditor {
                                 id: aiKeyEditor
+                                visible: !settingsPage.aiPending
+                                enabled: visible
                                 binding: ai.apiKey
                                 credentialLabel: "Language model API key"
                                 clearAction: "Clear key"

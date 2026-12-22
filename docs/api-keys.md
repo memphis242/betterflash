@@ -1,6 +1,11 @@
 # Reusing API keys
 
-Each remote model configuration has one masked API-key field. Click it or
+On Android, choose **Enter key** or **Replace key** to open a masked
+editor. Save or cancel before switching providers. **Reuse key** lists
+compatible sources for the same origin. Android Keystore protects stored
+credentials on this device. Enter credentials separately on each device.
+
+On desktop, each remote model configuration has one masked API-key field. Click it or
 choose **Reuse saved key** above it to select a key entered on another model
 settings page. Continue typing to enter a new key for the current feature.
 Typing does not replace the active key until **Save key** is pressed.

@@ -8,6 +8,7 @@ Item {
     required property var ui
     signal closeRequested()
 
+    property bool composing: false
     property var drafts: ({})
     property string draftKey: ""
     property bool restoringDraft: false
@@ -121,6 +122,7 @@ Item {
         anchors.fill: parent
         spacing: 8
         RowLayout {
+            visible: !pane.composing
             Layout.fillWidth: true
             Label {
                 text: "Ask AI"
@@ -133,6 +135,7 @@ Item {
             GlyphButton { glyph: "close"; hint: "Close Ask AI"; onClicked: pane.closeRequested() }
         }
         RowLayout {
+            visible: !pane.composing
             Layout.fillWidth: true
             spacing: 8
             AppComboBox {
@@ -169,6 +172,7 @@ Item {
             }
         }
         Label {
+            visible: !pane.composing
             text: pane.chatWarning
             textFormat: Text.PlainText
             color: Theme.inkMuted
@@ -177,6 +181,7 @@ Item {
             Layout.fillWidth: true
         }
         Label {
+            visible: !pane.composing
             text: "Model: " + (ai.provider === "local" ? ai.localModelLabel : ai.model) + ". Only read-only retrieval tools are available."
             color: Theme.inkMuted
             font.pixelSize: 12
@@ -403,7 +408,7 @@ Item {
         ScrollView {
             id: composerViewport
             Layout.fillWidth: true
-            Layout.preferredHeight: 78
+            Layout.preferredHeight: pane.composing ? 56 : 78
             contentWidth: availableWidth
             clip: true
             TextArea {
@@ -441,18 +446,10 @@ Item {
                 }
             }
         }
-        Label {
-            text: pane.chatWarning
-            textFormat: Text.PlainText
-            color: Theme.inkMuted
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
-            Layout.fillWidth: true
-        }
         RowLayout {
             Layout.fillWidth: true
             Label {
-                text: composer.text.length > 3600 ? composer.text.length + " / 4000" : "Ctrl+Enter to send"
+                text: composer.text.length > 3600 ? composer.text.length + " / 4000" : pane.ui.androidPlatform ? "" : "Ctrl+Enter to send"
                 color: composer.text.length > 4000 ? Theme.error : Theme.inkMuted
                 font.pixelSize: 12
                 Layout.fillWidth: true

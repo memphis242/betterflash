@@ -26,8 +26,29 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <array>
 
 namespace {
+struct ChatPreset {
+    QString endpoint;
+    QString model;
+};
+const std::array<struct ChatPreset, 4> chatPresets{{
+    {QStringLiteral("https://api.groq.com/openai/v1/chat/completions"), QStringLiteral("llama-3.3-70b-versatile")},
+    {QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"), QStringLiteral("gemini-3.6-flash")},
+    {QStringLiteral("https://api.openai.com/v1/chat/completions"), QStringLiteral("gpt-4.1-mini")},
+    {QStringLiteral("https://api.anthropic.com/v1/messages"), QString()}
+}};
+constexpr int anthropicPreset = 3;
+constexpr int customOpenAi = 4;
+constexpr int customAnthropic = 5;
+
+QString chatModelSetting(const QString &api, const QString &endpoint) {
+    const QByteArray hash = QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QStringLiteral("llm/presets/") + api + QLatin1Char('/') + QString::fromLatin1(hash);
+}
+
+
 std::expected<QJsonObject, struct ProviderError> anthropicRequest(const QJsonObject &payload) {
     const auto fail = [](const QString &detail) -> std::expected<QJsonObject, struct ProviderError> {
         return std::unexpected(ProviderError{QStringLiteral("LLM_ANTHROPIC_REQUEST"),
@@ -164,6 +185,12 @@ Summarizer::Summarizer(AppController *app, QObject *parent, ApiKeyRegistry *regi
         m_model = m_settings.value(QStringLiteral("llm/model"), QStringLiteral("llama-3.3-70b-versatile")).toString();
     }
     m_workspaceId = m_settings.value(QStringLiteral("llm/anthropic/workspaceId")).toString();
+#ifdef Q_OS_ANDROID
+    m_settings.beginGroup(QStringLiteral("llm"));
+    if (m_settings.allKeys().isEmpty())
+        m_settings.setValue(QStringLiteral("provider"), QStringLiteral("remote"));
+    m_settings.endGroup();
+#endif
     m_provider = m_settings.value(QStringLiteral("llm/provider"), QStringLiteral("local")).toString();
     if (m_provider != QStringLiteral("remote")) m_provider = QStringLiteral("local");
     m_profile = m_settings.value(QStringLiteral("llm/localProfile"), QStringLiteral("automatic")).toString();
@@ -208,6 +235,61 @@ void Summarizer::setProvider(const QString &provider) {
     m_settings.setValue(QStringLiteral("llm/provider"), provider);
     emit configurationChanged();
 }
+int Summarizer::remotePreset() const {
+    if (m_remoteApi == QStringLiteral("anthropic"))
+        return m_endpoint == chatPresets[anthropicPreset].endpoint ? anthropicPreset : customAnthropic;
+    for (int i = 0; i < anthropicPreset; ++i)
+        if (m_endpoint == chatPresets[i].endpoint) return i;
+    return customOpenAi;
+}
+
+QString Summarizer::customEndpoint(const bool anthropic) const {
+    const QString prefix = anthropic ? QStringLiteral("llm/anthropic/") : QStringLiteral("llm/");
+    const QString saved = m_settings.value(prefix + QStringLiteral("endpoint")).toString();
+    if (!ApiKeyRegistry::canonicalOrigin(saved).isEmpty()
+        && std::ranges::none_of(chatPresets, [&saved](const struct ChatPreset &preset) { return preset.endpoint == saved; }))
+        return saved;
+    return m_settings.value(prefix + QStringLiteral("customEndpoint")).toString();
+}
+
+bool Summarizer::selectRemotePreset(const int index, const QString &customAddress) {
+    if (index < 0 || index > customAnthropic) return false;
+    const bool anthropic = index == anthropicPreset || index == customAnthropic;
+    const QString api = anthropic ? QStringLiteral("anthropic") : QStringLiteral("openai");
+    const QString address = index >= customOpenAi ? customAddress.trimmed() : chatPresets[index].endpoint;
+    if (ApiKeyRegistry::canonicalOrigin(address).isEmpty() || !QUrl(address, QUrl::StrictMode).isValid()) return false;
+    if (m_endpoint == address && api == m_remoteApi) return true;
+
+    const QString prefix = anthropic ? QStringLiteral("llm/anthropic/") : QStringLiteral("llm/");
+    const QString previous = m_settings.value(prefix + QStringLiteral("endpoint"),
+        chatPresets[anthropic ? anthropicPreset : 0].endpoint).toString();
+    const QString custom = customEndpoint(anthropic);
+    if (!custom.isEmpty()) m_settings.setValue(prefix + QStringLiteral("customEndpoint"), custom);
+    if (!previous.isEmpty() && m_settings.contains(prefix + QStringLiteral("model")))
+        m_settings.setValue(chatModelSetting(api, previous), m_settings.value(prefix + QStringLiteral("model")));
+    if (!m_endpoint.isEmpty()) m_settings.setValue(chatModelSetting(m_remoteApi, m_endpoint), m_model);
+    const QString fallback = index >= customOpenAi ? QString() : chatPresets[index].model;
+    if (anthropic && previous != address) {
+        const QString workspaceKey = prefix + QStringLiteral("workspaceId");
+        m_settings.setValue(chatModelSetting(api, previous) + QStringLiteral("-workspace"), m_workspaceId);
+        m_workspaceId = m_settings.value(chatModelSetting(api, address) + QStringLiteral("-workspace")).toString();
+        m_settings.setValue(workspaceKey, m_workspaceId);
+    }
+    const QString model = m_settings.value(chatModelSetting(api, address), fallback).toString();
+
+    cancelAllCompletions();
+    resetTestReport();
+    m_remoteApi = api;
+    m_endpoint = address;
+    m_model = model;
+    m_settings.setValue(QStringLiteral("llm/remoteApi"), api);
+    m_settings.setValue(prefix + QStringLiteral("endpoint"), address);
+    m_settings.setValue(prefix + QStringLiteral("model"), model);
+    configureCredentials();
+    emit configurationChanged();
+    return true;
+}
+
 void Summarizer::setRemoteApi(const QString &remoteApi) {
     if ((remoteApi != QStringLiteral("openai") && remoteApi != QStringLiteral("anthropic")) || remoteApi == m_remoteApi) return;
     cancelAllCompletions(); resetTestReport();

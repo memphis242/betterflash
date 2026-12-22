@@ -17,6 +17,30 @@
 #include <utility>
 
 namespace {
+bool geminiEndpoint(const QUrl &url, const QString &model) {
+    return url.scheme() == QStringLiteral("https") && url.host() == QStringLiteral("generativelanguage.googleapis.com")
+        && url.port(-1) == -1 && url.path() == QStringLiteral("/v1beta/models/gemini-embedding-2:batchEmbedContents")
+        && model == QStringLiteral("gemini-embedding-2");
+}
+QJsonObject embeddingPayload(const QJsonArray &texts, const QList<bool> &queries, const QString &model, const bool gemini) {
+    if (!gemini) return {{QStringLiteral("model"), model}, {QStringLiteral("input"), texts}, {QStringLiteral("encoding_format"), QStringLiteral("float")}};
+    Q_ASSERT(texts.size() == queries.size());
+    QJsonArray requests;
+    for (qsizetype i = 0; i < texts.size(); ++i) {
+        const QString prefix = queries.at(i) ? QStringLiteral("task: search result | query: ") : QStringLiteral("title: none | text: ");
+        requests.append(QJsonObject{{QStringLiteral("model"), QStringLiteral("models/gemini-embedding-2")},
+            {QStringLiteral("content"), QJsonObject{{QStringLiteral("parts"), QJsonArray{QJsonObject{{QStringLiteral("text"), prefix + texts.at(i).toString()}}}}}}});
+    }
+    return {{QStringLiteral("requests"), requests}};
+}
+QJsonArray embeddingData(const QJsonDocument &document, bool gemini) {
+    if (!gemini) return document.object().value(QStringLiteral("data")).toArray();
+    const QJsonArray entries = document.object().value(QStringLiteral("embeddings")).toArray();
+    QJsonArray result;
+    for (qsizetype i = 0; i < entries.size(); ++i)
+        result.append(QJsonObject{{QStringLiteral("index"), int(i)}, {QStringLiteral("embedding"), entries.at(i).toObject().value(QStringLiteral("values"))}});
+    return result;
+}
 QString digest(const QString &value) {
     return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
@@ -59,13 +83,26 @@ SearchController::SearchController(AppController *app, Summarizer *ai, const QSt
       m_modelRoot(qEnvironmentVariable("BETTERFLASH_MODEL_DIR", QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/BetterFlash/models"))) {
     Q_ASSERT(m_app && m_registry);
     Q_ASSERT(m_registry);
-    m_enabled = m_settings.value(QStringLiteral("search/semanticEnabled"), true).toBool();
-    m_provider = m_settings.value(QStringLiteral("search/provider"), QStringLiteral("local")).toString();
+#ifdef Q_OS_ANDROID
+    constexpr bool defaultEnabled = false;
+    const QString defaultProvider = QStringLiteral("remote");
+#else
+    constexpr bool defaultEnabled = true;
+    const QString defaultProvider = QStringLiteral("local");
+#endif
+    m_enabled = m_settings.value(QStringLiteral("search/semanticEnabled"), defaultEnabled).toBool();
+    m_provider = m_settings.value(QStringLiteral("search/provider"), defaultProvider).toString();
     if (m_provider != QStringLiteral("remote")) m_provider = QStringLiteral("local");
     m_profile = m_settings.value(QStringLiteral("search/localProfile"), QStringLiteral("automatic")).toString();
     if (m_profile != QStringLiteral("desktop") && m_profile != QStringLiteral("compact")) m_profile = QStringLiteral("automatic");
     m_endpoint = m_settings.value(QStringLiteral("search/endpoint")).toString();
     m_model = m_settings.value(QStringLiteral("search/model")).toString();
+#ifdef Q_OS_ANDROID
+    if (!m_settings.contains(QStringLiteral("search/endpoint")) && !m_settings.contains(QStringLiteral("search/model"))) {
+        m_endpoint = QStringLiteral("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:batchEmbedContents");
+        m_model = QStringLiteral("gemini-embedding-2");
+    }
+#endif
     configureCredentials();
     static_assert(SearchWorker::channelCount == std::tuple_size_v<decltype(m_channels)>);
     m_worker = new SearchWorker(dataDirectory + QStringLiteral("/search/embeddings.sqlite"),
@@ -165,13 +202,28 @@ QString SearchController::keyStorageState() const { return m_credentials ? m_cre
 void SearchController::configureCredentials() {
     if (!m_credentials) {
         m_credentials = m_registry->binding(QStringLiteral("embedding"), this);
+        const auto changedExplicitly = [this] {
+            if (!m_initialized || m_provider != QStringLiteral("remote")) return;
+            m_enabled = false;
+            m_settings.setValue(QStringLiteral("search/semanticEnabled"), false);
+            cancelTest(); resetTestReport();
+            restartAll();
+            QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->clearCache(); }, Qt::QueuedConnection);
+            emit changed();
+        };
+        connect(m_credentials, &ApiKeyBinding::selectionEdited, this, changedExplicitly);
+        connect(m_registry, &ApiKeyRegistry::credentialEdited, this, [this, changedExplicitly](const QString &id) {
+            if (id == m_credentials->selectedKeyId() || id == m_credentials->ownKeyId()) changedExplicitly();
+        });
         connect(m_credentials, &ApiKeyBinding::changed, this, [this] {
             const QString id = m_credentials->selectedKeyId();
             const QString key = m_credentials->key();
             const bool resolvedChanged = id != m_lastCredentialId || key != m_lastCredentialKey;
             m_lastCredentialId = id;
             m_lastCredentialKey = key;
-            if (resolvedChanged && m_initialized && m_provider == QStringLiteral("remote")) { cancelTest(); resetTestReport(); restartAll(); }
+            if (resolvedChanged && m_initialized && m_provider == QStringLiteral("remote")) {
+                cancelTest(); resetTestReport(); restartAll();
+            }
             emit changed();
         });
     }
@@ -187,6 +239,9 @@ void SearchController::setSemanticEnabled(bool enabled) {
 void SearchController::setProvider(const QString &provider) {
     if (provider == m_provider || (provider != QStringLiteral("local") && provider != QStringLiteral("remote"))) return;
     cancelTest(); resetTestReport();
+    if (provider == QStringLiteral("remote")) {
+        m_enabled = false; m_settings.setValue(QStringLiteral("search/semanticEnabled"), false);
+    }
     m_provider = provider; m_settings.setValue(QStringLiteral("search/provider"), provider);
     stopDownload(); restartAll(); emit changed();
 }
@@ -201,6 +256,9 @@ bool SearchController::setRemoteConnection(const QString &endpoint, const QStrin
     const QUrl url(cleanEndpoint);
     if (!cleanEndpoint.isEmpty() && !validEndpoint(url)) { setFailure(QStringLiteral("SEARCH_ENDPOINT: Enter an HTTPS embeddings endpoint, or HTTP on localhost, without credentials or query parameters.")); return false; }
     if (cleanModel.size() > 256) { setFailure(QStringLiteral("SEARCH_MODEL: Use a model identifier of at most 256 characters.")); return false; }
+    if (m_provider == QStringLiteral("remote") && (m_endpoint != cleanEndpoint || m_model != cleanModel)) {
+        m_enabled = false; m_settings.setValue(QStringLiteral("search/semanticEnabled"), false);
+    }
     m_endpoint = cleanEndpoint; m_model = cleanModel;
     m_settings.setValue(QStringLiteral("search/endpoint"), m_endpoint);
     m_settings.setValue(QStringLiteral("search/model"), m_model);
@@ -275,13 +333,16 @@ void SearchController::testModel() {
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(30000);
-    if (!authorization.isEmpty()) request.setRawHeader("Authorization", authorization);
+    const bool gemini = geminiEndpoint(endpoint, m_model);
+    if (!authorization.isEmpty()) {
+        if (gemini) request.setRawHeader("x-goog-api-key", m_credentials->key().toUtf8());
+        else request.setRawHeader("Authorization", authorization);
+    }
     const QJsonArray input{
         QStringLiteral("Multiplication combines equal groups of quantities."),
         QStringLiteral("Multiplying numbers finds the total in repeated groups."),
         QStringLiteral("A recipe uses flour, water, yeast, and a warm oven.")};
-    const QJsonObject payload{{QStringLiteral("model"), m_model}, {QStringLiteral("input"), input},
-                              {QStringLiteral("encoding_format"), QStringLiteral("float")}};
+    const QJsonObject payload = embeddingPayload(input, {true, false, false}, m_model, gemini);
     m_testBody.clear();
     m_testReport.insert(QStringLiteral("input"), input.at(0).toString());
     m_testReport.insert(QStringLiteral("expected"), QStringLiteral("The related sentence should be more similar than the unrelated sentence. Usable vectors are normalized locally for cosine comparison."));
@@ -296,8 +357,9 @@ void SearchController::testModel() {
         m_testBody.append(reply->readAll());
         if (m_testBody.size() > 1024 * 1024) reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, epoch, input] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, epoch, input, gemini] {
         if (m_testReply != reply) return;
+        m_testBody.append(reply->readAll());
         m_testReply = nullptr; reply->deleteLater();
         const QByteArray body = std::exchange(m_testBody, {});
         if (epoch != m_testEpoch->load()) return;
@@ -321,7 +383,7 @@ void SearchController::testModel() {
             emit testChanged(); return;
         }
         QJsonParseError parse;
-        const QJsonArray data = QJsonDocument::fromJson(body, &parse).object().value(QStringLiteral("data")).toArray();
+        const QJsonArray data = embeddingData(QJsonDocument::fromJson(body, &parse), gemini);
         if (parse.error != QJsonParseError::NoError || data.size() != 3) {
             fail(QStringLiteral("SEARCH_TEST_RESPONSE: The endpoint did not return three indexed embedding vectors.")); return;
         }
@@ -560,7 +622,7 @@ void SearchController::runSemantic(int channel) {
     const quint64 epoch = search.epoch->load();
     const QString profile = resolvedProfile(); const QString directory = modelDirectory();
     QString scope;
-    if (remote) scope = QStringLiteral("remote-v1:") + digest(m_endpoint + QLatin1Char('\n') + m_model);
+    if (remote) scope = QStringLiteral("remote-v2:") + digest(m_endpoint + QLatin1Char('\n') + m_model + QLatin1Char('\n') + m_credentials->selectedKeyId());
     else {
         const struct LocalModelSpec spec = LocalEmbedder::spec(profile);
         QString identity = spec.id;
@@ -595,7 +657,8 @@ void SearchController::abortRemote(int channel) {
     }
     search.remoteBody.clear();
 }
-void SearchController::requestRemote(int channel, quint64 epoch, const QStringList &texts) {
+void SearchController::requestRemote(int channel, quint64 epoch, const QStringList &texts, const QList<bool> &queries) {
+    Q_ASSERT(texts.size() == queries.size());
     struct QueryState &search = state(channel);
     if (epoch != search.epoch->load() || m_provider != QStringLiteral("remote") || !m_enabled) return;
     const QUrl endpoint(m_endpoint);
@@ -607,9 +670,13 @@ void SearchController::requestRemote(int channel, quint64 epoch, const QStringLi
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(45000);
-    if (!authorization.isEmpty()) request.setRawHeader("Authorization", authorization);
+    const bool gemini = geminiEndpoint(endpoint, m_model);
+    if (!authorization.isEmpty()) {
+        if (gemini) request.setRawHeader("x-goog-api-key", m_credentials->key().toUtf8());
+        else request.setRawHeader("Authorization", authorization);
+    }
     QJsonArray input; for (const QString &text : texts) input.append(text);
-    const QJsonObject payload{{QStringLiteral("model"), m_model}, {QStringLiteral("input"), input}, {QStringLiteral("encoding_format"), QStringLiteral("float")}};
+    const QJsonObject payload = embeddingPayload(input, queries, m_model, gemini);
     search.remoteBody.clear(); search.remoteReply = m_network.post(request, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     QNetworkReply *const reply = search.remoteReply;
     reply->setReadBufferSize(1024 * 1024);
@@ -619,7 +686,7 @@ void SearchController::requestRemote(int channel, quint64 epoch, const QStringLi
         search.remoteBody.append(reply->readAll());
         if (search.remoteBody.size() > 8 * 1024 * 1024) reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, channel, epoch, count = texts.size()] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, channel, epoch, count = texts.size(), gemini] {
         struct QueryState &search = state(channel);
         if (search.remoteReply != reply) return;
         search.remoteBody.append(reply->readAll());
@@ -636,7 +703,7 @@ void SearchController::requestRemote(int channel, quint64 epoch, const QStringLi
         }
         QJsonParseError parse;
         const QJsonDocument document = QJsonDocument::fromJson(body, &parse);
-        const QJsonArray data = document.object().value(QStringLiteral("data")).toArray();
+        const QJsonArray data = embeddingData(document, gemini);
         if (parse.error != QJsonParseError::NoError || data.size() != count) { setFailure(QStringLiteral("SEARCH_RESPONSE: The provider did not return the expected embedding list. Use a compatible embeddings endpoint."), channel); return; }
         QVariantList vectors; vectors.resize(count); QSet<int> indices;
         for (const QJsonValue &entry : data) {

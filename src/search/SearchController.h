@@ -146,7 +146,7 @@ private:
     void setSharedFailure(const QString &message);
     void setDownloadStatus(const QString &message);
     void abortRemote(int channel);
-    void requestRemote(int channel, quint64 epoch, const QStringList &texts);
+    void requestRemote(int channel, quint64 epoch, const QStringList &texts, const QList<bool> &queries);
     void configureCredentials();
     QString modelDirectory() const;
     void downloadNext();

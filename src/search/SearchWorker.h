@@ -31,7 +31,7 @@ signals:
     void fuzzyReady(int channel, quint64 epoch, const QVariantList &hits);
     void semanticReady(int channel, quint64 epoch, const QVariantList &hits);
     void progress(int channel, quint64 epoch, int completed, int total);
-    void remoteNeeded(int channel, quint64 epoch, const QStringList &texts);
+    void remoteNeeded(int channel, quint64 epoch, const QStringList &texts, const QList<bool> &queries);
     void failed(int channel, quint64 epoch, const QString &error);
     void testFinished(quint64 epoch, bool success, const QVariantMap &report, const QString &message);
 private:

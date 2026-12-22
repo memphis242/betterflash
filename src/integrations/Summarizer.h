@@ -35,6 +35,7 @@ class Summarizer final : public QObject {
     Q_PROPERTY(QString model READ model WRITE setModel NOTIFY configurationChanged)
     Q_PROPERTY(QString provider READ provider WRITE setProvider NOTIFY configurationChanged)
     Q_PROPERTY(QString remoteApi READ remoteApi WRITE setRemoteApi NOTIFY configurationChanged)
+    Q_PROPERTY(int remotePreset READ remotePreset NOTIFY configurationChanged)
     Q_PROPERTY(QString workspaceId READ workspaceId WRITE setWorkspaceId NOTIFY configurationChanged)
     Q_PROPERTY(QString localProfile READ localProfile WRITE setLocalProfile NOTIFY configurationChanged)
     Q_PROPERTY(QString resolvedProfile READ resolvedProfile NOTIFY configurationChanged)
@@ -108,6 +109,9 @@ public:
     void setModel(const QString &model);
     void setProvider(const QString &provider);
     void setRemoteApi(const QString &remoteApi);
+    int remotePreset() const;
+    Q_INVOKABLE QString customEndpoint(bool anthropic) const;
+    Q_INVOKABLE bool selectRemotePreset(int index, const QString &customAddress);
     void setWorkspaceId(const QString &workspaceId);
     void setLocalProfile(const QString &profile);
     void setAcceleration(const QString &acceleration);

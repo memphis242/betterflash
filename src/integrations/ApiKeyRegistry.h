@@ -26,6 +26,7 @@ public:
 
 signals:
     void changed();
+    void credentialEdited(const QString &id);
 
 private:
     friend class ApiKeyBinding;

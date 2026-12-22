@@ -10,18 +10,35 @@ ColumnLayout {
     property string saveAction: "Save key"
     property string clearAction: "Clear stored key"
     property string transientError: ""
-    readonly property bool dialogOpen: status.dialogOpen || keyPicker.visible
+    readonly property bool phone: Qt.platform.os === "android"
+    readonly property bool dialogOpen: status.dialogOpen || keyPicker.visible || keyEntry.visible
     readonly property bool usingOwnKey: !binding || !binding.reusingKey
     readonly property string selectionIdentity: binding
         ? String(binding.ownKeyId) + "|" + String(binding.selectedKeyId)
         : ""
 
+    Layout.minimumWidth: 0
     implicitWidth: 420
     spacing: 10
 
     function clearSecretDraft() {
         if (secretField)
-            secretField.text = ""
+            secretField.clear()
+        if (phoneField)
+            phoneField.clear()
+    }
+
+    function saveDraft(field) {
+        if (!editor.enabled || !editor.binding || !field.text.trim().length)
+            return
+        if (!editor.binding.saveKey(field.text.trim())) {
+            editor.transientError = editor.binding.error || "KEY_SAVE_FAILED: The credential could not be saved."
+            return
+        }
+        editor.clearSecretDraft()
+        editor.transientError = ""
+        if (keyEntry.visible)
+            keyEntry.close()
     }
 
     function selectedChoice() {
@@ -50,12 +67,13 @@ ColumnLayout {
     function repositionKeyPicker() {
         if (!Overlay.overlay)
             return
-        const fieldTopLeft = secretField.mapToItem(Overlay.overlay, 0, 0)
+        const anchor = editor.phone ? sourceButton : secretField
+        const fieldTopLeft = anchor.mapToItem(Overlay.overlay, 0, 0)
         const editorTopLeft = editor.mapToItem(Overlay.overlay, 0, 0)
         const margin = 12
-        keyPicker.width = Math.min(secretField.width, Math.max(180, Overlay.overlay.width - 2 * margin))
-        const popupX = Math.max(margin, Math.min(fieldTopLeft.x, Overlay.overlay.width - keyPicker.width - margin))
-        const below = fieldTopLeft.y + secretField.height + 4
+        keyPicker.width = Math.min(editor.width, Overlay.overlay.width - 2 * margin)
+        const popupX = Math.max(margin, Math.min(editor.phone ? editorTopLeft.x : fieldTopLeft.x, Overlay.overlay.width - keyPicker.width - margin))
+        const below = fieldTopLeft.y + anchor.height + 4
         const above = fieldTopLeft.y - keyPicker.height - 4
         const popupY = below + keyPicker.height <= Overlay.overlay.height - margin
             ? below
@@ -67,6 +85,8 @@ ColumnLayout {
     function openKeyPicker(fromKeyboard) {
         if (!editor.binding)
             return
+        if (editor.phone)
+            Qt.inputMethod.hide()
         keyPicker.open()
         Qt.callLater(editor.repositionKeyPicker)
         keyPickerList.currentIndex = Math.max(0, editor.selectedIndex())
@@ -90,6 +110,8 @@ ColumnLayout {
         spacing: 10
         Label {
             text: editor.credentialLabel
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: Theme.inkMuted
             font.family: Theme.uiFont
@@ -98,7 +120,7 @@ ColumnLayout {
         }
         AppButton {
             id: sourceButton
-            text: "Reuse saved key"
+            text: editor.width < 380 ? "Reuse key" : "Reuse saved key"
             glyph: "chevron"
             hint: "Choose a saved key or enter a new key for this service"
             foreground: Theme.ink
@@ -117,6 +139,9 @@ ColumnLayout {
 
     TextField {
         id: secretField
+        visible: !editor.phone
+        Layout.minimumWidth: 0
+        inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
         Layout.fillWidth: true
         echoMode: TextInput.Password
         placeholderText: editor.binding && editor.binding.hasKey
@@ -127,9 +152,7 @@ ColumnLayout {
         onVisibleChanged: if (!visible) text = ""
         onTextChanged: if (activeFocus && keyPicker.visible)
             keyPicker.close()
-        TapHandler {
-            onTapped: editor.openKeyPicker(false)
-        }
+        onAccepted: editor.saveDraft(secretField)
         Keys.onPressed: event => {
             if (event.key === Qt.Key_Down) {
                 if (!keyPicker.visible)
@@ -140,6 +163,87 @@ ColumnLayout {
             } else if (event.key === Qt.Key_Escape && keyPicker.visible) {
                 keyPicker.close()
                 event.accepted = true
+            }
+        }
+    }
+
+    function returnFocus() {
+        if (editor.phone)
+            sourceButton.forceActiveFocus()
+        else
+            secretField.forceActiveFocus()
+    }
+
+    Dialog {
+        id: keyEntry
+        parent: Overlay.overlay
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        width: Math.min(500, parent ? parent.width - 24 : 500)
+        x: parent ? (parent.width - width) / 2 : 0
+        y: parent ? parent.SafeArea.margins.top + 12 : 12
+        padding: 14
+        background: Rectangle { color: Theme.surface; border.color: Theme.rule; radius: 10 }
+        Overlay.modal: Rectangle { color: Theme.scrim }
+        onOpened: {
+            phoneField.forceActiveFocus()
+            Qt.inputMethod.show()
+        }
+        onClosed: {
+            phoneField.clear()
+            Qt.inputMethod.hide()
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                text: editor.credentialLabel
+                color: Theme.ink
+                font.pixelSize: 17
+                font.bold: true
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            TextField {
+                id: phoneField
+                Layout.minimumWidth: 0
+                Layout.fillWidth: true
+                implicitHeight: 48
+                padding: 10
+                color: Theme.ink
+                font.family: Theme.monoFont
+                font.pixelSize: 16
+                Accessible.name: editor.credentialLabel
+                placeholderText: "Paste a new key"
+                echoMode: TextInput.Password
+                passwordMaskDelay: 0
+                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                background: Rectangle {
+                    radius: 5
+                    color: Theme.editorField
+                    border.color: phoneField.activeFocus ? Theme.accent : Theme.rule
+                    border.width: phoneField.activeFocus ? 2 : 1
+                }
+                onAccepted: editor.saveDraft(phoneField)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton { text: "Cancel"; onClicked: keyEntry.close() }
+                AppButton {
+                    text: editor.saveAction
+                    primary: true
+                    enabled: editor.enabled && !!editor.binding && phoneField.text.trim().length > 0
+                    onClicked: editor.saveDraft(phoneField)
+                }
+            }
+            Label {
+                visible: text.length > 0
+                text: editor.transientError
+                textFormat: Text.PlainText
+                color: Theme.error
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
             }
         }
     }
@@ -163,7 +267,7 @@ ColumnLayout {
 
         contentItem: ListView {
             id: keyPickerList
-            implicitHeight: Math.min(contentHeight, 290)
+            implicitHeight: Math.min(contentHeight, 290, Overlay.overlay ? Overlay.overlay.height * 0.55 : 290)
             clip: true
             spacing: 3
             boundsBehavior: Flickable.StopAtBounds
@@ -189,7 +293,7 @@ ColumnLayout {
                 required property int index
                 readonly property var choice: modelData
                 width: keyPickerList.width
-                implicitHeight: 58
+                implicitHeight: Math.max(58, choiceDetails.implicitHeight + 14)
 
                 Rectangle {
                     anchors.fill: parent
@@ -201,6 +305,7 @@ ColumnLayout {
                 }
 
                 Column {
+                    id: choiceDetails
                     anchors.fill: parent
                     anchors.leftMargin: 14
                     anchors.rightMargin: 12
@@ -216,7 +321,7 @@ ColumnLayout {
                         font.family: Theme.uiFont
                         font.pixelSize: 15
                         font.weight: keyRow.choice.selected ? Font.DemiBold : Font.Normal
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                     Label {
                         width: parent.width
@@ -231,7 +336,7 @@ ColumnLayout {
                             ? Theme.warning : Theme.inkMuted
                         font.family: Theme.contentFont
                         font.pixelSize: 13
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                 }
 
@@ -244,7 +349,7 @@ ColumnLayout {
                             editor.clearSecretDraft()
                             editor.transientError = ""
                             keyPicker.close()
-                            secretField.forceActiveFocus()
+                            editor.returnFocus()
                         } else if (editor.binding) {
                             editor.transientError = editor.binding.error || "KEY_SOURCE_REJECTED: Choose a compatible saved key."
                         }
@@ -254,7 +359,7 @@ ColumnLayout {
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Escape) {
                     keyPicker.close()
-                    secretField.forceActiveFocus()
+                    editor.returnFocus()
                     event.accepted = true
                 } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                     const choices = editor.binding ? (editor.binding.keyChoices || []) : []
@@ -263,7 +368,7 @@ ColumnLayout {
                             editor.clearSecretDraft()
                             editor.transientError = ""
                             keyPicker.close()
-                            secretField.forceActiveFocus()
+                            editor.returnFocus()
                         }
                     }
                     event.accepted = true
@@ -281,22 +386,23 @@ ColumnLayout {
             Layout.minimumWidth: 0
             spacing: 10
             AppButton {
-                text: editor.saveAction
+                text: editor.phone ? (editor.usingOwnKey && editor.binding && editor.binding.hasKey ? "Replace key" : "Enter key") : editor.saveAction
                 hint: "Save a new key for this feature without changing the selected shared key"
-                enabled: !!editor.binding && secretField.text.trim().length > 0
+                enabled: !!editor.binding && (editor.phone || secretField.text.trim().length > 0)
                 onClicked: {
-                    if (editor.binding.saveKey(secretField.text.trim())) {
-                        editor.clearSecretDraft()
+                    if (editor.phone) {
+                        keyPicker.close()
                         editor.transientError = ""
+                        keyEntry.open()
                     } else {
-                        editor.transientError = editor.binding.error || "KEY_SAVE_FAILED: The credential could not be saved."
+                        editor.saveDraft(secretField)
                     }
                 }
             }
             AppButton {
-                text: editor.clearAction
+                text: editor.phone ? "Clear key" : editor.clearAction
                 visible: !!editor.binding && !editor.binding.reusingKey
-                    && (editor.binding.hasKey || editor.binding.storageState === "removal-failed")
+                    && (editor.binding.hasKey || editor.binding.storageState === "removal-failed" || editor.binding.storageState === "load-failed")
                 onClicked: {
                     if (!editor.binding.clearKey())
                         editor.transientError = editor.binding.error || "KEY_CLEAR_FAILED: The saved credential could not be removed."
@@ -319,7 +425,7 @@ ColumnLayout {
         showProviderScope: true
         credentialLabel: editor.credentialLabel
         saveAction: editor.saveAction
-        clearAction: editor.clearAction
+        clearAction: editor.phone ? "Clear key" : editor.clearAction
     }
 
     ErrorBlock {
@@ -337,13 +443,19 @@ ColumnLayout {
         }
     }
 
-    onSelectionIdentityChanged: clearSecretDraft()
+    onSelectionIdentityChanged: {
+        clearSecretDraft()
+        if (keyEntry && keyEntry.visible)
+            keyEntry.close()
+    }
+    onEnabledChanged: if (!enabled && keyEntry && keyEntry.visible) keyEntry.close()
     onBindingChanged: {
         clearSecretDraft()
         if (keyPicker.visible)
             keyPicker.close()
     }
     onVisibleChanged: if (!visible) {
+        if (keyEntry && keyEntry.visible) keyEntry.close()
         clearSecretDraft()
         if (keyPicker.visible)
             keyPicker.close()

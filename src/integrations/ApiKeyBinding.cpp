@@ -82,8 +82,10 @@ bool ApiKeyBinding::selectKey(const QString &id) {
         emit changed();
         return false;
     }
+    const bool selectionChanged = m_selectedId != id;
     m_selectedId = id;
     m_error.clear();
+    if (selectionChanged) emit selectionEdited();
     emit changed();
     return true;
 }
@@ -103,6 +105,7 @@ bool ApiKeyBinding::saveKey(const QString &key) {
         emit changed();
         return false;
     }
+    emit m_registry->credentialEdited(m_ownId);
     own->setKey(cleaned);
     m_selectedId = m_ownId;
     m_error.clear();
@@ -120,6 +123,7 @@ bool ApiKeyBinding::clearKey() {
     SecretStore *const own = m_registry->entryStore(m_ownId);
     Q_ASSERT(own);
     if (!own) { m_error = QStringLiteral("KEY_REGISTRY: The key entry is unavailable."); emit changed(); return false; }
+    emit m_registry->credentialEdited(m_ownId);
     own->clear();
     m_error.clear();
     emit changed();
