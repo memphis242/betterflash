@@ -180,12 +180,20 @@ VoiceController::VoiceController(QObject *parent, ApiKeyRegistry *registry)
     if (storedProfileVersion >= kCurrentSttProfileVersion
         && (storedProfile == QStringLiteral("small-en") || storedProfile == QStringLiteral("balanced-en") || storedProfile == QStringLiteral("whisper-turbo")))
         m_sttProfile = storedProfile;
+#ifdef Q_OS_ANDROID
+    if (m_sttProfile == QStringLiteral("whisper-turbo")) m_sttProfile = QStringLiteral("small-en");
+#endif
     const QString oldManagedPath = QDir(m_sttDownload->directory()).filePath(QStringLiteral("model"));
     const QString balancedManagedPath = QDir(m_sttDownload->directory()).filePath(QStringLiteral("model-balanced-en"));
     const bool oldManagedDefault = storedModelPath.isEmpty() || storedModelPath == oldManagedPath || storedModelPath == balancedManagedPath;
     if (!desktop && storedProfileVersion < kCurrentSttProfileVersion)
         m_sttProfile = QStringLiteral("small-en");
-    if (storedModelPath.isEmpty() || (desktop && storedProfileVersion < kCurrentSttProfileVersion && oldManagedDefault))
+    if (storedModelPath.isEmpty() || (desktop && storedProfileVersion < kCurrentSttProfileVersion && oldManagedDefault)
+#ifdef Q_OS_ANDROID
+        || (storedProfile == QStringLiteral("whisper-turbo")
+            && storedModelPath == managedSttModelDirectory(m_sttDownload->directory(), QStringLiteral("whisper-turbo")))
+#endif
+        )
         m_modelPath = managedSttModelDirectory(m_sttDownload->directory(), m_sttProfile);
     else
         m_modelPath = storedModelPath;
@@ -200,8 +208,16 @@ VoiceController::VoiceController(QObject *parent, ApiKeyRegistry *registry)
     m_recognitionVocabulary = settings.value(QStringLiteral("recognitionVocabulary")).toString().trimmed().left(4096);
     m_sttAcceleration = settings.value(QStringLiteral("sttAcceleration"), QStringLiteral("automatic")).toString().trimmed().toLower();
     if (m_sttAcceleration != QStringLiteral("automatic") && m_sttAcceleration != QStringLiteral("cpu")) m_sttAcceleration = QStringLiteral("automatic");
-    const QString ttsProvider = settings.value(QStringLiteral("ttsProvider"), m_ttsProvider).toString().trimmed().toLower();
+#ifdef Q_OS_ANDROID
+    const QString defaultTtsProvider = QStringLiteral("system");
+#else
+    const QString defaultTtsProvider = m_ttsProvider;
+#endif
+    const QString ttsProvider = settings.value(QStringLiteral("ttsProvider"), defaultTtsProvider).toString().trimmed().toLower();
     if (ttsProvider == QStringLiteral("local") || ttsProvider == QStringLiteral("system") || ttsProvider == QStringLiteral("remote")) m_ttsProvider = ttsProvider;
+#ifdef Q_OS_ANDROID
+    if (m_ttsProvider == QStringLiteral("local")) m_ttsProvider = QStringLiteral("system");
+#endif
     const QString ttsProfile = settings.value(QStringLiteral("ttsProfile"), m_ttsProfile).toString().trimmed();
     if (ttsProfile == QStringLiteral("amy-low") || ttsProfile == QStringLiteral("ljspeech-medium")) m_ttsProfile = ttsProfile;
     settings.beginGroup(QStringLiteral("remoteTts"));
@@ -415,6 +431,12 @@ void VoiceController::setSttProfile(const QString &profile) {
         setError(QStringLiteral("VOICE_PROFILE_INVALID"), QStringLiteral("Choose a supported English recognition profile."));
         return;
     }
+#ifdef Q_OS_ANDROID
+    if (value == QStringLiteral("whisper-turbo")) {
+        setError(QStringLiteral("VOICE_PROFILE_UNSUPPORTED"), QStringLiteral("Whisper is unavailable on Android. Choose a Vosk profile."));
+        return;
+    }
+#endif
     if (m_sttProfile == value) return;
     if (m_sttTestBusy) finishSttTest(false, QStringLiteral("Validation canceled"), QStringLiteral("Speech profile changed."));
     m_sttProfile = value;
@@ -501,10 +523,11 @@ void VoiceController::configureDownloads(const bool onlyTts) {
         m_fixtureDownload->configure({{QUrl(QStringLiteral("https://raw.githubusercontent.com/alphacep/vosk-api/v0.3.45/python/example/test.wav")),
             QStringLiteral("test.wav"), 265914, QByteArrayLiteral("dcfea5712c43a43ba7ae8083afb39d36993e5a69c46e88b68aaa72b65cb615bb"), {}, {}}});
     }
-#if defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)
+#if (defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)) || defined(Q_OS_ANDROID)
     if (!onlyTts) {
         configureSttDownloads();
     }
+#if !defined(Q_OS_ANDROID)
     const struct ModelDownloadAsset runtime{QUrl(QStringLiteral("https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.10.46/sherpa-onnx-v1.10.46-linux-x64-shared.tar.bz2")),
         QStringLiteral("sherpa-onnx-v1.10.46-linux-x64-shared.tar.bz2"), 20540943,
         QByteArrayLiteral("120dbddd6a97bc901ae007c7621fe1b48904dea444718fac5470972d95f80d2d"),
@@ -527,13 +550,17 @@ void VoiceController::configureDownloads(const bool onlyTts) {
             QStringLiteral("licenses/ONNX-Runtime-1.17.1-MIT.txt"), 1073,
             QByteArrayLiteral("2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"), {}, {}}});
 #else
+    m_ttsDownload->configure({});
+#endif
+#else
     if (!onlyTts) m_sttDownload->configure({});
     m_ttsDownload->configure({});
 #endif
 }
 
 void VoiceController::configureSttDownloads() {
-#if defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)
+#if (defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)) || defined(Q_OS_ANDROID)
+#ifndef Q_OS_ANDROID
     if (m_sttProfile == QStringLiteral("whisper-turbo")) {
         const struct ModelDownloadAsset model{
             QUrl(QStringLiteral("https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin")),
@@ -544,6 +571,7 @@ void VoiceController::configureSttDownloads() {
         emit modelReadinessChanged();
         return;
     }
+#endif
     const bool balanced = m_sttProfile == QStringLiteral("balanced-en");
     const struct ModelDownloadAsset model{
         QUrl(balanced ? QStringLiteral("https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip")
@@ -555,6 +583,9 @@ void VoiceController::configureSttDownloads() {
         balanced ? QStringLiteral("vosk-model-en-us-0.22-lgraph/") : QStringLiteral("vosk-model-small-en-us-0.15/"),
         balanced ? QStringLiteral("model-balanced-en") : QStringLiteral("model")};
     const QSignalBlocker suppressCanceledDownloadSignals(m_sttDownload);
+#ifdef Q_OS_ANDROID
+    m_sttDownload->configure({model});
+#else
     m_sttDownload->configure({model,
         {QUrl(QStringLiteral("https://files.pythonhosted.org/packages/fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl")),
             QStringLiteral("vosk-0.3.45-linux-x64.whl"), 7173758,
@@ -563,6 +594,7 @@ void VoiceController::configureSttDownloads() {
         {QUrl(QStringLiteral("https://raw.githubusercontent.com/alphacep/vosk-api/v0.3.45/COPYING")),
             QStringLiteral("licenses/Vosk-Apache-2.0.txt"), 10173,
             QByteArrayLiteral("bb618af833c817ab01c1564bd3ec75ba4b4f9cf30910a4a2168e30a674ee8cc6"), {}, {}}});
+#endif
     emit modelReadinessChanged();
 #else
     m_sttDownload->configure({});
@@ -581,6 +613,11 @@ bool VoiceController::sttModelReady() const {
     }
     const QDir modelDirectory(m_modelPath);
     if (!modelDirectory.exists()) return false;
+#ifdef Q_OS_ANDROID
+    QLibrary library(QStringLiteral("libvosk.so"));
+    const bool libraryPresent = library.load() && library.resolve("vosk_model_new")
+        && library.resolve("vosk_recognizer_new") && library.resolve("vosk_recognizer_accept_waveform");
+#else
     const QStringList libraryCandidates = {qEnvironmentVariable("BETTERFLASH_VOSK_LIBRARY"),
         QDir(m_sttDownload->directory()).filePath(QStringLiteral("runtime/libvosk.so")),
         modelDirectory.filePath(QStringLiteral("libvosk.so")),
@@ -590,6 +627,7 @@ bool VoiceController::sttModelReady() const {
     const bool libraryPresent = std::any_of(libraryCandidates.cbegin(), libraryCandidates.cend(), [](const QString &candidate) {
         return !candidate.isEmpty() && QFileInfo(candidate).isFile();
     });
+#endif
     return modelDirectory.exists(QStringLiteral("am/final.mdl")) && modelDirectory.exists(QStringLiteral("conf/model.conf")) && libraryPresent;
 }
 
@@ -606,7 +644,7 @@ QString VoiceController::sttModelStatus() const {
     if (m_modelPath != managedPath)
         return m_modelPath.isEmpty() ? QStringLiteral("Choose a local speech recognition model path")
             : QStringLiteral("Custom speech recognition path is unavailable: %1").arg(m_modelPath);
-#if defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)
+#if (defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)) || defined(Q_OS_ANDROID)
     return m_sttDownload->error().isEmpty() ? m_sttDownload->status() : m_sttDownload->error();
 #else
     return QStringLiteral("Local recognition for this platform is a draft; use Groq until a native kit is verified");
@@ -626,7 +664,7 @@ bool VoiceController::ttsReady() const {
 
 QString VoiceController::ttsStatus() const {
     if (m_ttsProvider == QStringLiteral("remote")) return m_remoteTts->status();
-    if (m_ttsProvider == QStringLiteral("system")) return ttsReady() ? QStringLiteral("System speech engine is ready") : QStringLiteral("No system speech engine is available; choose the managed local voice");
+    if (m_ttsProvider == QStringLiteral("system")) return ttsReady() ? QStringLiteral("System speech engine is ready") : QStringLiteral("No system speech engine is available. Install or enable a speech engine in system settings.");
 #if defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64) && !defined(Q_OS_ANDROID)
     return m_ttsDownload->error().isEmpty() ? m_ttsDownload->status() : m_ttsDownload->error();
 #else

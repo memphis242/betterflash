@@ -7,7 +7,7 @@ and physical-device behavior still require verification.
 
 The Android target shares the desktop C++ data, scheduling, Markdown, network, and voice modules with the QML interface. Its minimum Android version is API 28 and target version is API 36. The custom manifest retains the Qt Application, Activity, native library placeholders, configuration handling, and FileProvider needed for a Qt package. It declares network and microphone access, treats a microphone as optional, and includes the visibility query for system speech engines.
 
-Microphone permission is requested through `QCoreApplication::requestPermission(QMicrophonePermission{}, ...)` only when voice is enabled. Declaring the permission never starts recording. Voice is disabled when the Android application leaves the foreground. Foreground review is the initial scope; locked-screen or background review still needs a microphone foreground service, notification controls, audio focus handling, Bluetooth route testing, and lifecycle recovery. Sync credentials are encrypted using an Android Keystore key and stored in app-private preferences. Android backup is disabled. If secure storage fails, the app reports the failure and retains a newly entered key only for the current session. Other service keys remain session-only. Physical-device verification is still required.
+Microphone permission is requested through `QCoreApplication::requestPermission(QMicrophonePermission{}, ...)` only when voice is enabled. Declaring the permission never starts recording. Voice is disabled when the Android application leaves the foreground. Foreground review is the initial scope; locked-screen or background review still needs a microphone foreground service, notification controls, audio focus handling, Bluetooth route testing, and lifecycle recovery. Sync and provider credentials are encrypted using an Android Keystore key and stored in app-private preferences. Android backup is disabled. If secure storage fails, the app reports the failure and retains a newly entered key only for the current session. Physical-device verification is still required.
 
 The desktop Qt development packages do not include an Android Qt kit. The build preflight reports missing pieces before doing any compilation:
 
@@ -62,9 +62,12 @@ The desktop target compiled and isolated 412 x 915 previews rendered the review
 overview and deck library without QML warnings. No automated tests or physical
 device checks were run. These results do not establish Android 17 runtime support.
 
-Image import currently accepts local file URLs. Android document-provider
-`content:` URLs still need a read adapter before phone attachment import is
-complete.
+Image insertion and JSON collection transfer accept Android document-provider
+URIs. Imported images have a 20 MiB limit and collection backups a 128 MiB limit.
+Export to a new document and keep the previous backup until verified. Providers
+may leave partial files after a failed write. Local path exports use atomic
+replacement. Custom model directories and WAV fixture selection still require
+local paths.
 
 ## Semantic search draft
 
@@ -81,10 +84,11 @@ physical-device verification. Desktop builds and runtime
 launches do not establish Android readiness.
 
 The Android language-model default is the compact LFM 2.5 350M profile. The
-larger Gemma profile is reserved for desktop hardware. Android local speech is
-still a draft because the current managed Vosk and Piper packages target Linux
-x86-64; compatible Android-native packages, lifecycle handling, and device
-validation are required before offline voice can be enabled there.
+larger Gemma profile is reserved for desktop hardware. Android bundles the ARM64 library from Vosk Android 0.3.75.
+Select compact or balanced English under Voice Control and download the model
+before offline recognition. Output uses the Android system speech engine.
+Its installed voice determines offline availability. Foreground recognition,
+permissions, audio routes and output still need device verification.
 
 ## Phone navigation and packaging
 
@@ -112,6 +116,20 @@ NOTE segment in this prebuilt without preserving its LOAD offset congruence.
 The package inspector checks that congruence as well as segment alignment. The
 NDK arm64 OpenMP runtime is explicitly bundled for the CPU model backend.
 
+Debug builds install as BetterFlash Preview (`org.betterflash.app.preview`),
+with separate storage, credentials and identity. Use disposable server accounts
+and data there. The daily-use package is `org.betterflash.app`. Both builds
+disable development reset actions. For each new release, increase
+`BETTERFLASH_ANDROID_VERSION_CODE` (default 2) and build with `--release`.
+
+Run `scripts/sign-android-release.sh --initialize` only when creating a new
+signing identity. This machine already has one. Back up the private
+`~/.local/share/betterflash/signing/release.p12` and its matching BetterFlash
+Android release signing password from the desktop keyring securely. Both are
+needed for future updates. Set ANDROID_SDK_ROOT and run
+`scripts/sign-android-release.sh /path/to/release/android-build-release-unsigned.apk`.
+The script verifies the signed APK and places it one level above release/.
+
 Once USB debugging is authorized, select the phone explicitly (especially if
 an emulator is running):
 
@@ -123,8 +141,8 @@ ADB=/workspace/Android/Sdk/platform-tools/adb
 "$ADB" -s SERIAL shell getprop ro.product.cpu.abilist
 "$ADB" -s SERIAL shell getconf PAGE_SIZE
 "$ADB" -s SERIAL install -r /path/to/betterflash.apk
-"$ADB" -s SERIAL shell am start -W -n org.betterflash.app/org.qtproject.qt.android.bindings.QtActivity
-"$ADB" -s SERIAL shell pidof org.betterflash.app
+"$ADB" -s SERIAL shell am start -W -n org.betterflash.app.preview/org.qtproject.qt.android.bindings.QtActivity
+"$ADB" -s SERIAL shell pidof org.betterflash.app.preview
 # Use the returned PID for app-only runtime logs.
 "$ADB" -s SERIAL logcat --pid=PID -d
 ```

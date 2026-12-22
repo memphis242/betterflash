@@ -79,8 +79,7 @@ their names, hashes, formats, dimensions, and decoding before importing records.
 Provider keys and server tokens are held by native credential objects, separately
 from collection data. Desktop persistence uses Secret Service through bounded,
 serialized `secret-tool` processes. An unavailable keyring means session-only
-storage. Keys are never exposed as readable QML properties. Android persistence
-remains session-only until Keystore integration is implemented.
+storage. Keys are never exposed as readable QML properties. Android encrypts credentials in private preferences using a Keystore key.
 
 A shared native API-key registry owns model credentials. Each consumer stores
 an origin-scoped reference to an entry named after its source settings page.

@@ -109,14 +109,18 @@ ColumnLayout {
             SettingsCombo {
                 Layout.fillWidth: true
                 visible: sttProvider.currentIndex === 0
-                model: ["Whisper large v3 turbo / desktop (874 MB download)", "Vosk English 0.22 / balanced (131 MB download)", "Vosk small English 0.15 / compact (41 MB download)"]
-                currentIndex: voice.sttProfile === "whisper-turbo" ? 0 : voice.sttProfile === "small-en" ? 2 : 1
-                onActivated: voice.sttProfile = ["whisper-turbo", "balanced-en", "small-en"][currentIndex]
+                model: Qt.platform.os === "android"
+                    ? ["Vosk English 0.22 / balanced (131 MB download)", "Vosk small English 0.15 / compact (41 MB download)"]
+                    : ["Whisper large v3 turbo / desktop (874 MB download)", "Vosk English 0.22 / balanced (131 MB download)", "Vosk small English 0.15 / compact (41 MB download)"]
+                currentIndex: Qt.platform.os === "android" ? (voice.sttProfile === "small-en" ? 1 : 0)
+                    : (voice.sttProfile === "whisper-turbo" ? 0 : voice.sttProfile === "small-en" ? 2 : 1)
+                onActivated: voice.sttProfile = Qt.platform.os === "android"
+                    ? ["balanced-en", "small-en"][currentIndex] : ["whisper-turbo", "balanced-en", "small-en"][currentIndex]
                 ToolTip.visible: hovered
                 ToolTip.text: "Choose the desktop Whisper profile, balanced Vosk recognition, or the compact profile intended for Android"
             }
             RowLayout {
-                visible: sttProvider.currentIndex === 0
+                visible: sttProvider.currentIndex === 0 && Qt.platform.os !== "android"
                 Layout.fillWidth: true
                 spacing: 6
                 Label { text: "Speech recognition acceleration"; color: Theme.inkMuted; font.pixelSize: 15 }
@@ -125,7 +129,7 @@ ColumnLayout {
             }
             SettingsCombo {
                 Layout.fillWidth: true
-                visible: sttProvider.currentIndex === 0
+                visible: sttProvider.currentIndex === 0 && Qt.platform.os !== "android"
                 model: ["Automatic (GPU when available, CPU fallback)", "CPU"]
                 currentIndex: voice.sttAcceleration === "cpu" ? 1 : 0
                 onActivated: voice.sttAcceleration = currentIndex === 1 ? "cpu" : "automatic"
@@ -317,7 +321,7 @@ ColumnLayout {
                     if (selectedIndex === 1)
                         voice.ttsProvider = "remote"
                     else if (voice.ttsProvider === "remote")
-                        voice.ttsProvider = "local"
+                        voice.ttsProvider = Qt.platform.os === "android" ? "system" : "local"
                 }
             }
             RowLayout {
@@ -332,6 +336,7 @@ ColumnLayout {
                 id: localTtsEngine
                 Layout.fillWidth: true
                 visible: ttsProvider.currentIndex === 0
+                enabled: Qt.platform.os !== "android"
                 model: ["Piper voice", "System speech engine"]
                 currentIndex: voice.ttsProvider === "system" ? 1 : 0
                 onActivated: voice.ttsProvider = currentIndex === 1 ? "system" : "local"

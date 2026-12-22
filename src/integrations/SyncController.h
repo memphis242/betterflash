@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QSettings>
 #include <QVariantMap>
+#include <QTimer>
 
 class AppController;
 class QNetworkReply;
@@ -21,6 +22,7 @@ class SyncController final : public QObject {
     Q_PROPERTY(QVariantMap syncNotices READ syncNotices NOTIFY changed)
     Q_PROPERTY(QString lastSync READ lastSync NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool autoSync READ autoSync WRITE setAutoSync NOTIFY configurationChanged)
 public:
     explicit SyncController(AppController *app, const QString &mediaDirectory, QObject *parent = nullptr);
     QString endpoint() const { return m_endpoint; }
@@ -33,7 +35,10 @@ public:
     QVariantMap syncNotices() const { return m_syncNotices; }
     QString lastSync() const { return m_lastSync; }
     bool busy() const { return m_busy; }
+    bool autoSync() const { return m_autoSync; }
+    void setAutoSync(bool enabled);
     void setEndpoint(const QString &endpoint);
+    Q_INVOKABLE bool saveEndpoint(const QString &endpoint);
     Q_INVOKABLE void setToken(const QString &token);
     Q_INVOKABLE void clearToken();
     Q_INVOKABLE void synchronize();
@@ -59,6 +64,7 @@ private:
     bool rejectAccountChangeDuringApply();
     void reportAccountChangeBlocked(const QString &error);
     void setSyncNotices(const QVariantMap &notices);
+    void scheduleAutoSync(int delayMs);
     QUrl mediaUrl(const QString &name) const;
     QNetworkRequest request(const QUrl &url) const;
     AppController *const m_app;
@@ -67,6 +73,9 @@ private:
     QNetworkAccessManager m_network;
     QPointer<QNetworkReply> m_reply;
     QSettings m_settings;
+    QTimer m_autoSyncTimer;
+    bool m_autoSync = false;
+    int m_retryDelayMs = 60000;
     QString m_endpoint;
     QString m_status = QStringLiteral("Stored on this device.");
     QString m_error;

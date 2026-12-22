@@ -142,12 +142,6 @@ void SecretStore::runNext() {
 void SecretStore::load() {
     if (m_revision != 0) return;
 #ifdef Q_OS_ANDROID
-    if (!m_service.startsWith(QStringLiteral("sync-"))) {
-        m_status = QStringLiteral("Enter a key to enable this service. Android keys are kept only until the app process exits.");
-        m_storageState = QStringLiteral("missing");
-        emit changed();
-        return;
-    }
     const QString result = androidSecret("load", m_service);
     if (result.startsWith(QStringLiteral("ok:"))) {
         const QString secret = result.mid(3);
@@ -202,12 +196,6 @@ void SecretStore::setKey(const QString &key) {
     m_key = cleaned;
 #ifdef Q_OS_ANDROID
     ++m_revision;
-    if (!m_service.startsWith(QStringLiteral("sync-"))) {
-        m_status = QStringLiteral("Kept for this session only. Re-enter the key after restarting the app; secure Android credential storage is not available yet.");
-        m_storageState = QStringLiteral("session-only");
-        emit changed();
-        return;
-    }
     const QString result = androidSecret("save", m_service, cleaned);
     if (result == QStringLiteral("ok")) {
         m_status = QStringLiteral("Stored securely on this device.");
@@ -246,12 +234,6 @@ void SecretStore::clear() {
     m_key.clear();
 #ifdef Q_OS_ANDROID
     ++m_revision;
-    if (!m_service.startsWith(QStringLiteral("sync-"))) {
-        m_status = QStringLiteral("Session key removed. No key is saved on this device.");
-        m_storageState = QStringLiteral("removed");
-        emit changed();
-        return;
-    }
     const QString result = androidSecret("clear", m_service);
     if (result == QStringLiteral("ok")) {
         m_status = QStringLiteral("Key removed.");

@@ -3434,9 +3434,20 @@ void DatabaseWorker::exportCollection(const QString &path)
         {"deleted",QJsonArray::fromVariantList(deleted)},{"checkpoints",QJsonArray::fromVariantList(checkpoints)}};
     const auto validated = model::collectionFromJson(root);
     if (!validated) {fail("EXPORT_LIMIT","The collection could not be saved as a portable backup.",validated.error());return;}
-    QSaveFile file(path);
     const QByteArray bytes=QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (bytes.size()>model::maxBackupBytes) {fail("EXPORT_LIMIT","This collection exceeds the 128 MiB portable backup limit. Export a smaller collection.");return;}
+#ifdef Q_OS_ANDROID
+    if (path.startsWith(QStringLiteral("content://"))) {
+        QFile destination(path);
+        if (!destination.open(QIODevice::WriteOnly | QIODevice::Truncate) || destination.write(bytes)!=bytes.size() || !destination.flush()) {
+            fail("EXPORT_WRITE","Could not write the export. The selected document may be incomplete; choose another destination and try again.",destination.errorString());return;
+        }
+        destination.close();
+        if (destination.error()!=QFileDevice::NoError) {fail("EXPORT_WRITE","Could not finish the export. The selected document may be incomplete; choose another destination and try again.",destination.errorString());return;}
+        done("Collection exported");return;
+    }
+#endif
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit()) {fail("EXPORT_WRITE","Could not write the export. Choose a writable file path.",file.errorString());return;}
     done("Collection exported");
 }
@@ -3514,16 +3525,25 @@ void DatabaseWorker::importCollection(const QString &path)
     if (path.trimmed().isEmpty()||path.size()>4096||path.contains(QChar::Null)) {
         fail("IMPORT_READ","Could not open the collection. Choose a readable JSON file.","The import path is empty, too long, or contains a null character.");return;
     }
-    const QByteArray encodedPath=QFile::encodeName(path);
-    const int descriptor=::open(encodedPath.constData(),O_RDONLY|O_CLOEXEC|O_NONBLOCK);
-    if (descriptor<0) {fail("IMPORT_READ","Could not open the collection. Choose a readable JSON file.",QStringLiteral("%1: %2").arg(path,QString::fromLocal8Bit(std::strerror(errno))));return;}
-    const auto closeDescriptor=qScopeGuard([descriptor] { (void)::close(descriptor); });
-    struct stat info{};
-    if (::fstat(descriptor,&info)!=0) {fail("IMPORT_READ","Could not inspect the collection. Choose a readable JSON file.",QStringLiteral("%1: %2").arg(path,QString::fromLocal8Bit(std::strerror(errno))));return;}
-    if (!S_ISREG(info.st_mode)) {fail("IMPORT_READ","Choose a regular JSON file for import.",QStringLiteral("%1 is not a regular file.").arg(path));return;}
-    if (info.st_size>model::maxBackupBytes) {fail("IMPORT_LIMIT","The collection exceeds the 128 MiB import limit. Choose a smaller backup.",QStringLiteral("%1: %2 bytes.").arg(path).arg(info.st_size));return;}
     QFile file;
-    if (!file.open(descriptor,QIODevice::ReadOnly)) {fail("IMPORT_READ","Could not read the collection. Choose a readable JSON file.",QStringLiteral("%1: %2").arg(path,file.errorString()));return;}
+#ifdef Q_OS_ANDROID
+    if (path.startsWith(QStringLiteral("content://"))) {
+        file.setFileName(path);
+        if (!file.open(QIODevice::ReadOnly)) {fail("IMPORT_READ","Could not open the selected document. Choose a readable JSON file.",file.errorString());return;}
+    } else
+#endif
+    {
+        const QByteArray encodedPath=QFile::encodeName(path);
+        const int descriptor=::open(encodedPath.constData(),O_RDONLY|O_CLOEXEC|O_NONBLOCK);
+        if (descriptor<0) {fail("IMPORT_READ","Could not open the collection. Choose a readable JSON file.",QStringLiteral("%1: %2").arg(path,QString::fromLocal8Bit(std::strerror(errno))));return;}
+        auto closeDescriptor=qScopeGuard([descriptor] { (void)::close(descriptor); });
+        struct stat info{};
+        if (::fstat(descriptor,&info)!=0) {fail("IMPORT_READ","Could not inspect the collection. Choose a readable JSON file.",QStringLiteral("%1: %2").arg(path,QString::fromLocal8Bit(std::strerror(errno))));return;}
+        if (!S_ISREG(info.st_mode)) {fail("IMPORT_READ","Choose a regular JSON file for import.",QStringLiteral("%1 is not a regular file.").arg(path));return;}
+        if (info.st_size>model::maxBackupBytes) {fail("IMPORT_LIMIT","The collection exceeds the 128 MiB import limit. Choose a smaller backup.",QStringLiteral("%1: %2 bytes.").arg(path).arg(info.st_size));return;}
+        if (!file.open(descriptor,QIODevice::ReadOnly,QFileDevice::AutoCloseHandle)) {fail("IMPORT_READ","Could not read the collection. Choose a readable JSON file.",QStringLiteral("%1: %2").arg(path,file.errorString()));return;}
+        closeDescriptor.dismiss();
+    }
     QByteArray bytes;
     constexpr qint64 chunkSize=64*1024;
     while (bytes.size()<=model::maxBackupBytes) {

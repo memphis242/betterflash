@@ -4,8 +4,8 @@
     android:installLocation="auto"
     android:versionCode="-- %%INSERT_VERSION_CODE%% --"
     android:versionName="-- %%INSERT_VERSION_NAME%% --">
-    <!-- %%INSERT_PERMISSIONS -->
-    <!-- %%INSERT_FEATURES -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -17,12 +17,12 @@
         </intent>
     </queries>
     <application android:name="org.qtproject.qt.android.bindings.QtApplication"
-        android:label="BetterFlash" android:icon="@mipmap/betterflash_icon"
+        android:label="${betterflashLabel}" android:icon="@mipmap/betterflash_icon"
         android:allowBackup="false" android:supportsRtl="true"
         android:hardwareAccelerated="true" android:usesCleartextTraffic="false"
         android:enableOnBackInvokedCallback="false">
         <activity android:name="org.qtproject.qt.android.bindings.QtActivity"
-            android:label="BetterFlash" android:exported="true" android:launchMode="singleTop"
+            android:label="${betterflashLabel}" android:exported="true" android:launchMode="singleTop"
             android:screenOrientation="unspecified"
             android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density">
             <intent-filter>

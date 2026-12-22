@@ -9,6 +9,7 @@
 #include <QFutureWatcher>
 #include <QImageReader>
 #include <QtConcurrent>
+#include <algorithm>
 
 namespace {
 struct ImportResult { QString reference; QString error; };
@@ -35,10 +36,18 @@ std::expected<QByteArray, QString> imageFormat(const QByteArray &data) {
 struct ImportResult importFile(const QString &path, const QString &directory, QString alt) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {{}, QStringLiteral("IMAGE_READ: Choose a readable image file.")};
-    if (file.size() <= 0 || file.size() > betterflash::model::maxImageBytes)
+    const qint64 expectedSize = file.size();
+    if (expectedSize > betterflash::model::maxImageBytes)
         return {{}, QStringLiteral("IMAGE_SIZE: Choose an image smaller than 20 MiB.")};
-    const QByteArray data = file.read(betterflash::model::maxImageBytes + 1);
-    if (data.size() != file.size()) return {{}, QStringLiteral("IMAGE_READ: The image changed while being read. Try again.")};
+    QByteArray data;
+    while (data.size() <= betterflash::model::maxImageBytes) {
+        const QByteArray chunk = file.read(std::min<qint64>(65536, betterflash::model::maxImageBytes + 1 - data.size()));
+        if (chunk.isEmpty()) break;
+        data.append(chunk);
+    }
+    if (file.error() != QFileDevice::NoError) return {{}, QStringLiteral("IMAGE_READ: Could not read the selected image: ") + file.errorString()};
+    if (data.size() > betterflash::model::maxImageBytes) return {{}, QStringLiteral("IMAGE_SIZE: Choose an image smaller than 20 MiB.")};
+    if (expectedSize > 0 && expectedSize != data.size()) return {{}, QStringLiteral("IMAGE_READ: The selected image changed or was truncated. Select it again.")};
     const auto format = imageFormat(data);
     if (!format) return {{}, format.error()};
     const QString digest = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
@@ -62,7 +71,11 @@ std::expected<void, QString> MediaStore::validateImage(const QString &name, cons
 void MediaStore::importImage(const QUrl &file, const QString &alt) {
     if (m_busy) return;
     m_error.clear();
-    if (!file.isLocalFile()) {
+    if (!file.isLocalFile()
+#ifdef Q_OS_ANDROID
+        && file.scheme() != QStringLiteral("content")
+#endif
+        ) {
         m_error = QStringLiteral("IMAGE_PATH: Choose a local image file.");
         emit changed(); return;
     }
@@ -77,5 +90,6 @@ void MediaStore::importImage(const QUrl &file, const QString &alt) {
         if (result.error.isEmpty()) emit imageImported(result.reference);
         watcher->deleteLater();
     });
-    watcher->setFuture(QtConcurrent::run(importFile, file.toLocalFile(), m_rootPath, alt));
+    const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString(QUrl::FullyEncoded);
+    watcher->setFuture(QtConcurrent::run(importFile, path, m_rootPath, alt));
 }

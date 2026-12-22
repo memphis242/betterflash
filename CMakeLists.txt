@@ -106,6 +106,13 @@ foreach(target betterflash_core betterflash_voice betterflash_render betterflash
 endforeach()
 
 if(ANDROID)
+    include(FetchContent)
+    FetchContent_Declare(betterflash_vosk
+        URL "https://repo.maven.apache.org/maven2/com/alphacephei/vosk-android/0.3.75/vosk-android-0.3.75.aar"
+        DOWNLOAD_NAME "vosk-android-0.3.75.zip"
+        URL_HASH SHA256=ab2f8b91ac8051561aa325546b35fed9a68b36b8121bac5c6fb927525c4adfad
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(betterflash_vosk)
     file(GLOB BETTERFLASH_ANDROID_OPENMP_RUNTIMES
         "${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/aarch64/libomp.so")
     list(LENGTH BETTERFLASH_ANDROID_OPENMP_RUNTIMES BETTERFLASH_ANDROID_OPENMP_COUNT)
@@ -121,12 +128,17 @@ if(ANDROID)
     set_property(TARGET betterflash APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
         "${BETTERFLASH_ANDROID_OPENSSL_LIB_DIR}/libcrypto_3.so"
         "${BETTERFLASH_ANDROID_OPENSSL_LIB_DIR}/libssl_3.so"
+        "${betterflash_vosk_SOURCE_DIR}/jni/arm64-v8a/libvosk.so"
         ${BETTERFLASH_ANDROID_OPENMP_RUNTIMES}
         "${BETTERFLASH_ONNXRUNTIME_LIBRARY}")
     set_property(TARGET betterflash PROPERTY QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android")
     set_property(TARGET betterflash PROPERTY QT_ANDROID_PACKAGE_NAME "org.betterflash.app")
     set_property(TARGET betterflash PROPERTY QT_ANDROID_VERSION_NAME "${BETTERFLASH_VERSION}")
-    set_property(TARGET betterflash PROPERTY QT_ANDROID_VERSION_CODE 1)
+    set(BETTERFLASH_ANDROID_VERSION_CODE 2 CACHE STRING "Increasing Android release number")
+    if(NOT BETTERFLASH_ANDROID_VERSION_CODE MATCHES "^[1-9][0-9]*$" OR BETTERFLASH_ANDROID_VERSION_CODE GREATER 2100000000)
+        message(FATAL_ERROR "Set BETTERFLASH_ANDROID_VERSION_CODE to an integer from 1 to 2100000000.")
+    endif()
+    set_property(TARGET betterflash PROPERTY QT_ANDROID_VERSION_CODE "${BETTERFLASH_ANDROID_VERSION_CODE}")
     set_property(TARGET betterflash PROPERTY QT_ANDROID_MIN_SDK_VERSION 28)
     set_property(TARGET betterflash PROPERTY QT_ANDROID_COMPILE_SDK_VERSION 36)
     set_property(TARGET betterflash PROPERTY QT_ANDROID_SDK_BUILD_TOOLS_REVISION "36.0.0")

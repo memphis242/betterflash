@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
@@ -61,6 +62,11 @@ QString normalizedEndpoint(const QString &endpoint) {
     return url.toString();
 }
 
+QString lastSyncKey(const QString &endpoint) {
+    const QByteArray scope = QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QStringLiteral("sync/lastSyncByEndpoint/") + QString::fromLatin1(scope);
+}
+
 std::optional<qint64> responseCount(const QVariant &value, const qint64 fallback = 0) {
     if (!value.isValid()) return fallback;
     switch (value.metaType().id()) {
@@ -106,7 +112,22 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
     : QObject(parent), m_app(app), m_mediaDirectory(mediaDirectory) {
     Q_ASSERT(m_app);
     m_endpoint = m_settings.value(QStringLiteral("sync/endpoint")).toString();
-    m_lastSync = m_settings.value(QStringLiteral("sync/lastSync")).toString();
+    m_lastSync = m_settings.value(lastSyncKey(m_endpoint)).toString();
+    m_autoSync = m_settings.value(QStringLiteral("sync/automatic"), false).toBool();
+    m_autoSyncTimer.setSingleShot(true);
+    connect(&m_autoSyncTimer, &QTimer::timeout, this, [this] {
+        if (!m_autoSync || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+        if (m_busy || !hasToken() || normalizedEndpoint(m_endpoint).isEmpty()) {
+            scheduleAutoSync(60000);
+            return;
+        }
+        synchronize();
+    });
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive) scheduleAutoSync(3000);
+        else m_autoSyncTimer.stop();
+    });
+    scheduleAutoSync(3000);
     configureCredentials();
     connect(m_app, &AppController::syncBatchReady, this, &SyncController::handleBatch);
     connect(m_app, &AppController::syncResponseApplied, this, &SyncController::finishApply);
@@ -114,6 +135,19 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
     connect(m_app, &AppController::syncBatchFailedForRequest, this, [this](const QString &requestId, const QString &code, const QString &message) {
         if (active(requestId, Phase::Preparing)) fail(code, message);
     });
+}
+void SyncController::scheduleAutoSync(const int delayMs) {
+    if (m_autoSync && QGuiApplication::applicationState() == Qt::ApplicationActive)
+        m_autoSyncTimer.start(delayMs);
+}
+void SyncController::setAutoSync(const bool enabled) {
+    if (m_autoSync == enabled) return;
+    m_autoSync = enabled;
+    m_settings.setValue(QStringLiteral("sync/automatic"), enabled);
+    m_autoSyncTimer.stop();
+    m_retryDelayMs = 60000;
+    if (enabled) scheduleAutoSync(3000);
+    emit configurationChanged();
 }
 void SyncController::configureCredentials() {
     if (m_credentials) m_credentials->deleteLater();
@@ -126,33 +160,47 @@ void SyncController::configureCredentials() {
     emit keyChanged();
 }
 void SyncController::setEndpoint(const QString &endpoint) {
-    QString value = endpoint.trimmed();
-    if (!value.isEmpty()) {
-        QUrl url(value);
-        QString path = url.path();
-        while (path.endsWith(QLatin1Char('/'))) path.chop(1);
-        if (!path.endsWith(QStringLiteral("/v1/sync"))) path += QStringLiteral("/v1/sync");
-        url.setPath(path);
-        value = url.toString();
+    (void)saveEndpoint(endpoint);
+}
+bool SyncController::saveEndpoint(const QString &endpoint) {
+    const QString value = normalizedEndpoint(endpoint);
+    if (!endpoint.trimmed().isEmpty() && value.isEmpty()) {
+        m_error = QStringLiteral("SYNC_ENDPOINT: Use an HTTPS server address without credentials, query parameters, or a fragment. HTTP is allowed on localhost.");
+        m_errorDetail.clear();
+        emit changed();
+        return false;
     }
-    if (m_endpoint == value) return;
-    if (rejectAccountChangeDuringApply()) return;
+    if (m_endpoint == value) {
+        if (m_error.startsWith(QStringLiteral("SYNC_ENDPOINT:"))) {
+            m_error.clear();
+            emit changed();
+        }
+        return true;
+    }
+    if (rejectAccountChangeDuringApply()) return false;
     if (!m_credentials->finishPending()) {
         m_error = QStringLiteral("KEYRING_PENDING: Finish the pending credential change before switching endpoints.");
         emit changed();
-        return;
+        return false;
     }
-    if (rejectAccountChangeDuringApply()) return;
+    if (rejectAccountChangeDuringApply()) return false;
     cancel();
     if (m_busy) {
         const QString error = QStringLiteral("SYNC_BUSY: Wait for the current sync to finish before changing the endpoint.");
         reportAccountChangeBlocked(error);
-        return;
+        return false;
     }
+    setAutoSync(false);
+    m_status.clear();
     m_endpoint = value;
     m_settings.setValue(QStringLiteral("sync/endpoint"), value);
+    m_lastSync = m_settings.value(lastSyncKey(value)).toString();
+    m_error.clear();
+    m_errorDetail.clear();
     configureCredentials();
     emit configurationChanged();
+    emit changed();
+    return true;
 }
 void SyncController::reportAccountChangeBlocked(const QString &error) {
     if (m_error == error) return;
@@ -186,6 +234,7 @@ void SyncController::clearToken() {
         reportAccountChangeBlocked(error);
         return;
     }
+    setAutoSync(false);
     m_credentials->clear();
 }
 QNetworkRequest SyncController::request(const QUrl &url) const {
@@ -254,6 +303,8 @@ void SyncController::fail(const QString &code, const QString &message, const QSt
     m_status = QStringLiteral("Sync interrupted. Your local changes are saved.");
     m_error = code + QStringLiteral(": ") + message;
     m_errorDetail = detail;
+    scheduleAutoSync(m_retryDelayMs);
+    m_retryDelayMs = qMin(m_retryDelayMs * 2, 900000);
     emit changed();
 }
 void SyncController::cancel() {
@@ -268,6 +319,7 @@ void SyncController::cancel() {
     const bool wasBusy = m_busy;
     resetPending();
     if (wasBusy) {
+        scheduleAutoSync(300000);
         m_status = QStringLiteral("Sync canceled. Your local changes are saved.");
         m_error.clear(); m_errorDetail.clear();
         emit changed();
@@ -276,11 +328,8 @@ void SyncController::cancel() {
 void SyncController::synchronize() {
     if (m_busy) return;
     m_error.clear(); m_errorDetail.clear();
-    const QUrl url(m_endpoint);
-    const bool local = url.host() == QStringLiteral("127.0.0.1") || url.host() == QStringLiteral("localhost");
-    if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
-        || !(url.scheme() == QStringLiteral("https") || (local && url.scheme() == QStringLiteral("http")))) {
-        fail(QStringLiteral("SYNC_ENDPOINT"), QStringLiteral("Set an HTTPS server URL in Sync settings. HTTP is allowed on localhost.")); return;
+    if (normalizedEndpoint(m_endpoint).isEmpty()) {
+        fail(QStringLiteral("SYNC_ENDPOINT"), QStringLiteral("Set an HTTPS server URL without credentials, query parameters, or a fragment in Sync settings. HTTP is allowed on localhost.")); return;
     }
     if (!hasToken()) { fail(QStringLiteral("SYNC_TOKEN"), QStringLiteral("Add your server's access token in Sync settings.")); return; }
     m_busy = true;
@@ -564,6 +613,7 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
     if (!success) { fail(QStringLiteral("SYNC_APPLY"), QStringLiteral("Sync could not finish applying or refreshing received changes. Any changes already saved remain saved. See the collection storage error details.")); return; }
     if (m_cancelRequested) {
         resetPending();
+        scheduleAutoSync(300000);
         m_status = QStringLiteral("Sync stopped after saving received changes. Sync again to continue.");
         m_error.clear(); m_errorDetail.clear();
         emit changed();
@@ -573,7 +623,9 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
     resetPending();
     m_error.clear(); m_errorDetail.clear();
     m_lastSync = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-    m_settings.setValue(QStringLiteral("sync/lastSync"), m_lastSync);
+    m_settings.setValue(lastSyncKey(m_endpoint), m_lastSync);
+    m_retryDelayMs = 60000;
+    scheduleAutoSync(300000);
     if (m_contentConflicts > 0) m_status = QStringLiteral("Collection synced with content conflicts.");
     else if (m_hierarchyResolutions > 0) m_status = QStringLiteral("Collection synced with repaired deck moves.");
     else { m_status = QStringLiteral("Collection synced."); }

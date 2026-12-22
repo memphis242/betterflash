@@ -5,6 +5,7 @@ import QtCore
 
 Item {
     id: settingsPage
+    readonly property bool compact: width < 650
     required property var ui
     readonly property bool modalDialogOpen: voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
         || syncKeyStatus.dialogOpen || searchSettings.dialogOpen || webSearchSettings.dialogOpen || syncNoticeDialog.visible || typographyComparison.visible
@@ -112,6 +113,7 @@ Item {
 
         ListView {
             id: sectionList
+            visible: !settingsPage.compact
             objectName: "settingsSections"
             Layout.fillHeight: true
             Layout.preferredWidth: Math.max(108, Math.min(196, settingsPage.width * 0.23))
@@ -193,6 +195,7 @@ Item {
             }
         }
         Rectangle {
+            visible: sectionList.visible
             Layout.fillHeight: true
             Layout.preferredWidth: 1
             color: Theme.rule
@@ -202,13 +205,23 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumWidth: 0
-            spacing: 20
+            spacing: settingsPage.compact ? 10 : 20
+            SettingsCombo {
+                visible: settingsPage.compact
+                Layout.fillWidth: true
+                Accessible.name: "Settings section"
+                model: settingsPage.sectionTitles
+                currentIndex: settingsPage.section
+                onActivated: index => settingsPage.selectSection(index)
+            }
             RowLayout {
                 objectName: "settingsTopBar"
+                visible: !settingsPage.compact || settingsPage.section === 1 || settingsPage.section === 2
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 12
                 Label {
+                    visible: !settingsPage.compact
                     text: settingsPage.sectionTitles[settingsPage.section] || "Settings"
                     textFormat: Text.PlainText
                     color: Theme.ink
@@ -596,12 +609,32 @@ Item {
                             value: sync.lastSync ? settingsPage.ui.dateTime(sync.lastSync) : "No completed sync"
                             Layout.fillWidth: true
                         }
+                        SettingsSwitch {
+                            text: "Sync automatically"
+                            checked: sync.autoSync
+                            enabled: !syncEndpointInline.pending && !!sync.endpoint && sync.hasToken
+                            onToggled: sync.autoSync = checked
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            color: Theme.inkMuted
+                            text: syncEndpointInline.pending ? "Save the server address before syncing. Editing it turns off automatic sync." : "Sync when you return to BetterFlash and every five minutes while active. Sync manually before switching devices."
+                        }
                         Label { text: "Server address"; color: Theme.inkMuted; font.pixelSize: 15 }
                         TextField {
                             id: syncEndpointInline
                             Layout.fillWidth: true
                             text: sync.endpoint
-                            onEditingFinished: sync.endpoint = text.trim()
+                            readonly property bool pending: text.trim() !== sync.endpoint
+                            onTextEdited: {
+                                if (pending && sync.autoSync) sync.autoSync = false
+                            }
+                            function saveAddress() {
+                                if (sync.saveEndpoint(text.trim()))
+                                    text = Qt.binding(() => sync.endpoint)
+                            }
+                            onAccepted: saveAddress()
                             placeholderText: "https://your-server.example"
                             font.pixelSize: 17
                         }
@@ -612,13 +645,13 @@ Item {
                                 width: Math.min(implicitWidth, parent.width)
                                 objectName: "synchronize"
                                 text: sync.busy ? "Syncing..." : "Synchronize now"
-                                enabled: !sync.busy && !!sync.endpoint
+                                enabled: !sync.busy && !!sync.endpoint && sync.hasToken && !syncEndpointInline.pending
                                 onClicked: sync.synchronize()
                             }
                             SettingsButton {
                                 text: "Save connection"
                                 primary: true
-                                onClicked: sync.endpoint = syncEndpointInline.text.trim()
+                                onClicked: syncEndpointInline.saveAddress()
                             }
                             Label { text: "Access token"; color: Theme.inkMuted; font.pixelSize: 15 }
                             TextField {
@@ -637,7 +670,7 @@ Item {
                                 spacing: 10
                                 SettingsButton {
                                     text: "Save token"
-                                    enabled: settingsPage.syncTokenDraft.trim().length > 0
+                                    enabled: !sync.busy && !!sync.endpoint && !syncEndpointInline.pending && settingsPage.syncTokenDraft.trim().length > 0
                                     onClicked: {
                                         sync.setToken(settingsPage.syncTokenDraft.trim())
                                         settingsPage.syncTokenDraft = ""
@@ -647,6 +680,7 @@ Item {
                                     width: Math.min(implicitWidth, parent.width)
                                     text: "Clear token"
                                     visible: sync.hasToken || sync.keyStorageState === "removal-failed"
+                                    enabled: !sync.busy && !syncEndpointInline.pending
                                     onClicked: sync.clearToken()
                                 }
                                 ApiKeyStatus {

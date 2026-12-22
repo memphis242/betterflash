@@ -507,6 +507,8 @@ ApplicationWindow {
         return isNaN(d.getTime()) ? String(value || "") : Qt.formatDateTime(d, "yyyy-MM-dd HH:mm")
     }
     function localPath(url) {
+        if (String(url).startsWith("content://"))
+            return String(url)
         return decodeURIComponent(String(url).replace(/^file:\/\//, ""))
     }
     function gradeLabel(value) {
@@ -1376,6 +1378,7 @@ ApplicationWindow {
             }
             GlyphButton {
                 objectName: "themeToggle"
+                visible: !window.compactLayout || !Theme.preferences.showUndoRedo
                 glyph: Theme.dark ? "sun" : "moon"
                 hint: Theme.dark ? "Switch to light theme" : "Switch to dark theme"
                 onClicked: Theme.toggle()
@@ -1383,13 +1386,13 @@ ApplicationWindow {
             HistoryActionButton {
                 objectName: "undoButton"
                 ui: window
-                visible: Theme.preferences.showUndoRedo && !window.compactLayout
+                visible: Theme.preferences.showUndoRedo && (!window.compactLayout || (!cardChat.dirty && !microphoneStatus.visible && !ai.cacheErrorInfo.message))
                 action: "undo"
             }
             HistoryActionButton {
                 objectName: "redoButton"
                 ui: window
-                visible: Theme.preferences.showUndoRedo && !window.compactLayout
+                visible: Theme.preferences.showUndoRedo && (!window.compactLayout || (!cardChat.dirty && !microphoneStatus.visible && !ai.cacheErrorInfo.message))
                 action: "redo"
             }
         }
@@ -3028,7 +3031,7 @@ ApplicationWindow {
             }
             Label {
                 textFormat: Text.PlainText
-                text: "Use the same collection access token on each device."
+                text: sync.error || "Use a separate device token for the same collection."
                 color: Theme.inkMuted
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
@@ -3046,8 +3049,7 @@ ApplicationWindow {
                 text: "Save connection"
                 primary: true
                 onClicked: {
-                    sync.endpoint = syncEndpoint.text.trim()
-                    syncConfigDialog.close()
+                    if (sync.saveEndpoint(syncEndpoint.text.trim())) syncConfigDialog.close()
                 }
             }
         }

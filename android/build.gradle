@@ -13,6 +13,14 @@ buildscript {
 apply from: new File(qtAndroidDir, '../templates/build.gradle')
 
 android {
+    buildTypes {
+        release { manifestPlaceholders = [betterflashLabel: 'BetterFlash'] }
+        debug {
+            manifestPlaceholders = [betterflashLabel: 'BetterFlash Preview']
+            applicationIdSuffix '.preview'
+            versionNameSuffix '-preview'
+        }
+    }
     packagingOptions {
         jniLibs {
             // NDK r27 llvm-strip moves this prebuilt's NOTE without preserving LOAD alignment.

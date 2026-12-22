@@ -4,6 +4,16 @@ BetterFlash sync shares one collection per account between devices. The server
 stores an ordered, durable event log and content-addressed attachments. Clients
 remain usable offline and exchange saved changes when Sync is requested.
 
+In Settings > Sync, save the server address, then save a device token.
+Verify the account and synchronize manually before enabling automatic sync.
+Automatic sync defaults to off. When enabled, the app syncs after three
+seconds in the foreground and every five minutes after success. Failures
+retry at increasing intervals up to fifteen minutes while active. Editing
+the server address or clearing the token disables automatic sync. The last
+success time is specific to the saved server address. Old timestamps without
+an associated address are ignored. Sync manually before leaving a device
+to send recent changes immediately.
+
 ## Shared data and device preferences
 
 | Shared within an account | Kept on each device |
