@@ -208,7 +208,6 @@ void SearchController::configureCredentials() {
             m_settings.setValue(QStringLiteral("search/semanticEnabled"), false);
             cancelTest(); resetTestReport();
             restartAll();
-            QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->clearCache(); }, Qt::QueuedConnection);
             emit changed();
         };
         connect(m_credentials, &ApiKeyBinding::selectionEdited, this, changedExplicitly);
@@ -622,8 +621,11 @@ void SearchController::runSemantic(int channel) {
     const quint64 epoch = search.epoch->load();
     const QString profile = resolvedProfile(); const QString directory = modelDirectory();
     QString scope;
-    if (remote) scope = QStringLiteral("remote-v2:") + digest(m_endpoint + QLatin1Char('\n') + m_model + QLatin1Char('\n') + m_credentials->selectedKeyId());
-    else {
+    if (remote) {
+        const QString id = m_credentials->selectedKeyId();
+        const QJsonArray identity{m_endpoint, m_model, id, m_registry->credentialScope(id)};
+        scope = QStringLiteral("remote-v3:") + digest(QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact)));
+    } else {
         const struct LocalModelSpec spec = LocalEmbedder::spec(profile);
         QString identity = spec.id;
         for (const struct ModelAsset &asset : spec.assets) identity += QString::fromLatin1(asset.sha256);

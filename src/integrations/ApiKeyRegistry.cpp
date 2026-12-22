@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QSettings>
 #include <QUrl>
+#include <QUuid>
 
 #include <algorithm>
 #include <map>
@@ -411,6 +412,23 @@ void ApiKeyRegistry::migrateLegacy() {
         d->selections.insert(QStringLiteral("embedding|") + embeddingOrigin, llmId);
     d->settings.setValue(QStringLiteral("apiKeys/migrationVersion"), kRegistryVersion);
     persist();
+}
+
+QString ApiKeyRegistry::credentialScope(const QString &id) const {
+    return d->settings.value(QStringLiteral("apiKeys/scopes/") + id).toString();
+}
+
+bool ApiKeyRegistry::rotateCredentialScope(const QString &id, QString *error) {
+    Q_ASSERT(entry(id) && error);
+    // Separate cached results across replacements, even for an inactive provider.
+    d->settings.setValue(QStringLiteral("apiKeys/scopes/") + id, QUuid::createUuid().toString(QUuid::WithoutBraces));
+    d->settings.sync();
+    if (d->settings.status() != QSettings::NoError) {
+        *error = QStringLiteral("KEY_SETTINGS: Could not save the new account scope. Check settings storage and retry the key change.");
+        return false;
+    }
+    emit credentialEdited(id);
+    return true;
 }
 
 bool ApiKeyRegistry::persist(QString *error) {
