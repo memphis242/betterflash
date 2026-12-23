@@ -82,6 +82,11 @@ assert 1 <= ACCOUNT_DECODES <= DECODE_WORKERS <= MAX_WORKERS
 MEDIA_CACHE_ENTRIES = 16384
 Image.MAX_IMAGE_PIXELS = IMAGE_PIXELS
 warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
+# Pillow reports each recoverable oddity in a file's metadata as a UserWarning
+# whose text the file chooses. Python would print every distinct text and keep
+# it for the life of the process, so one upload could write thousands of log
+# lines. The file is accepted or refused by what decoding it does.
+warnings.filterwarnings("ignore", category=UserWarning, module=r"PIL\.")
 MEDIA_RE = re.compile(r"^/v1/media/([0-9a-f]{64}\.(?:png|jpg|jpeg|webp|gif|wav))$")
 EVENT_TYPES = frozenset(("deck.upsert", "deck.delete", "card.upsert", "card.delete", "review.add", "review.correct", "variant.upsert", "history.apply"))
 EVENT_KEYS = frozenset(("id", "deviceId", "type", "createdAt", "payload"))

@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
+import warnings
 from uuid import uuid4
 
 from PIL import Image
@@ -128,6 +129,24 @@ class AttachmentChecks(StoreCase):
             self.assertTrue(main.valid_media_bytes("0" * 64 + ".png", data))
             self.assertFalse(main.valid_media_bytes("0" * 64 + ".gif", data))
         self.assertEqual([call.kwargs["formats"] for call in opened.call_args_list], [("PNG",), ("PNG",), ("GIF",)])
+
+    def test_metadata_warnings_from_the_decoder_are_not_printed(self):
+        # A JPEG whose EXIF directory names tags that lie outside the data.
+        plain = io.BytesIO()
+        Image.new("L", (1, 1)).save(plain, "JPEG")
+        entries = b"".join((0xC000 + index).to_bytes(2, "little") + (7).to_bytes(2, "little")
+                           + (60000).to_bytes(4, "little") + (8).to_bytes(4, "little") for index in range(3))
+        exif = b"Exif\0\0II*\0" + (8).to_bytes(4, "little") + (3).to_bytes(2, "little") + entries + bytes(4)
+        data = plain.getvalue()[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + plain.getvalue()[2:]
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            Image.open(io.BytesIO(data)).close()
+        self.assertTrue(any(issubclass(warning.category, UserWarning) for warning in raised),
+                        "this file no longer makes Pillow warn, so it proves nothing")
+        printed = io.StringIO()
+        with redirect_stderr(printed):
+            self.assertTrue(main.valid_media_bytes("a.jpg", data))
+        self.assertEqual(printed.getvalue(), "")
 
     def test_upload_checks_attachments_before_the_write_lock(self):
         name = self.add(0)
