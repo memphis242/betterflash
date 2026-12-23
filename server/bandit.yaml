@@ -1,0 +1,9 @@
+# Settings for the bandit run in .github/workflows/sync-server-audit.yml.
+#
+# B101 reports every assert. The server states its internal invariants with
+# assert on purpose; what a device or an operator sends is checked with
+# ordinary conditions, which stay in force when assertions are compiled out.
+skips:
+  - B101
+exclude_dirs:
+  - server/tests

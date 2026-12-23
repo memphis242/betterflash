@@ -1,0 +1,81 @@
+name: Sync server audit
+
+# Twice a week, whether or not anything changed: new advisories and new checks
+# appear without a commit. Each run installs the newest bandit and pip-audit,
+# and pip-audit reads the advisories as they stand that day. The jobs can read
+# the repository and nothing else, so a tool is free to be the latest one.
+on:
+  schedule:
+    - cron: "17 6 * * 1,4" # Monday and Thursday, 06:17 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/sync-server-audit.yml
+      - server/bandit.yaml
+      - server/deploy/vultr/requirements.txt
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-server-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bandit:
+    name: Bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the newest bandit
+        run: |
+          python3 -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet --upgrade pip
+          "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet --upgrade bandit
+          "$RUNNER_TEMP/audit/bin/bandit" --version
+      - name: Scan the server and the deployment's Python tools
+        run: |
+          # bandit finds *.py by itself. The deployment's Python tools have no
+          # extension, so they are found by their first line and named.
+          tools=()
+          while IFS= read -r -d '' file; do
+            if head -n 1 "$file" | grep -qE '^#!.*python'; then tools+=("$file"); fi
+          done < <(find server -type f ! -name '*.py' -print0 | sort -z)
+          if (( ${#tools[@]} == 0 )); then
+            echo "::error::No Python tool without an extension was found under server/, though bfs-account is one. Fix this search before trusting the scan."
+            exit 1
+          fi
+          printf 'also scanning %s\n' "${tools[@]}"
+          "$RUNNER_TEMP/audit/bin/bandit" --configfile server/bandit.yaml --recursive server "${tools[@]}"
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the newest pip-audit
+        run: |
+          python3 -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet --upgrade pip
+          "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet --upgrade pip-audit
+          "$RUNNER_TEMP/audit/bin/pip-audit" --version
+      # The server's only dependency outside Python's standard library is
+      # Pillow, and requirements.txt names the exact wheel a release carries.
+      - name: Check the bundled Pillow against published advisories
+        run: |
+          # CVE-2026-137940 crashes ImageMath's integer divide and modulo. No
+          # Pillow release fixes it, and it is passed over only while the
+          # server has nothing to do with ImageMath.
+          if grep -rn --include='*.py' 'ImageMath' server; then
+            echo "::error::The server now mentions ImageMath, so CVE-2026-137940 may be reachable. Remove the --ignore-vuln below or the use."
+            exit 1
+          fi
+          "$RUNNER_TEMP/audit/bin/pip-audit" --require-hashes --disable-pip --progress-spinner off \
+            --requirement server/deploy/vultr/requirements.txt --ignore-vuln CVE-2026-137940

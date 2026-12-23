@@ -142,8 +142,10 @@ a filesystem failure, verify any resulting destination before trusting it.
 ## Coverage and remaining decisions
 
 The sync CI job runs the Python package under coverage.py with branch
-measurement and a 97% combined floor. To inspect line and branch counts
-separately, run from the checkout with Pillow and coverage.py installed.
+measurement and a 97% combined floor, on the Pillow wheel that
+`server/deploy/vultr/requirements.txt` pins for releases. To inspect line and
+branch counts separately, run from the checkout with Pillow and coverage.py
+installed.
 
 ```sh
 export COVERAGE_FILE=/tmp/betterflash-sync.coverage
@@ -152,6 +154,13 @@ python3 -m coverage run --branch --source=server --omit='*/tests/*' -m unittest 
 python3 -m coverage report -m
 python3 -m coverage json -o /tmp/betterflash-sync-coverage.json
 ```
+
+The audit workflow (`.github/workflows/sync-server-audit.yml`) runs twice a
+week and on changes to its own inputs. It installs the newest bandit and
+pip-audit on each run, scans the server and the deployment's Python tools with
+the settings in `server/bandit.yaml`, and checks the pinned Pillow against the
+advisories published by then. An advisory it passes over is named in the
+workflow with the reason.
 
 Keep startup checks for missing image decoders, corrupt metadata and unavailable
 journal modes. A healthy host cannot exercise every dependency failure.

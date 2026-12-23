@@ -9,18 +9,25 @@ permissions:
 
 jobs:
   server:
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04 has the Python of the deployment's box (3.12), so the tests
+    # run on the very Pillow wheel that a release carries.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install image validator
-        run: sudo apt-get update && sudo apt-get install -y python3-pil python3-coverage
+      - name: Install the pinned image validator
+        run: |
+          sudo apt-get update && sudo apt-get install -y python3-pip python3-coverage
+          /usr/bin/python3 -m pip install --isolated --quiet --no-deps --require-hashes --only-binary=:all: \
+            --target "$RUNNER_TEMP/pillow" --requirement server/deploy/vultr/requirements.txt
       - name: Verify account isolation, conflicts, hierarchy, and media
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: ${{ runner.temp }}/pillow
           COVERAGE_FILE: ${{ runner.temp }}/sync.coverage
         run: |
+          /usr/bin/python3 -c 'import PIL; print("Pillow", PIL.__version__, "from", PIL.__file__)'
           /usr/bin/python3 -W error::ResourceWarning -m coverage run --branch --source=server --omit='*/tests/*' -m unittest discover -s server/tests -v
           /usr/bin/python3 -m coverage report -m --fail-under=97
