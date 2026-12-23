@@ -2,17 +2,20 @@
 #
 # Install, activate and roll back releases of the sync server on the box.
 #
-#   bfs-release install <bfs-release-*.tar.gz>
+#   bfs-release install <bfs-release-*.tar.gz> <sha256>
 #   bfs-release rollback
 #   bfs-release list
 #
-# build-release.sh makes the tarball on the workstation. Each release is one
+# build-release.sh makes the tarball on the workstation and prints its
+# SHA-256; install refuses a file that does not match it. Each release is one
 # directory under /opt/bfs/releases; /opt/bfs/current links to the live one.
 # The server is plain Python on the system interpreter, so nothing is built.
 #
 # install snapshots every account before switching. rollback changes code only:
 # putting an older database back would drop changes that devices already count
 # as delivered, so that is a deliberate manual step (runbook section 7).
+#
+# Both refuse a release that the installed proxy configuration cannot front.
 set -Eeuo pipefail
 BFS_JOB=bfs-release
 # shellcheck source=lib/common.sh
@@ -27,11 +30,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-usage() { bfs_die "usage: bfs-release install <tarball> | rollback | list"; }
+usage() { bfs_die "usage: bfs-release install <tarball> <sha256> | rollback | list"; }
 
 activate() {
   ln -sfn "$1" "$BFS_CURRENT.new"
   mv -T "$BFS_CURRENT.new" "$BFS_CURRENT"
+}
+
+# The installed Caddyfile asks the server about each request's token before it
+# passes the request on (forward_auth to /v1/authorize). A release without that
+# route answers 404 there, and then no device can sync through the proxy.
+require_proxy_route() { # <release directory> <release id>
+  grep -F '/v1/authorize' /etc/caddy/Caddyfile >/dev/null 2>&1 || return 0
+  grep -F '"/v1/authorize"' "$1/server/main.py" >/dev/null \
+    || bfs_die "release $2 has no /v1/authorize route, and the installed Caddyfile asks it before every request, so no device could sync through the proxy. Nothing was changed. Install that release's own proxy configuration first: unpack its tarball, run deploy/scripts/bootstrap.sh host from it, then rerun this command."
 }
 
 start_and_check() { # <release id>
@@ -53,8 +65,13 @@ cmd_list() {
 }
 
 cmd_install() {
-  local tarball=${1:-} id ids dir previous old kept=0
+  local tarball=${1:-} expected=${2:-} actual id ids dir previous old kept=0
   [[ -n $tarball && -f $tarball ]] || bfs_die "release tarball '${tarball}' not found; copy it over first (runbook section 6)"
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] \
+    || bfs_die "give the SHA-256 that build-release.sh printed for this tarball: bfs-release install $tarball <sha256>"
+  actual=$(sha256sum -- "$tarball" | cut -d' ' -f1)
+  [[ $actual == "$expected" ]] \
+    || bfs_die "$tarball has SHA-256 $actual, not $expected, so it is not the file build-release.sh wrote. Nothing was unpacked. Copy it again and compare."
   bfs_require_unlocked
   bfs_lock_maintenance
   incoming=$(mktemp -d -p "$BFS_RELEASES" .incoming.XXXXXX)
@@ -66,6 +83,7 @@ cmd_install() {
   dir="$BFS_RELEASES/$id"
   previous=$(readlink -e "$BFS_CURRENT" 2>/dev/null || true)
   [[ $previous != "$dir" ]] || bfs_die "release $id is already live"
+  require_proxy_route "$incoming" "$id"
   chmod 755 "$incoming"
   restorecon -RF "$incoming" 2>/dev/null || bfs_warn "restorecon on the new release failed; check SELinux labels if the server cannot start"
   # Importing main.py checks the interpreter and every image decoder.
@@ -108,6 +126,7 @@ cmd_rollback() {
   [[ -f $current/PREVIOUS ]] || bfs_die "$current has no previous release recorded; install the wanted tarball instead"
   previous=$(<"$current/PREVIOUS")
   [[ -f $previous/server/main.py ]] || bfs_die "previous release $previous is gone; install its tarball instead"
+  require_proxy_route "$previous" "${previous##*/}"
   activate "$previous"
   start_and_check "${previous##*/}"
   bfs_log "rolled back to ${previous##*/} (code only; account data is unchanged)"

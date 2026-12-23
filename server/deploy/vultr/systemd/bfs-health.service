@@ -16,7 +16,7 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=-/srv/bfs/data
+# no writable paths
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true

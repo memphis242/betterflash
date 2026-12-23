@@ -5,6 +5,9 @@
 # failures, so one alert names everything that is wrong at once.
 #
 # Checks:
+#   - the firewall is as bootstrap.sh set it up: firewalld running, public
+#     interfaces in the drop zone, only SSH and HTTPS admitted from the VPN.
+#     Checked before the volume, so it is reported while locked as well.
 #   - the encrypted volume is unlocked and swap is on
 #   - caddy and bfs-sync are active (a running backup pauses bfs-sync; the
 #     check then waits for it)
@@ -29,9 +32,15 @@ bfs_source_env "$BFS_HOST_ENV"
 failures=()
 fail() { failures+=("$*"); bfs_warn "$*"; }
 
+firewall=$(bfs_firewall_problems)
+[[ -z $firewall ]] \
+  || fail "the firewall is not as set up: ${firewall//$'\n'/; }. Set it up again: unpack the live release's tarball and run deploy/scripts/bootstrap.sh host"
+
 if ! bfs_is_unlocked; then
   # Nothing else can work while locked; say that, not ten consequences.
-  bfs_die "encrypted volume is locked ($BFS_MOUNT not mounted), so sync is down. Unlock it: ssh root@<host> then bfs-unlock."
+  locked="encrypted volume is locked ($BFS_MOUNT not mounted), so sync is down. Unlock it: ssh root@<host> then bfs-unlock."
+  (( ${#failures[@]} == 0 )) || locked+=" Also: $(printf '%s; ' "${failures[@]}")"
+  bfs_die "${locked%; }"
 fi
 
 swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null \

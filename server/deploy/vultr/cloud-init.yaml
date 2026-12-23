@@ -32,7 +32,9 @@ write_files:
       gpgcheck=0
       gpgkey=https://pkgs.netbird.io/yum/repodata/repomd.xml.key
       repo_gpgcheck=1
-  - path: /etc/ssh/sshd_config.d/10-bfs.conf
+  # 00-: sshd keeps the first value it reads for a keyword, and reads this
+  # directory in name order. bootstrap.sh checks the effective values.
+  - path: /etc/ssh/sshd_config.d/00-bfs.conf
     permissions: "0600"
     content: |
       # Keys only. The box has no public inbound port; SSH arrives over NetBird.
@@ -47,9 +49,19 @@ runcmd:
   - [systemctl, reload, sshd]
   - [dnf, -y, install, firewalld, netbird]
   - [systemctl, enable, --now, firewalld]
-  # Everything inbound on the public interface is dropped; the NetBird
-  # tunnel (wt0) is trusted. NetBird dials out, so it needs no open port.
+  # Everything inbound on the public interface is dropped. The NetBird tunnel
+  # (wt0) is in the trusted zone, where the NetBird client also puts it, and
+  # the bfs-vpn policy ahead of that zone admits SSH and HTTPS from the VPN
+  # and rejects the rest. NetBird dials out, so it needs no open port.
+  # bootstrap.sh builds the same policy again and checks the result.
   - [firewall-cmd, --permanent, --zone=trusted, --add-interface=wt0]
+  - [firewall-cmd, --permanent, --new-policy=bfs-vpn]
+  - [firewall-cmd, --permanent, --policy=bfs-vpn, --add-ingress-zone=trusted]
+  - [firewall-cmd, --permanent, --policy=bfs-vpn, --add-egress-zone=HOST]
+  - [firewall-cmd, --permanent, --policy=bfs-vpn, --set-priority=-100]
+  - [firewall-cmd, --permanent, --policy=bfs-vpn, --set-target=REJECT]
+  - [firewall-cmd, --permanent, --policy=bfs-vpn, --add-service=ssh]
+  - [firewall-cmd, --permanent, --policy=bfs-vpn, --add-service=https]
   - [firewall-cmd, --set-default-zone=drop]
   - [firewall-cmd, --reload]
   - [sh, -c, "netbird service install 2>/dev/null; netbird service start 2>/dev/null; systemctl enable netbird"]

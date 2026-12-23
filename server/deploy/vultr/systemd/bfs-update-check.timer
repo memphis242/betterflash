@@ -1,0 +1,12 @@
+# Daily 08:15 UTC, after dnf-automatic's morning run. Give its Healthchecks.io
+# check a grace period over a day.
+[Unit]
+Description=BetterFlash sync pending update and reboot check timer
+
+[Timer]
+OnCalendar=*-*-* 08:15:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

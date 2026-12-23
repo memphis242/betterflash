@@ -18,12 +18,17 @@ User=bfs
 Group=bfs
 EnvironmentFile=/etc/bfs/limits.conf
 Environment=PYTHONDONTWRITEBYTECODE=1
+# SQLite's temporary files stay on the encrypted volume; /tmp and /var/tmp are
+# on the boot disk, which is not encrypted.
+Environment=SQLITE_TMPDIR=/srv/bfs/state/tmp
 LoadCredential=accounts.json:/srv/bfs/secrets/accounts.json
-ExecStart=/usr/bin/python3 /opt/bfs/current/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file %d/accounts.json --data-dir /srv/bfs/state
+# -s: no directory the account can write to is on the import path.
+ExecStart=/usr/bin/python3 -s /opt/bfs/current/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file %d/accounts.json --data-dir /srv/bfs/state
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
-# Decoding one 32-megapixel image takes about 128 MB; four can run at once.
+# The server decodes at most four images at once, whatever the number of
+# accounts, and a 32-megapixel image takes about 128 MB decoded.
 MemoryHigh=896M
 MemoryMax=1G
 # The server never makes outbound connections.
@@ -36,6 +41,9 @@ PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/srv/bfs/state
+# The local snapshots and restore drills are files of the same account, and
+# the server has no use for them.
+InaccessiblePaths=-/srv/bfs/backup -/srv/bfs/restore
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true

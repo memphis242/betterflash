@@ -54,14 +54,21 @@ are; git holds the history.
  Backups: restic, encrypted on the box ──► Backblaze B2
 ```
 
-Four independent layers keep the public internet out: the Vultr firewall
-group, firewalld (`drop`, with only `wt0` trusted), Caddy binding only the
-NetBird address, and the server listening only on loopback. NetBird dials out,
-so no inbound port is open.
+Two firewalls keep the public internet out: the Vultr firewall group, and
+firewalld, which puts every interface but `wt0` in its `drop` zone. Behind
+them Caddy binds only the NetBird address and the server only loopback. sshd
+is the exception: it listens on every address, so for port 22 the two
+firewalls are the whole barrier, with key-only login behind them. NetBird
+dials out, so no inbound port is open.
+
+On the VPN side the box admits SSH and HTTPS and rejects everything else,
+pings included (firewalld's `bfs-vpn` policy), and Caddy asks the server about
+the device token before it reads a request. `bfs-health` checks the host
+firewall every five minutes.
 
 | Path | On | Holds |
 |---|---|---|
-| `/srv/bfs/state` | LUKS | one directory per account UUID, and `logs/` |
+| `/srv/bfs/state` | LUKS | one directory per account UUID, `logs/`, and `tmp/` for SQLite's temporary files |
 | `/srv/bfs/secrets` | LUKS | `accounts.json` (token digests), `account-names.json`, `caddy.env`, `backup.env`, `restic-password` |
 | `/srv/bfs/caddy` | LUKS | TLS certificate and ACME account |
 | `/srv/bfs/backup` | LUKS | nightly and pre-deploy snapshots, replaced accounts |
@@ -71,7 +78,9 @@ so no inbound port is open.
 | `/usr/local/sbin/bfs-*` | boot disk | operations commands |
 
 The boot disk can be rebuilt from this repository. Everything else is on the
-LUKS volume and in the restic backups.
+LUKS volume and in the restic backups. The boot disk is not encrypted, so
+nothing from a collection is written to it: swap, SQLite's temporary files and
+restic's cache are on the volume.
 
 ## 3. Before you start
 
@@ -91,15 +100,19 @@ Put every credential in your password manager as you create it.
 1. **Vultr.** Turn on 2FA and maintenance emails. Create an API key under
    Account > API, and under Access Control allow your PC's public IPv4 `/32`
    and your home IPv6 `/64` (`curl -4 ifconfig.me`, `curl -6 ifconfig.me`; the
-   `/64` is the first four groups). A valid key can destroy everything on the
-   account: keep it only in the password manager. The script prompts for it
-   with hidden input. Never type it on a command line or put it in
+   `/64` is the first four groups). A valid key needs no second factor and
+   can destroy everything on the account, or boot the box from another image
+   and wait for you to type the LUKS passphrase into it. Keep it only in the
+   password manager, and delete it when provisioning is done (step 7); create
+   another whenever `vultr-provision.sh` is needed again. The script prompts
+   for it with hidden input. Never type it on a command line or put it in
    `~/.vultr-cli.yaml`, which must exist and stay empty.
 2. **NetBird.** Account with a second factor, peer approval on, PC joined
    (`netbird status` shows `Connected`). If other people's devices are in the
-   same network, the default "all to all" policy lets them reach this box.
-   They still need an SSH key or a device token to get in. To close that too,
-   see step 7.
+   same network, the default "all to all" policy lets them reach this box's
+   SSH and HTTPS ports, and nothing else on it. They still need an SSH key or
+   a device token to get in. Step 7 closes that too, and is not optional on a
+   shared network.
 3. **Domain on Porkbun**, using Porkbun's own nameservers. Turn on 2FA. Under
    Account > API Access create an API key named `bfs-host`, and note the API
    key (`pk1_...`) and the secret key (`sk1_...`, shown once). Then in Domain
@@ -107,10 +120,25 @@ Put every credential in your password manager as you create it.
    it off on every other domain. Put the domain's renewal date in your
    calendar.
 4. **Backblaze B2.** 2FA on. A **private** bucket with lifecycle "Keep prior
-   versions for this number of days: 30". An application key for this bucket
-   only, **Read and Write**. Note the keyID, the applicationKey (shown once)
-   and the bucket's S3 endpoint.
-5. **Healthchecks.io.** Five checks with an email or push integration:
+   versions for this number of days: 30". Then an application key for this
+   bucket only that can list, read and upload, and nothing else. The web form
+   cannot make one, because its "Read and Write" includes deleting. Use the
+   `b2` command-line tool, signed in with the master application key or any
+   key that has `writeKeys` **[PC]**:
+
+   ```bash
+   b2 account authorize        # asks for a keyID and its key
+   b2 key create --bucket <bucket> bfs-host listAllBucketNames,listBuckets,listFiles,readFiles,writeFiles
+   b2 account clear
+   ```
+
+   It prints the keyID and the applicationKey once. Note them and the bucket's
+   S3 endpoint. With this key, what restic removes is only hidden, and the
+   lifecycle rule deletes it 30 days later. Someone who takes over the box can
+   therefore not erase the backups any faster, and the backup checks alert
+   long before the 30 days are up. `bfs-backup-verify` fails while the key on
+   the box can do more than this.
+5. **Healthchecks.io.** Six checks with an email or push integration:
 
    | Check | Period | Grace |
    |---|---|---|
@@ -119,6 +147,7 @@ Put every credential in your password manager as you create it.
    | `bfs-cert` | 1 day | 1 day |
    | `bfs-verify` | 7 days | 6 hours |
    | `bfs-drill` | 31 days | 1 day |
+   | `bfs-updates` | 1 day | 1 day |
 
 6. **Generate two secrets** in the password manager:
    - the **LUKS passphrase**: six or more random lowercase words joined with
@@ -129,8 +158,10 @@ Put every credential in your password manager as you create it.
 
 ### Workstation tools [PC]
 
-`vultr-cli` 3.8 or newer but below 4, `jq`, `flock`, `podman`, and an SSH key
-(`~/.ssh/id_ed25519.pub`).
+`vultr-cli` 3.8 or newer but below 4, `jq`, `flock`, `podman`, `b2` 4 or newer
+for the backup key, and an SSH key (`~/.ssh/id_ed25519.pub`). That key is all
+that stands between a device on your VPN and root on the box: give it a
+passphrase, or use a hardware-backed one (`ssh-keygen -t ed25519-sk`).
 
 **Export a backup of your collection** from the desktop app (Settings, "Export
 collection") before connecting it to anything.
@@ -180,9 +211,10 @@ server/deploy/vultr/scripts/build-release.sh
 ```
 
 It packs the server from the current commit, the deployment files, and a Caddy
-binary with the Porkbun DNS module. Uncommitted changes are not included.
-**Verify:** it prints the tarball path under
-`/workspace/build/betterflash-releases/` and its sha256.
+binary with the Porkbun DNS module, built from the versions pinned at the top
+of the script. Uncommitted changes are not included. **Verify:** it prints the
+tarball path under `/workspace/build/betterflash-releases/`, its sha256, and
+the command that checks the copy on the box. Keep that output for step 8.
 
 ### Step 5. NetBird setup key and user-data [YOU, PC]
 
@@ -234,6 +266,7 @@ expired key: create another and run `netbird up --setup-key <key>` there.
    tail -1 /root/netbird-up.log         # netbird up exit status 0
    ls /root/netbird-setup-key           # No such file
    firewall-cmd --get-active-zones      # public interface in drop, wt0 in trusted
+   firewall-cmd --info-policy=bfs-vpn   # target REJECT, services https ssh
    ```
 
 3. **[PC]** Probe the public address. Both must **time out**:
@@ -247,12 +280,16 @@ expired key: create another and run `netbird up --setup-key <key>` there.
    firewall layer before going on.
 4. **[PC]** Delete the filled-in user-data:
    `shred -u ~/.cache/bfs-deploy/user-data.yaml`.
-5. **[YOU] Optional, if others share your NetBird network.** NetBird policies
-   only allow; they never deny. Limiting access therefore means replacing the
-   default "all to all" policy: put your PC and phone in one group and the box
-   in another, allow the first to reach the second on TCP 22 and 443, and give
-   the other peers policies for whatever they use today. Do that when you can
-   check that nobody else loses access.
+5. **[YOU]** Delete the Vultr API key (Account > API). Nothing needs it again
+   until `vultr-provision.sh` does.
+6. **[YOU] If others share your NetBird network.** The box already admits only
+   SSH and HTTPS from the VPN, but every peer can still knock on those two.
+   NetBird policies only allow; they never deny. Limiting access therefore
+   means replacing the default "all to all" policy: put your PC and phone in
+   one group and the box in another, allow the first to reach the second on
+   TCP 22 and 443, and give the other peers policies for whatever they use
+   today. Check that nobody else loses access. **Verify:** from a peer outside
+   your group, `nc -vz -w 5 bfs-host.netbird.cloud 22` fails.
 
 ### Step 8. Install the host [PC, BOX]
 
@@ -262,9 +299,11 @@ expired key: create another and run `netbird up --setup-key <key>` there.
 scp /workspace/build/betterflash-releases/bfs-release-<id>.tar.gz root@bfs-host.netbird.cloud:/root/
 ```
 
-**[BOX]**
+**[BOX]** First check the copy, with the line `build-release.sh` printed. It
+must answer `OK`: everything after this runs the tarball's scripts as root.
 
 ```bash
+echo '<sha256>  /root/bfs-release-<id>.tar.gz' | sha256sum -c -
 mkdir -p /root/rel/<id> && tar -xzf /root/bfs-release-<id>.tar.gz -C /root/rel/<id>
 /root/rel/<id>/deploy/scripts/bootstrap.sh host
 passwd                                # new diceware password; only for the web console
@@ -272,16 +311,17 @@ dnf -y upgrade
 dnf needs-restarting -r || reboot     # reboots only if an update needs it
 ```
 
-`bootstrap.sh host` is safe to rerun. It installs packages, re-asserts the
-firewall and SSH settings, turns off core dumps, enables daily security updates
-without automatic reboots, and installs the commands, units and Caddy. It warns
-that `host.env` and `healthchecks.env` need editing; steps 9 and 11 do that.
+`bootstrap.sh host` is safe to rerun. It installs packages, rebuilds the
+firewall and SSH settings and stops if either did not take effect, turns off
+core dumps, has updates that carry a security advisory installed daily without
+automatic reboots, and installs the commands, units and Caddy. It warns that
+`host.env` and `healthchecks.env` need editing; steps 9 and 11 do that.
 
 **Verify:**
 
 ```bash
 getenforce                                   # Enforcing
-systemctl list-timers 'bfs-*' --no-pager     # five timers
+systemctl list-timers 'bfs-*' --no-pager     # six timers
 ```
 
 The health timer reports "encrypted volume is locked" until step 9.
@@ -355,7 +395,7 @@ read -rs -p 'Porkbun secret key: ' v && printf 'PORKBUN_API_SECRET_KEY=%s\n' "$v
 read -rs -p 'restic password: ' v && printf '%s\n' "$v" > restic-password; echo; unset v
 cp /root/rel/<id>/deploy/env/backup.env.example backup.env
 vi backup.env                       # bucket URL, B2 keyID and applicationKey
-vi /etc/bfs/healthchecks.env        # the five ping URLs
+vi /etc/bfs/healthchecks.env        # the six ping URLs
 ( set -a; . ./backup.env; restic init )
 cd /root; umask 022
 ```
@@ -366,7 +406,7 @@ every file as `-rw-------` root.
 ### Step 12. Install the server and create the accounts [BOX]
 
 ```bash
-bfs-release install /root/bfs-release-<id>.tar.gz
+bfs-release install /root/bfs-release-<id>.tar.gz <sha256>
 bfs-account create rehearsal
 bfs-account add-device rehearsal pc
 bfs-account add-device rehearsal phone
@@ -394,18 +434,22 @@ The certificate can take a minute on first start. If it does not arrive, read
 `journalctl -u caddy`. The usual causes are API Access left off for the
 domain, a mistyped key, or a typo in `BFS_HOSTNAME`.
 
+**Verify [PC]:** repeat the probe of step 7 now that Caddy is listening. Both
+`nc` commands against the public address must still time out.
+
 ### Step 13. Prove every scheduled job [BOX]
 
 ```bash
-for job in bfs-backup bfs-backup-verify bfs-restore-drill bfs-cert-check; do
+for job in bfs-backup bfs-backup-verify bfs-restore-drill bfs-cert-check bfs-update-check; do
   systemctl start $job && journalctl -u $job -n 4 --no-pager -o cat
 done
 bfs-health
 ```
 
 **Verify:** the drill prints `restore OK: 2 account(s) verified and served`,
-`bfs-health` prints `all checks passed`, and all five Healthchecks.io checks
-are green.
+the weekly check ends with `the storage key can only read and upload`, the
+update check prints `nothing overdue`, `bfs-health` prints
+`all checks passed`, and all six Healthchecks.io checks are green.
 
 ### Step 14. Connect the devices [YOU, PC]
 
@@ -493,27 +537,55 @@ server/deploy/vultr/scripts/build-release.sh
 scp /workspace/build/betterflash-releases/bfs-release-<id>.tar.gz root@bfs-host.netbird.cloud:/root/
 ```
 
-**[BOX]**
+**[BOX]** Check the copy with the line `build-release.sh` printed; it must
+answer `OK` before anything is unpacked.
 
 ```bash
+echo '<sha256>  /root/bfs-release-<id>.tar.gz' | sha256sum -c -
 mkdir -p /root/rel/<id> && tar -xzf /root/bfs-release-<id>.tar.gz -C /root/rel/<id>
 /root/rel/<id>/deploy/scripts/bootstrap.sh host
-bfs-release install /root/bfs-release-<id>.tar.gz
+bfs-release install /root/bfs-release-<id>.tar.gz <sha256>
 ```
 
-`install` checks that the new code starts on this box, pauses sync, snapshots
-every account, switches and waits for health. **Verify:**
-`release <id> is live`, and `/health` answers from the PC.
+Run the two commands one after the other. `bootstrap.sh host` already puts the
+new release's proxy configuration and units in place, so until `install` has
+switched the server, the proxy may ask it for something the old code lacks, and
+devices are then refused. `bootstrap.sh host` also restarts sync once, for a
+few seconds, if the service account's home directory has to change. `install`
+refuses a tarball that does not match the sha256, checks that the new code
+starts on this box, pauses sync, snapshots every account, switches and waits
+for health. **Verify:** `release <id> is live`, and `/health` answers from the
+PC.
 
 If the protocol version changed, sync every device first, then upgrade the
 server and all devices together. Older clients are refused, not corrupted.
 
 **Rolling back:** `bfs-release rollback` returns to the previous code and leaves
 account data alone. It is not safe after a release that changed the stored
-data format; check the release's notes first.
+data format; check the release's notes first. It changes the server only. If
+the previous release cannot work behind the installed proxy configuration, it
+refuses, changes nothing, and says to run that release's `bootstrap.sh host`
+first.
 
-**Host updates.** Security updates install daily. For a kernel update,
-`dnf needs-restarting -r` says so; then `bfs-lock && reboot` and section 5.
+**Host updates.** `dnf-automatic` installs, every morning, the updates that
+carry a security advisory. It installs nothing else and never reboots. That
+leaves out NetBird, whose repository publishes no advisories, any fix that was
+not filed as a security advisory, and Caddy, which comes in the release
+tarball. `bfs-update-check` reports daily what is left: a security update that
+has waited 3 days, any other update that has waited 14, a reboot that
+installed updates need, and a Caddy release newer than the installed one.
+Clear it with:
+
+```bash
+dnf upgrade
+dnf needs-restarting -r || { bfs-lock && reboot; }     # then section 5
+bfs-update-check                                       # nothing overdue
+```
+
+A NetBird upgrade can drop the SSH session for a moment. If the box does not
+come back on the VPN, use the View Console. For Caddy, set `CADDY_VERSION` and
+`CADDY_BUILDER` at the top of `build-release.sh` as its comment describes,
+commit, then build and deploy.
 
 ## 7. Backups and restore
 
@@ -565,8 +637,9 @@ once you are sure; it takes space.
 
 **Only the registry is lost or damaged** (`accounts.json`): run
 `bfs-restore --registry-only`. It leaves account data alone and restarts sync.
-Then compare `bfs-account list` with your devices, because tokens go back to
-how they were at the backup, including any you revoked since.
+Tokens go back to how they were at the backup, so every token you revoked
+since then works again, and sync is running. Compare `bfs-account list` with
+your devices straight away and revoke those again.
 
 ### Restore C: the instance is gone
 
@@ -605,12 +678,14 @@ affected.
 `restic init`. Then:
 
 ```bash
-bfs-release install /root/bfs-release-<id>.tar.gz    # Caddy cannot start yet
+bfs-release install /root/bfs-release-<id>.tar.gz <sha256>    # Caddy cannot start yet
 bfs-restore                                          # brings back accounts, registry and caddy.env
 ```
 
-Existing device tokens stay valid. Read the warning above, then
-`systemctl start bfs.target` and steps 13 and 15.
+Device tokens are as they were at that backup: the ones still in use stay
+valid, and every token you revoked since then is valid again. While sync is
+still stopped, run `bfs-account list` and revoke those devices again. Read the
+warning above, then `systemctl start bfs.target` and steps 13 and 15.
 
 ### Rebuild from a device
 
@@ -639,13 +714,46 @@ bfs-account revoke-device main phone      # effective immediately
 To replace a token, revoke the device and add it again. Each change restarts
 the server, which takes about a second.
 
+**A lost or stolen device.** In this order:
+
+1. `bfs-account revoke-device <account> <device>`. Its token stops working at
+   once.
+2. **[YOU]** Delete the device's peer in NetBird, and end its session in the
+   identity provider NetBird signs in with.
+3. `systemctl start bfs-backup`, so that the newest backup no longer lists the
+   token. Older backups still do: after any restore of the registry, revoke
+   the device again (section 7).
+4. If it was the PC, its SSH key and saved tokens went with it: replace the
+   SSH key as below, and revoke and re-add the PC's device token.
+
 | To change | Edit | Then |
 |---|---|---|
 | Porkbun API key | `/srv/bfs/secrets/caddy.env` | `systemctl restart caddy` |
-| B2 key | `/srv/bfs/secrets/backup.env` | `systemctl start bfs-backup` |
+| B2 key | create one as in section 3, then `/srv/bfs/secrets/backup.env` | `systemctl start bfs-backup && systemctl start bfs-backup-verify`, then delete the old key in the B2 console |
 | Storage limits, log level | `/etc/bfs/limits.conf` | `systemctl restart bfs-sync` |
 | Hostname or NetBird address | `/etc/bfs/host.env` and the DNS record | `systemctl restart caddy` |
 | restic password | `restic key add`, then `restic key remove` | update the file and the password manager |
+| Healthchecks.io ping URL | `/etc/bfs/healthchecks.env` | nothing; the next run uses it |
+| Web console password | `passwd` | update the password manager |
+| Vultr API key | delete it under Account > API | create one when `vultr-provision.sh` is next needed |
+
+**The SSH key.** Add the new public key as a line of
+`/root/.ssh/authorized_keys`, log in with it from a second terminal, and only
+then delete the old line. The key registered in the Vultr account is used
+only when an instance is created: replace it there before the next `apply`.
+
+**The LUKS passphrase.** The volume can stay unlocked:
+
+```bash
+. /etc/bfs/host.env
+cryptsetup luksChangeKey "$BFS_LUKS_DEVICE"      # the old passphrase, then the new one twice
+cryptsetup luksHeaderBackup "$BFS_LUKS_DEVICE" --header-backup-file /root/luks-header-bfs-data.img
+```
+
+Fetch and shred the header backup as in step 9. A header backup taken before
+the change still opens the volume with the old passphrase, so replace every
+copy of it, and the paper copies of the passphrase. **Verify:**
+`bfs-lock && bfs-unlock` with the new passphrase.
 
 **Another DNS provider:** change the module in `build-release.sh` and its check
 in `bootstrap.sh`, the `dns` block in the Caddyfile and the variables in
@@ -655,11 +763,12 @@ in `bootstrap.sh`, the `dns` block in the Caddyfile and the variables in
 
 | Check | Fails when |
 |---|---|
-| `bfs-health` (5 min) | the volume is locked, swap or a service is down, the server fails on loopback or through Caddy, DNS or the NetBird address changed, or a disk is 85% full |
+| `bfs-health` (5 min) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, the server fails on loopback or through Caddy, DNS or the NetBird address changed, or a disk is 85% full |
 | `bfs-backup` | an account fails verification, or the upload fails |
-| `bfs-verify` | pruning or the repository check fails |
+| `bfs-verify` | pruning or the repository check fails, or the B2 key on the box can do more than read and upload |
 | `bfs-drill` | a restored account fails verification, or the server cannot start on it |
 | `bfs-cert` | the certificate does not verify, or has under 21 days left |
+| `bfs-updates` | an update, a reboot or a Caddy release has waited too long (section 6, Host updates) |
 
 A job that stops running looks like silence, and silence also alerts. The alert
 text says what failed. Then:
@@ -669,6 +778,12 @@ bfs-health                                   # everything wrong right now
 journalctl -u bfs-sync -u caddy -n 50
 tail /srv/bfs/state/logs/sync.log            # find the request ID the app shows
 ```
+
+Each log record of a request names its `client`, the peer's NetBird address,
+and, once the token is accepted, `token`: the first 12 characters that
+`bfs-account list` prints after `sha256:`. A burst of rejected requests is
+therefore traceable to one peer or one device
+([sync-operations.md](sync-operations.md)).
 
 To check the Caddy configuration by hand:
 
@@ -682,8 +797,13 @@ To check the Caddy configuration by hand:
 - **Every reboot stops sync until you unlock.** Keep maintenance emails on.
 - **Vultr bills stopped instances**, and a volume outlives its instance. Run
   `vultr-provision.sh inventory` after any teardown.
-- **A changed home IP breaks the Vultr API key** until you update its Access
-  Control.
+- **`vultr-provision.sh` needs a new API key each time**, because step 7
+  deletes it. Allow your current home addresses under its Access Control.
+- **The box does not answer pings over the VPN.** Test reachability with
+  `nc -vz bfs-host.netbird.cloud 22`.
+- **NetBird puts `wt0` in firewalld's `trusted` zone every time it starts.**
+  A zone of your own for `wt0` would be undone. That is why the limit on what
+  the VPN reaches is the `bfs-vpn` policy on the `trusted` zone.
 - **Re-enrolling the NetBird peer changes its address.** Update the DNS record
   and `host.env`, then restart Caddy.
 - **Some networks drop private addresses from DNS answers** (rebinding
@@ -710,5 +830,20 @@ a corrupted attachment, the weekly check, the drill, and `bfs-restore` onto both
 live data and an empty volume. The registry credential and the public
 certificate needed stand-ins there.
 
+Also rehearsed there, with a second network namespace standing in for a VPN
+peer: the `bfs-vpn` policy (the peer reaches ports 22 and 443 and no other,
+before and after the interface is moved in and out of `trusted` the way the
+NetBird client does it), the firewall check in `bfs-health`, Caddy refusing a
+request without a token before reading its body, a 36-second upload through
+it, `bootstrap.sh host` on a box whose service account still had its home in
+the state directory while sync was running, the checksum that `bfs-release`
+demands, and `bfs-update-check` with late security updates and with a pending
+reboot.
+
 First exercised on the real box: LUKS, SELinux enforcement, NetBird enrolment,
 certificate issuance, swap, systemd credentials, and B2.
+
+Not yet exercised on the real box: the `bfs-vpn` policy beside a running
+NetBird client, the storage key check against a real B2 key, and
+`bfs-update-check` against the NetBird repository. After the first deploy
+that brings them, run step 13 and the probes of steps 7 and 12 again.

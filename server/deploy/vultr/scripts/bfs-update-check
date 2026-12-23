@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+#
+# Daily report of the maintenance that waits for a person
+# (bfs-update-check.timer, 08:15 UTC). Reports to HC_UPDATES_URL.
+#
+# dnf-automatic installs only updates that carry a security advisory, and never
+# reboots, because a reboot locks the volume. This job reports what that
+# leaves behind:
+#
+#   - a security update that has waited SECURITY_DAYS: dnf-automatic is not
+#     installing them
+#   - any other update that has waited GRACE_DAYS. The NetBird repository
+#     publishes no advisories, so its packages are never installed
+#     automatically, and neither is a fix that was not filed as one.
+#   - a reboot that installed updates need before they take effect
+#   - a Caddy release newer than the installed binary. Caddy is built into the
+#     release tarball, not installed from a repository.
+#
+# An update has waited since the oldest version newer than the installed one
+# was built. The job installs nothing and needs no unlocked volume.
+#
+# Run it by hand for the current list: bfs-update-check
+# Clear it with: dnf upgrade, then a reboot if it asks (runbook section 6)
+set -Eeuo pipefail
+BFS_JOB=bfs-update-check
+BFS_UNIT=bfs-update-check.service
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+
+readonly SECURITY_DAYS=3
+readonly GRACE_DAYS=14
+readonly SHOWN=12
+readonly CADDY=/usr/local/bin/caddy
+readonly CADDY_LATEST=https://api.github.com/repos/caddyserver/caddy/releases/latest
+
+bfs_require_root
+bfs_ping_on_exit HC_UPDATES_URL
+
+findings=()
+finding() { findings+=("$*"); bfs_warn "$*"; }
+
+# One line for every pending version of every package: name, version,
+# repository, build time. dnf exits non-zero when a repository cannot be read.
+pending() {
+  dnf -q "$@" repoquery --upgrades --qf '%{name}\t%{evr}\t%{repoid}\t%{buildtime}'
+}
+
+# Read pending() lines on stdin and print "name (repository)" for each package
+# whose oldest pending version was built more than <days> ago.
+waited() {
+  local days=$1
+  TZ=UTC awk -F '\t' -v limit="$(( $(date -u +%s) - days * 86400 ))" '
+    NF == 4 {
+      stamp = $4
+      gsub(/[-:]/, " ", stamp)
+      built = mktime(stamp " 00")
+      if (built < 0) { printf "unreadable build time \"%s\" for %s\n", $4, $1 > "/dev/stderr"; bad = 1; next }
+      if (!($1 in oldest) || built < oldest[$1]) oldest[$1] = built
+      repo[$1] = $3
+    }
+    END {
+      if (bad) exit 1
+      for (name in oldest) if (oldest[name] < limit) printf "%s (%s)\n", name, repo[name]
+    }' | sort
+}
+
+# Join the lines on stdin with commas, naming at most SHOWN of them.
+shown() {
+  awk -v max="$SHOWN" '
+    NR <= max { list = list (NR > 1 ? ", " : "") $0 }
+    END { if (NR > max) list = list ", and " (NR - max) " more"; print list }'
+}
+
+all=$(pending --refresh) \
+  || bfs_die "dnf cannot list pending updates (message above), so nothing here was checked. Fix the repository named in the message, then rerun bfs-update-check."
+security=$(pending --security) \
+  || bfs_die "dnf cannot list pending security updates (message above). Fix the repository named in the message, then rerun bfs-update-check."
+
+late_security=$(waited "$SECURITY_DAYS" <<<"$security") \
+  || bfs_die "cannot read the build times dnf reported (message above)"
+late=$(waited "$GRACE_DAYS" <<<"$all") \
+  || bfs_die "cannot read the build times dnf reported (message above)"
+# A package already named as a late security update is not named twice.
+late_other=$(comm -23 <(printf '%s\n' "$late") <(printf '%s\n' "$late_security") | sed '/^$/d')
+
+if [[ -n $late_security ]]; then
+  finding "$(wc -l <<<"$late_security") security update(s) have waited more than $SECURITY_DAYS days, so dnf-automatic is not installing them (systemctl list-timers dnf-automatic.timer; journalctl -u dnf-automatic -n 50): $(shown <<<"$late_security")"
+fi
+if [[ -n $late_other ]]; then
+  finding "$(wc -l <<<"$late_other") update(s) that nothing installs automatically have waited more than $GRACE_DAYS days ($(shown <<<"$late_other")). Install them with: dnf upgrade"
+fi
+
+# needs-restarting -r exits 1 both when a reboot is needed and when it fails,
+# so its text decides.
+reboot_status=0
+reboot_text=$(dnf -q needs-restarting -r 2>&1) || reboot_status=$?
+if (( reboot_status != 0 )); then
+  if grep -i 'reboot is required' <<<"$reboot_text" >/dev/null; then
+    finding "installed updates need a reboot to take effect ($(grep '^ *\* ' <<<"$reboot_text" | tr -d '* ' | shown)). Reboot, then unlock the volume with bfs-unlock (runbook section 5)"
+  else
+    finding "dnf needs-restarting -r failed, so a pending reboot cannot be ruled out: ${reboot_text##*$'\n'}"
+  fi
+fi
+
+caddy_installed=$("$CADDY" version 2>/dev/null | cut -d' ' -f1) || caddy_installed=""
+caddy_latest=$(curl -fsS -m 20 --retry 3 -H 'Accept: application/vnd.github+json' "$CADDY_LATEST" \
+  | "$BFS_PYTHON" -I -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])') || caddy_latest=""
+if [[ ! $caddy_installed =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+  finding "$CADDY reports version '${caddy_installed}', which cannot be compared with Caddy's releases; reinstall it from a release tarball"
+elif [[ ! $caddy_latest =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+  finding "could not learn Caddy's latest release from $CADDY_LATEST (message above), so the installed $caddy_installed was not compared"
+elif [[ $caddy_installed != "$caddy_latest" && $(printf '%s\n%s\n' "$caddy_installed" "$caddy_latest" | sort -V | tail -n 1) == "$caddy_latest" ]]; then
+  finding "Caddy $caddy_latest is released and this box runs $caddy_installed. Set CADDY_VERSION and CADDY_BUILDER in build-release.sh, build a release and deploy it (runbook section 6)"
+fi
+
+if (( ${#findings[@]} > 0 )); then
+  joined=$(printf '%s; ' "${findings[@]}")
+  bfs_die "${#findings[@]} thing(s) need attention: ${joined%; }"
+fi
+count=$(cut -f1 <<<"$all" | sed '/^$/d' | sort -u | wc -l)
+bfs_ok_summary="nothing overdue: $count package(s) have a newer version still inside its waiting period, no reboot needed, Caddy $caddy_installed is the latest release"
+bfs_log "$bfs_ok_summary"

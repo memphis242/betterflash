@@ -11,8 +11,11 @@
 # file that is missing.
 #
 # --registry-only brings back a lost or damaged accounts.json and its names file
-# and leaves account data alone. Tokens added since the snapshot stop working,
-# and tokens revoked since then work again.
+# and leaves account data alone.
+#
+# A restored registry is the device list of the snapshot's day: tokens added
+# since stop working, and tokens REVOKED since work again. Revoke them again
+# before sync starts (bfs-account list, bfs-account revoke-device).
 #
 # A full restore leaves sync STOPPED on purpose. A device that synced after the snapshot
 # holds a position in the event log that the restored server has not reached.
@@ -54,7 +57,8 @@ if (( registry_only )); then
   done
   systemctl restart bfs-sync.service
   bfs_wait_sync || bfs_die "the registry is restored but sync does not answer: journalctl -u bfs-sync -n 50"
-  bfs_log "registry restored from snapshot $snapshot; account data was not touched. Compare bfs-account list with your devices: add missing ones and revoke any you had revoked since."
+  bfs_log "registry restored from snapshot $snapshot; account data was not touched."
+  bfs_warn "every token revoked after that snapshot is valid again, and sync is running. Now: bfs-account list, then revoke those devices again and add any that are missing."
   exit 0
 fi
 
@@ -62,7 +66,7 @@ fi
 # when only the registry was lost.
 if [[ -f $BFS_REGISTRY ]]; then
   current=$(bfs_account_ids)
-elif [[ -n $(find "$BFS_STATE" -mindepth 1 -maxdepth 1 -type d ! -name logs -print -quit) ]]; then
+elif [[ -n $(find "$BFS_STATE" -mindepth 1 -maxdepth 1 -type d ! -name logs ! -name tmp -print -quit) ]]; then
   bfs_die "$BFS_REGISTRY is missing but $BFS_STATE holds accounts. Restore only the registry first: bfs-restore --registry-only"
 else
   current=""
@@ -84,12 +88,15 @@ if [[ -z $current ]]; then
   cp -a "$source_registry" "$BFS_REGISTRY"
   chown -R root:root "$BFS_SECRETS_DIR"
   bfs_log "restored the account registry and any missing secrets"
+  bfs_warn "every token revoked after snapshot $snapshot is valid again. Before starting sync: bfs-account list, then revoke those devices again."
 fi
+# Root-only, and moved with -T, so the destination is exactly the path named
+# here whatever the service account left behind.
 aside="$BFS_BACKUP_DIR/replaced-$(date -u +%Y%m%dT%H%M%SZ)"
 while IFS= read -r id; do
   if [[ -e $BFS_STATE/$id ]]; then
-    install -d -m 700 -o "$BFS_USER" -g "$BFS_USER" "$aside"
-    mv "$BFS_STATE/$id" "$aside/$id"
+    install -d -m 700 -o root -g root "$aside"
+    mv -T "$BFS_STATE/$id" "$aside/$id"
     bfs_log "moved the current copy of $id to $aside"
   fi
   bfs_python backup.py restore "$data/$id" "$BFS_STATE/$id" \

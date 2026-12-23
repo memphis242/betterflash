@@ -6,7 +6,9 @@
 #
 #   deploy/scripts/bootstrap.sh host     packages, firewall, sshd, users,
 #                                         directories, scripts, units, Caddy,
-#                                         SELinux labels, updates, core dumps
+#                                         SELinux labels, updates, core dumps.
+#                                         Restarts bfs-sync once if the service
+#                                         account's home has to change.
 #   deploy/scripts/bootstrap.sh volume   directories, labels and swap on the
 #                                         unlocked LUKS volume (after bfs-unlock
 #                                         --no-start, or the first luksFormat)
@@ -25,7 +27,8 @@ readonly BUNDLE_DIR=${DEPLOY_DIR%/deploy}
 
 readonly HOSTNAME_WANTED=bfs-host
 readonly SWAP_MB=2048
-readonly TIMERS=(bfs-health.timer bfs-backup.timer bfs-backup-verify.timer bfs-restore-drill.timer bfs-cert-check.timer)
+readonly TIMERS=(bfs-health.timer bfs-backup.timer bfs-backup-verify.timer bfs-restore-drill.timer bfs-cert-check.timer bfs-update-check.timer)
+readonly SSHD_DROPIN=/etc/ssh/sshd_config.d/00-bfs.conf
 
 changed_caddy=0
 
@@ -55,8 +58,21 @@ setup_hostname() {
 
 setup_firewall() {
   systemctl enable --now firewalld
+  # The NetBird client puts its interface in the trusted zone each time it
+  # starts, so wt0 is bound there permanently as well and has one zone whatever
+  # ran last. A policy ahead of that zone then admits SSH and HTTPS from the
+  # VPN and rejects the rest, so another peer reaches no other port of the box.
   firewall-cmd -q --permanent --zone=trusted --query-interface=wt0 \
-    || firewall-cmd -q --permanent --zone=trusted --add-interface=wt0
+    || firewall-cmd -q --permanent --zone=trusted --change-interface=wt0
+  # Built from nothing on every run, so it holds exactly what is written here.
+  # Nothing takes effect before the reload below.
+  firewall-cmd -q --permanent --delete-policy="$BFS_VPN_POLICY" 2>/dev/null || true
+  firewall-cmd -q --permanent --new-policy="$BFS_VPN_POLICY"
+  local option
+  for option in --add-ingress-zone=trusted --add-egress-zone=HOST --set-priority=-100 \
+    --set-target=REJECT --add-service=ssh --add-service=https; do
+    firewall-cmd -q --permanent --policy="$BFS_VPN_POLICY" "$option"
+  done
   [[ $(firewall-cmd --get-default-zone) == drop ]] || firewall-cmd -q --set-default-zone=drop
   # An interface bound explicitly to another zone (e.g. public by the image's
   # NetworkManager profile) would bypass the default zone; move it.
@@ -68,22 +84,37 @@ setup_firewall() {
       firewall-cmd -q --permanent --zone=drop --change-interface="$iface"
       bfs_log "moved $iface from zone $zone to drop"
     done
-  done < <(firewall-cmd --get-zones | tr ' ' '\n')
+  done < <(firewall-cmd --permanent --get-zones | tr ' ' '\n')
   firewall-cmd -q --reload
-  local active
+  local problems active
+  problems=$(bfs_firewall_problems)
+  [[ -z $problems ]] || bfs_die "the firewall is not as intended after setup: ${problems//$'\n'/; }"
   active=$(firewall-cmd --get-active-zones)
-  grep -q '^trusted' <<<"$active" || bfs_warn "wt0 is not active in zone trusted yet (is NetBird up? netbird status)"
+  grep '^trusted' <<<"$active" >/dev/null || bfs_warn "wt0 is not active in zone trusted yet (is NetBird up? netbird status)"
   bfs_log "firewalld active zones: $(tr '\n' ' ' <<<"$active")"
 }
 
 setup_sshd() {
-  install -m 600 /dev/stdin /etc/ssh/sshd_config.d/10-bfs.conf <<'EOF'
+  # sshd keeps the first value it reads for a keyword, and reads the drop-in
+  # directory in name order, so this file sorts ahead of the image's and
+  # cloud-init's own.
+  install -m 600 /dev/stdin "$SSHD_DROPIN" <<'EOF'
 # Keys only. The box has no public inbound port; SSH arrives over NetBird.
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 EOF
+  rm -f /etc/ssh/sshd_config.d/10-bfs.conf
   sshd -t || bfs_die "sshd -t rejects the configuration; fix /etc/ssh/sshd_config.d/ before reloading"
+  # Parsing is not proof that these values won; ask sshd which ones it would
+  # apply to a root login.
+  local effective setting
+  effective=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1) \
+    || bfs_die "sshd -T cannot print the effective configuration; fix /etc/ssh/sshd_config.d/ before reloading"
+  for setting in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin without-password'; do
+    grep -x "$setting" <<<"$effective" >/dev/null \
+      || bfs_die "sshd would not apply '$setting': another file in /etc/ssh/sshd_config or /etc/ssh/sshd_config.d overrides $SSHD_DROPIN. Find it with: grep -ri '${setting%% *}' /etc/ssh/sshd_config /etc/ssh/sshd_config.d"
+  done
   systemctl reload sshd
 }
 
@@ -91,7 +122,9 @@ harden_host() {
   install -d /etc/systemd/coredump.conf.d
   printf '[Coredump]\nStorage=none\nProcessSizeMax=0\n' >/etc/systemd/coredump.conf.d/bfs.conf
   install -d /etc/sysctl.d
-  printf 'fs.suid_dumpable = 0\nvm.swappiness = 10\n' >/etc/sysctl.d/90-bfs.conf
+  # legacy_tiocsti=0: a process that shares root's terminal (a release script
+  # run as the service account) cannot type into root's shell.
+  printf 'fs.suid_dumpable = 0\nvm.swappiness = 10\ndev.tty.legacy_tiocsti = 0\n' >/etc/sysctl.d/90-bfs.conf
   sysctl -q -p /etc/sysctl.d/90-bfs.conf
   if rpm -q abrt >/dev/null 2>&1; then
     systemctl disable --now abrtd abrt-journal-core 2>/dev/null || true
@@ -102,7 +135,9 @@ harden_host() {
   systemctl restart systemd-journald
 
   # Security updates daily, never an automatic reboot: a reboot locks the
-  # volume and takes sync down until someone unlocks it.
+  # volume and takes sync down until someone unlocks it. Only updates that
+  # carry a security advisory are installed; bfs-update-check reports the
+  # rest, and the restarts and reboots that updates wait for.
   local conf=/etc/dnf/automatic.conf
   sed -i -E 's/^upgrade_type *=.*/upgrade_type = security/; s/^apply_updates *=.*/apply_updates = yes/; s/^reboot *=.*/reboot = never/' "$conf"
   if ! grep -q '^upgrade_type = security' "$conf" || ! grep -q '^apply_updates = yes' "$conf"; then
@@ -112,9 +147,38 @@ harden_host() {
   systemctl enable --now dnf-automatic.timer
 }
 
+# The service account's home is a path that never exists. Python and other
+# tools read startup files from the home directory, and the server can write
+# to its state directory, so a home there would let a compromised server plant
+# code that later runs outside its sandbox.
+setup_service_home() {
+  local home
+  home=$(getent passwd "$BFS_USER" | cut -d: -f6)
+  [[ $home != "$BFS_HOME" ]] || return 0
+  # usermod refuses to change an account that has running processes.
+  local was_active=0
+  if systemctl is-active --quiet bfs-sync.service; then
+    was_active=1
+    systemctl stop bfs-sync.service
+  fi
+  if ! usermod --home "$BFS_HOME" "$BFS_USER"; then
+    (( ! was_active )) || systemctl start bfs-sync.service
+    bfs_die "could not change the home of $BFS_USER from $home to $BFS_HOME (message above). See what still runs as it: pgrep -u $BFS_USER -a"
+  fi
+  bfs_log "home of $BFS_USER changed from $home to $BFS_HOME"
+  if (( was_active )); then
+    systemctl start bfs-sync.service
+    bfs_wait_sync || bfs_die "bfs-sync did not come back after its account's home changed: journalctl -u bfs-sync -n 50"
+  fi
+}
+
 setup_users_and_dirs() {
-  getent passwd "$BFS_USER" >/dev/null \
-    || useradd --system --home-dir /srv/bfs/state --no-create-home --shell /usr/sbin/nologin "$BFS_USER"
+  if getent passwd "$BFS_USER" >/dev/null; then
+    setup_service_home
+  else
+    useradd --system --home-dir "$BFS_HOME" --no-create-home --shell /usr/sbin/nologin "$BFS_USER"
+  fi
+  [[ ! -e $BFS_HOME ]] || bfs_die "$BFS_HOME exists; it is the service account's home and must not. Remove it and rerun."
   getent passwd caddy >/dev/null \
     || useradd --system --home-dir /var/lib/caddy --no-create-home --shell /usr/sbin/nologin caddy
   install -d -m 750 -o root -g "$BFS_USER" /etc/bfs
@@ -149,7 +213,14 @@ install_files() {
   fi
   if [[ ! -f $BFS_HC_ENV ]]; then
     install -m 600 "$DEPLOY_DIR/env/healthchecks.env.example" "$BFS_HC_ENV"
-    bfs_warn "created $BFS_HC_ENV from the example; paste the five Healthchecks.io ping URLs"
+    bfs_warn "created $BFS_HC_ENV from the example; paste the six Healthchecks.io ping URLs"
+  else
+    # A job whose ping URL is missing still runs, but alerts nobody.
+    local key
+    while IFS='=' read -r key _; do
+      grep "^$key=" "$BFS_HC_ENV" >/dev/null \
+        || bfs_warn "$BFS_HC_ENV has no $key, so its job reports to no dead-man switch. Create the check (runbook section 3) and add the line."
+    done < <(grep '^HC_[A-Z_]*=' "$DEPLOY_DIR/env/healthchecks.env.example")
   fi
 
   local caddy_src="$BUNDLE_DIR/caddy/caddy"
@@ -232,7 +303,7 @@ cmd_volume() {
   # An empty registry lets the server start before the first account exists.
   # With account data present, a missing registry is a loss to restore.
   if [[ ! -f $BFS_REGISTRY ]]; then
-    if [[ -n $(find "$BFS_STATE" -mindepth 1 -maxdepth 1 -type d ! -name logs -print -quit) ]]; then
+    if [[ -n $(find "$BFS_STATE" -mindepth 1 -maxdepth 1 -type d ! -name logs ! -name tmp -print -quit) ]]; then
       bfs_warn "$BFS_REGISTRY is missing but $BFS_STATE holds accounts; restore the registry from the latest backup before starting sync"
     else
       install -m 600 /dev/stdin "$BFS_REGISTRY" <<<'{"accounts": []}'

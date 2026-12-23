@@ -49,14 +49,17 @@ while IFS= read -r id; do
   restored="$work$BFS_BACKUP_DIR/nightly/$id"
   [[ -d $restored ]] || bfs_die "account $id is registered but not in the snapshot; check that bfs-backup ran (journalctl -u bfs-backup)"
   chown -R "$BFS_USER:$BFS_USER" "$restored"
-  mv "$restored" "$data/$id"
+  # -T: the destination is this path even if something already sits there.
+  mv -T "$restored" "$data/$id"
   bfs_python backup.py verify "$data/$id" || bfs_die "restored account $id fails verification (message above)"
   count=$((count + 1))
 done <<<"$ids"
 
 install -m 600 -o "$BFS_USER" -g "$BFS_USER" "$work$BFS_REGISTRY" "$work/accounts.json"
+# Started directly, not through bfs_python, so that $! is the server itself.
 setpriv --reuid="$BFS_USER" --regid="$BFS_USER" --init-groups --reset-env -- \
-  env PYTHONDONTWRITEBYTECODE=1 "$BFS_PYTHON" "$BFS_CURRENT/server/main.py" --port "$DRILL_PORT" \
+  env PYTHONDONTWRITEBYTECODE=1 SQLITE_TMPDIR="$BFS_SQLITE_TMP" \
+  "$BFS_PYTHON" -s "$BFS_CURRENT/server/main.py" --port "$DRILL_PORT" \
   --accounts-file "$work/accounts.json" --data-dir "$data" &
 server_pid=$!
 for _ in $(seq 1 30); do

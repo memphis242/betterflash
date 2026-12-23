@@ -41,12 +41,31 @@
 		-Server
 	}
 
-	reverse_proxy 127.0.0.1:8765 {
-		# The server gives a connection 30 seconds in total. Buffering whole
-		# requests and responses here keeps a slow phone link from using up
-		# that time: the server only ever talks to loopback.
-		request_buffers 21MiB
-		response_buffers 32MiB
+	# Liveness is the one request that needs no device token.
+	@health {
+		method GET HEAD
+		path /health
+	}
+	handle @health {
+		reverse_proxy 127.0.0.1:8765
+	}
+
+	handle {
+		# Every other request needs a device token, and the server is asked
+		# about it before anything else happens. A caller without one gets the
+		# server's 401 and none of its body is read, so nobody on the VPN can
+		# fill this proxy's memory with requests it holds for the server.
+		forward_auth 127.0.0.1:8765 {
+			uri /v1/authorize
+		}
+
+		reverse_proxy 127.0.0.1:8765 {
+			# The server gives a connection 30 seconds in total. Buffering whole
+			# requests and responses here keeps a slow phone link from using up
+			# that time: the server only ever talks to loopback.
+			request_buffers 21MiB
+			response_buffers 32MiB
+		}
 	}
 
 	# No access log.

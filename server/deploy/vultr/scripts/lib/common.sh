@@ -12,7 +12,8 @@
 # Constants used by the scripts that source this file, not by it.
 # shellcheck disable=SC2034
 readonly BFS_MOUNT=/srv/bfs                  # LUKS volume mount point
-readonly BFS_STATE=/srv/bfs/state            # one directory per account UUID, and logs/
+readonly BFS_STATE=/srv/bfs/state            # one directory per account UUID, logs/ and tmp/
+readonly BFS_SQLITE_TMP=/srv/bfs/state/tmp   # SQLite temporary files (SQLITE_TMPDIR)
 readonly BFS_SECRETS_DIR=/srv/bfs/secrets    # root-only registry and env files
 readonly BFS_REGISTRY=/srv/bfs/secrets/accounts.json
 readonly BFS_BACKUP_DIR=/srv/bfs/backup      # local snapshots (nightly, pre-deploy)
@@ -23,6 +24,8 @@ readonly BFS_HC_ENV=/etc/bfs/healthchecks.env
 readonly BFS_RELEASES=/opt/bfs/releases
 readonly BFS_CURRENT=/opt/bfs/current        # symlink to the live release
 readonly BFS_USER=bfs
+readonly BFS_HOME=/nonexistent               # the service account's home: never created
+readonly BFS_VPN_POLICY=bfs-vpn              # firewalld policy for what the VPN may reach
 readonly BFS_MAPPER=bfs-data                 # /dev/mapper/bfs-data
 readonly BFS_SYNC_URL=http://127.0.0.1:8765
 readonly BFS_PYTHON=/usr/bin/python3
@@ -155,8 +158,12 @@ _bfs_ping_exit() {
 
 # Take the maintenance lock, so a backup, a deploy and an account change never
 # stop and start the service under each other. Held until the script exits.
+# Whoever can open the file can hold the lock, so only root may open it.
 bfs_lock_maintenance() {
-  exec {_bfs_lock_fd}>>"$BFS_BACKUP_DIR/.maintenance.lock"
+  local lock="$BFS_BACKUP_DIR/.maintenance.lock"
+  exec {_bfs_lock_fd}>>"$lock"
+  chown root:root "$lock"
+  chmod 600 "$lock"
   flock -w 600 "$_bfs_lock_fd" \
     || bfs_die "another bfs job (backup, deploy or account change) has held $BFS_BACKUP_DIR/.maintenance.lock for 10 minutes. See what is running: systemctl list-units 'bfs-*'; then rerun."
 }
@@ -168,6 +175,83 @@ bfs_wait_sync() {
     sleep 1
   done
   return 1
+}
+
+# Read one `firewall-cmd --info-zone` or `--info-policy` listing on stdin and
+# print a line for each setting that differs from <wants>, a ;-separated list
+# of key=value. Rich rules are listed one per line, tab-indented, under their
+# heading; any is a difference.
+_bfs_firewall_diff() {
+  local what=$1 wants=$2
+  awk -v what="$what" -v wants="$wants" '
+    BEGIN {
+      count = split(wants, list, ";")
+      for (i = 1; i <= count; i++) {
+        eq = index(list[i], "=")
+        order[i] = substr(list[i], 1, eq - 1)
+        want[order[i]] = substr(list[i], eq + 1)
+      }
+    }
+    NR == 1 { next }
+    /^\t/ { rules = rules " [" substr($0, 2) "]"; next }
+    {
+      colon = index($0, ":")
+      key = substr($0, 1, colon - 1)
+      value = substr($0, colon + 1)
+      gsub(/^ +| +$/, "", key)
+      gsub(/^ +| +$/, "", value)
+      have[key] = value
+    }
+    END {
+      for (i = 1; i <= count; i++) {
+        key = order[i]
+        if (!(key in have)) printf "%s reports no %s setting\n", what, key
+        else if (have[key] != want[key]) printf "%s has %s \"%s\" instead of \"%s\"\n", what, key, have[key], want[key]
+      }
+      if (rules != "") printf "%s has rich rules:%s\n", what, rules
+    }'
+}
+
+# Print one line for each way the host firewall differs from what bootstrap.sh
+# sets up, and nothing when it is as intended: firewalld running, every
+# interface but the NetBird one in the drop zone, that zone admitting nothing,
+# and the VPN policy admitting SSH and HTTPS only.
+bfs_firewall_problems() {
+  local out zone="" key value
+  if ! out=$(firewall-cmd --state 2>&1); then
+    printf 'firewalld is not running (%s), so nothing filters what reaches this box: systemctl status firewalld\n' "${out##*$'\n'}"
+    return 0
+  fi
+  if ! out=$(firewall-cmd --get-default-zone 2>&1) || [[ $out != drop ]]; then
+    printf 'the default firewalld zone is "%s" instead of drop\n' "$out"
+  fi
+  if out=$(firewall-cmd --get-active-zones 2>&1); then
+    # A zone name on a line of its own, then its "interfaces:" and "sources:".
+    while read -r key value; do
+      case $key in
+        interfaces: | sources:)
+          [[ "$zone $key" == 'drop interfaces:' || "$zone $key $value" == 'trusted interfaces: wt0' ]] \
+            || printf 'firewalld zone %s has %s %s\n' "$zone" "${key%:}" "$value"
+          ;;
+        *) zone=$key ;;
+      esac
+    done <<<"$out"
+  else
+    printf 'firewalld cannot list its active zones: %s\n' "$out"
+  fi
+  if out=$(firewall-cmd --info-zone=drop 2>&1); then
+    _bfs_firewall_diff 'firewalld zone drop' \
+      'target=DROP;services=;ports=;protocols=;forward-ports=;source-ports=' <<<"$out"
+  else
+    printf 'firewalld cannot describe zone drop: %s\n' "$out"
+  fi
+  if out=$(firewall-cmd --info-policy="$BFS_VPN_POLICY" 2>&1); then
+    _bfs_firewall_diff "firewalld policy $BFS_VPN_POLICY" \
+      'priority=-100;target=REJECT;ingress-zones=trusted;egress-zones=HOST;services=https ssh;ports=;protocols=;forward-ports=;source-ports=' <<<"$out"
+  else
+    printf 'firewalld has no policy %s (%s), so every port of this box is open to the VPN\n' "$BFS_VPN_POLICY" "$out"
+  fi
+  return 0
 }
 
 # Account snapshots need the service stopped. bfs_resume_sync restarts it only
@@ -199,11 +283,14 @@ for i in ids: print(i)' "$file" \
 }
 
 # Run a script of the live release (or BFS_CODE_DIR) as the service account.
+# -s keeps the account's user site directory off the import path, so nothing
+# the server process could write runs here, outside the server's sandbox.
+# SQLite's temporary files stay on the encrypted volume.
 bfs_python() {
   local script=$1
   shift
-  bfs_as_service_user env PYTHONDONTWRITEBYTECODE=1 \
-    "$BFS_PYTHON" "${BFS_CODE_DIR:-$BFS_CURRENT}/server/$script" "$@"
+  bfs_as_service_user env PYTHONDONTWRITEBYTECODE=1 SQLITE_TMPDIR="$BFS_SQLITE_TMP" \
+    "$BFS_PYTHON" -s "${BFS_CODE_DIR:-$BFS_CURRENT}/server/$script" "$@"
 }
 
 # Copy every account into the new directory <dest> with the release's

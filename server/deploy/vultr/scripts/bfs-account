@@ -19,7 +19,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -32,7 +32,9 @@ REGISTRY = SECRETS / "accounts.json"
 NAMES = SECRETS / "account-names.json"
 STATE = Path("/srv/bfs/state")
 LOCK = Path("/srv/bfs/backup/.maintenance.lock")
+SQLITE_TMP = STATE / "tmp"
 SERVER = "/opt/bfs/current/server/main.py"
+SYSTEMCTL = "/usr/bin/systemctl"
 USER = "bfs"
 UNIT = "bfs-sync.service"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -74,14 +76,16 @@ def write_json(path, value):
 
 
 def restart_server():
-    if subprocess.run(["systemctl", "is-active", "--quiet", UNIT], check=False).returncode != 0:
+    # Every command in this file is a fixed argument vector run without a shell.
+    if subprocess.run([SYSTEMCTL, "is-active", "--quiet", UNIT], check=False).returncode != 0:  # nosec B603
         print(f"{UNIT} is not running; the change applies when it starts.", file=sys.stderr)
         return
-    subprocess.run(["systemctl", "restart", UNIT], check=True)
+    subprocess.run([SYSTEMCTL, "restart", UNIT], check=True)  # nosec B603
     cause = "no attempt made"
     for _ in range(30):
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2):
+            # A fixed loopback address, never a caller's URL.
+            with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2):  # nosec B310
                 return
         except (urllib.error.URLError, OSError) as failure:
             cause = failure
@@ -97,10 +101,11 @@ def initialize_storage(account_id):
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
             json.dump({"accounts": [{"id": account_id, "tokenSha256": []}]}, output)
         os.chown(temporary, owner.pw_uid, owner.pw_gid)
-        result = subprocess.run(
-            ["/usr/bin/python3", SERVER, "--accounts-file", temporary, "--data-dir", str(STATE), "--initialize-storage"],
+        # -s: the service account's user site directory never supplies code here.
+        result = subprocess.run(  # nosec B603
+            ["/usr/bin/python3", "-s", SERVER, "--accounts-file", temporary, "--data-dir", str(STATE), "--initialize-storage"],
             user=owner.pw_uid, group=owner.pw_gid, extra_groups=[], umask=0o077, cwd="/",
-            env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
+            env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "SQLITE_TMPDIR": str(SQLITE_TMP)}, check=False)
     finally:
         Path(temporary).unlink(missing_ok=True)
     if result.returncode != 0:
@@ -195,7 +200,11 @@ def main():
     if not os.path.ismount("/srv/bfs"):
         raise Failure("/srv/bfs is not mounted, so the encrypted volume is locked. Run bfs-unlock first.")
     os.umask(0o077)
-    with LOCK.open("a") as lock:
+    # Whoever can open the lock file can hold the lock, so only root may open it.
+    descriptor = os.open(LOCK, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "a") as lock:
+        os.fchown(lock.fileno(), 0, 0)
+        os.fchmod(lock.fileno(), 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

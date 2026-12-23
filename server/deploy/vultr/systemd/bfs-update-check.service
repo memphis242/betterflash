@@ -1,0 +1,35 @@
+# BetterFlash sync pending update and reboot check
+# Runs /usr/local/sbin/bfs-update-check as root; the script installs nothing and
+# reports every outcome to its Healthchecks.io check.
+[Unit]
+Description=BetterFlash sync pending update and reboot check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bfs-update-check
+Nice=10
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+# full, not strict: dnf refreshes its metadata cache and writes its log under
+# /var. /usr, /boot and /etc stay read-only, so this job cannot install.
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+LimitCORE=0
