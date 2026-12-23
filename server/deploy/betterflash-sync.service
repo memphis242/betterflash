@@ -11,10 +11,18 @@ StateDirectory=betterflash-sync
 StateDirectoryMode=0700
 UMask=0077
 LoadCredential=accounts.json:/etc/betterflash-sync/accounts.json
-ExecStart=/usr/bin/python3 /opt/betterflash/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file %d/accounts.json --data-dir /var/lib/betterflash-sync
+# -s: no directory the service account can write to is on the import path.
+ExecStart=/usr/bin/python3 -s /opt/betterflash/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file %d/accounts.json --data-dir /var/lib/betterflash-sync
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
+# The server decodes at most four images at once, about 128 MB each.
+MemoryMax=1G
+# The reverse proxy reaches the server on loopback, and the server never makes
+# outbound connections.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -22,9 +30,21 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
 RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target
