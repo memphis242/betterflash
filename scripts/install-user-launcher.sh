@@ -1,19 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+build_suffix=""
+for argument in "$@"; do
+    case "$argument" in
+        --dev) build_suffix="" ;;
+        --release) build_suffix="-release" ;;
+        --help|-h)
+            printf 'Usage: scripts/install-user-launcher.sh [--dev|--release]\n\nInstalls the matching build from scripts/build-desktop.sh (default: --dev).\nBETTERFLASH_BUILD_DIR selects an exact build directory instead.\n'
+            exit 0 ;;
+        *) printf 'INSTALL_ARGUMENT_INVALID: Unknown argument %s. Use --help.\n' "$argument" >&2; exit 2 ;;
+    esac
+done
+
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 task_id="$(printf '%s' "$project_dir" | sha256sum | cut -c1-12)"
-build_dir="${BETTERFLASH_BUILD_DIR:-/workspace/betterflash-build/${task_id}}"
+build_dir="${BETTERFLASH_BUILD_DIR:-/workspace/betterflash-build/${task_id}${build_suffix}}"
 cache_file="${build_dir}/CMakeCache.txt"
 executable="${build_dir}/betterflash"
 
 if [[ ! -f "$cache_file" ]]; then
-    printf 'BUILD_CACHE_MISSING: Configure this worktree before installing its launcher.\n' >&2
+    printf 'BUILD_CACHE_MISSING: No build found in %s. Run scripts/build-desktop.sh with the same --dev or --release option first.\n' "$build_dir" >&2
     exit 1
 fi
 configured_source="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$cache_file")"
 if [[ "$configured_source" != "$project_dir" ]]; then
     printf 'BUILD_SOURCE_MISMATCH: This build directory belongs to another checkout. Set BETTERFLASH_BUILD_DIR to a new directory.\n' >&2
+    exit 1
+fi
+configured_type="$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=//p' "$cache_file")"
+if [[ -n "$build_suffix" && "$configured_type" != Release ]]; then
+    printf 'BUILD_TYPE_MISMATCH: %s holds a %s build, not Release. Run scripts/build-desktop.sh --release with the same BETTERFLASH_BUILD_DIR.\n' "$build_dir" "${configured_type:-unknown}" >&2
     exit 1
 fi
 if [[ ! -x "$executable" ]]; then
@@ -121,4 +138,4 @@ if command -v update-desktop-database >/dev/null 2>&1; then
         printf 'LAUNCHER_CACHE: Could not refresh the desktop application cache. Run update-desktop-database %s.\n' "$applications_dir" >&2
     fi
 fi
-printf 'User launcher installed: %s\n' "$desktop_file"
+printf 'User launcher installed (%s): %s\n' "${configured_type:-unknown}" "$desktop_file"

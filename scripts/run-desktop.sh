@@ -14,7 +14,14 @@ if [[ -f "${build_dir}/CMakeCache.txt" ]]; then
         exit 1
     fi
     export CMAKE_BUILD_PARALLEL_LEVEL="${BETTERFLASH_JOBS:-$(nproc)}"
+    # The lock covers only the build, not the running application.
+    exec 9>"${build_dir}/.betterflash-build.lock"
+    if ! flock -n 9; then
+        printf 'BUILD_IN_PROGRESS: Another build is using %s. Wait for it to finish, then retry.\n' "$build_dir" >&2
+        exit 1
+    fi
     cmake --build "$build_dir"
+    exec 9>&-
 else
     BETTERFLASH_BUILD_DIR="$build_dir" "${project_dir}/scripts/build-desktop.sh"
 fi

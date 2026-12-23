@@ -10,7 +10,8 @@ ANDROID_SDK_ROOT (API 36 with Build Tools 36.0.0), ANDROID_NDK_ROOT (r27c),
 JAVA_HOME (full JDK 21 or later), and ANDROID_OPENSSL_LIB_DIR (arm64 libraries
 libcrypto_3.so and libssl_3.so). --check only reports missing prerequisites.
 
-BETTERFLASH_ANDROID_BUILD_DIR selects a persistent build location under /workspace.
+Release builds use their own build directory, with a "-release" suffix.
+BETTERFLASH_ANDROID_BUILD_DIR selects an exact persistent build location instead.
 Build the desktop target first for its native syntax indexer. An optional
 KATEHIGHLIGHTINGINDEXER_EXECUTABLE selects that tool by absolute path.
 The default build is a debug APK. No device deployment or signing is performed.
@@ -19,11 +20,12 @@ HELP
 
 android_check_only=false
 android_build_type=Debug
+android_build_suffix=""
 for android_argument in "$@"; do
     case "$android_argument" in
         --check) android_check_only=true ;;
-        --debug) android_build_type=Debug ;;
-        --release) android_build_type=Release ;;
+        --debug) android_build_type=Debug; android_build_suffix="" ;;
+        --release) android_build_type=Release; android_build_suffix="-release" ;;
         --help|-h) usage; exit 0 ;;
         *) printf 'ANDROID_ARGUMENT_INVALID: Unknown argument %s. Use --help.\n' "$android_argument" >&2; exit 2 ;;
     esac
@@ -32,8 +34,13 @@ done
 android_project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 android_path_digest="$(printf '%s' "$android_project_dir" | sha256sum)"
 android_path_digest="${android_path_digest%% *}"
-android_build_dir="${BETTERFLASH_ANDROID_BUILD_DIR:-/workspace/betterflash-build/android-${android_project_dir##*/}-${android_path_digest:0:12}}"
+android_build_dir="${BETTERFLASH_ANDROID_BUILD_DIR:-/workspace/betterflash-build/android-${android_project_dir##*/}-${android_path_digest:0:12}${android_build_suffix}}"
 android_desktop_build_dir="${BETTERFLASH_BUILD_DIR:-/workspace/betterflash-build/${android_path_digest:0:12}}"
+# Either desktop build type provides the host syntax indexer.
+if [[ -z "${BETTERFLASH_BUILD_DIR:-}" && ! -x "${android_desktop_build_dir}/bin/katehighlightingindexer" \
+    && -x "${android_desktop_build_dir}-release/bin/katehighlightingindexer" ]]; then
+    android_desktop_build_dir+="-release"
+fi
 android_highlighting_indexer="${KATEHIGHLIGHTINGINDEXER_EXECUTABLE:-${android_desktop_build_dir}/bin/katehighlightingindexer}"
 
 android_missing=0

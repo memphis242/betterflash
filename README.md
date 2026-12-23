@@ -69,6 +69,17 @@ accidentally running an older executable. The optional launcher integration is:
 ./scripts/install-user-launcher.sh
 ```
 
+For regular use, build and install the speed-optimized version instead:
+
+```sh
+./scripts/build-desktop.sh --release
+./scripts/install-user-launcher.sh --release
+```
+
+Release builds use a separate build directory and omit development controls
+such as Reset deck and Reset card. Without an option, both scripts use the
+development build. Installing either type replaces the current launcher.
+
 The launcher installs a snapshot of the built executable and its runtime
 dependencies. Opening it starts that installed version directly, without a
 build step. Run the installer again after building and validating an update.
