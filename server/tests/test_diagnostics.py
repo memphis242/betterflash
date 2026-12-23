@@ -42,6 +42,28 @@ class DiagnosticTests(unittest.TestCase):
                 diagnostics.record(40, 'failure')
                 self.assertTrue(error.write.called)
 
+    def test_repeated_records_are_limited_and_counted(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True):
+            diagnostics.configure(root)
+            clock = [100.0]
+            with patch('server.diagnostics.time.monotonic', side_effect=lambda: clock[0]):
+                for _ in range(diagnostics.REPEAT_LIMIT + 3):
+                    diagnostics.record_limited(30, 'request_failed', ('repeating', 'CODE'), code='CODE')
+                diagnostics.record_limited(30, 'request_failed', ('another', 'CODE'), code='OTHER')
+                diagnostics.record_limited(10, 'ignored', ('below-level',), code='CODE')
+                clock[0] += diagnostics.REPEAT_SECONDS
+                diagnostics.record_limited(30, 'request_failed', ('repeating', 'CODE'), code='CODE')
+            records = [json.loads(line) for line in (Path(root) / 'logs' / 'sync.log').read_text().splitlines()]
+            repeated = [record for record in records if record['code'] == 'CODE']
+            self.assertEqual(len(repeated), diagnostics.REPEAT_LIMIT + 1)
+            self.assertTrue(repeated[diagnostics.REPEAT_LIMIT - 1]['limited'])
+            self.assertEqual(repeated[-1]['suppressed'], 3)
+            self.assertEqual(len([record for record in records if record['code'] == 'OTHER']), 1)
+            with patch.object(diagnostics, 'REPEAT_KEYS', 2):
+                for index in range(5):
+                    diagnostics.record_limited(30, 'request_failed', ('bounded', index), code='BOUNDED')
+                self.assertEqual(len(diagnostics._repeats), 2)
+
     def test_expired_archive_removed(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True):
             diagnostics.configure(root)

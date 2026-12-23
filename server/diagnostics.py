@@ -1,10 +1,12 @@
 """Bounded private operational diagnostics without request bodies or credentials."""
+from collections import OrderedDict
 import datetime
 import json
 import os
 from pathlib import Path
 import sys
 import threading
+import time
 
 _lock = threading.Lock()
 _context = threading.local()
@@ -13,6 +15,12 @@ _level = 30
 _max_bytes = 4 * 1024 * 1024
 _backups = 14
 _retain_days = 14
+# record_limited keeps this many records for one key in each window.
+REPEAT_LIMIT = 5
+REPEAT_SECONDS = 60.0
+REPEAT_KEYS = 1024
+_repeat_lock = threading.Lock()
+_repeats = OrderedDict()
 
 
 def configure(data_dir):
@@ -71,6 +79,36 @@ def record(level, event, **fields):
                 output.write(encoded)
         except OSError as failure:
             print(f'SYNC_LOG: Cannot write {path}: {failure}', file=sys.stderr, flush=True)
+
+
+def record_limited(level, event, key, **fields):
+    """Record an event that one key may repeat, keeping REPEAT_LIMIT of them per window.
+
+    The record that reaches the limit carries limited=True, so the log shows
+    that dropping began. The first record of a later window carries the number
+    dropped as suppressed. A caller that repeats one failure therefore cannot
+    rotate older records out of the bounded log.
+    """
+    if _directory is None or level < _level:
+        return
+    now = time.monotonic()
+    with _repeat_lock:
+        started, count, dropped = _repeats.get(key, (now, 0, 0))
+        if now - started >= REPEAT_SECONDS:
+            started, count = now, 0
+        count += 1
+        keep = count <= REPEAT_LIMIT
+        _repeats[key] = (started, count, 0 if keep else dropped + 1)
+        _repeats.move_to_end(key)
+        while len(_repeats) > REPEAT_KEYS:
+            _repeats.popitem(last=False)
+    if not keep:
+        return
+    if dropped:
+        fields["suppressed"] = dropped
+    if count == REPEAT_LIMIT:
+        fields["limited"] = True
+    record(level, event, **fields)
 
 
 def cause(failure):

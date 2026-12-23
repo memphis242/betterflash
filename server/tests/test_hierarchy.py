@@ -120,7 +120,7 @@ class HierarchyTests(unittest.TestCase):
         malicious["payload"]["restoreDependency"] = True
         malicious["payload"]["resolvedEventId"] = str(uuid4())
         status, response = self.request({"deviceId": device, "cursor": response["cursor"], "events": [malicious]})
-        self.assertEqual(status, 200)
+        self.assertEqual((status, response["error"]["code"]), (400, "INVALID_EVENT"))
         with closing(self.server.RequestHandlerClass.store.connect()) as database:
             self.assertEqual(database.execute("SELECT parent_id FROM deck_parents WHERE deck_id=?", (child,)).fetchone()[0], parent)
 

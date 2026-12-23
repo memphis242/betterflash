@@ -114,6 +114,7 @@ def run():
     if (args.operation == "verify") != (args.destination is None):
         parser.error("create and restore require a new destination. verify takes only a snapshot.")
     try:
+        main.storage.require_temporary_directory()
         source = args.source.resolve()
         with main.storage.exclusive(source):
             if args.operation != "create":

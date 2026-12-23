@@ -118,6 +118,12 @@ account with a separate local collection; changing credentials is not an
 account migration tool. An unbound collection's first sync trusts the account
 selected by its endpoint and token, so verify them before the initial sync.
 
+An authenticated `GET /v1/authorize` answers `200` from the token alone and
+`401` otherwise. It reads no body and takes none of the account's request
+slots. It exists for a reverse proxy that buffers request bodies: the proxy
+asks it first (Caddy's `forward_auth`), so a caller without a valid token
+cannot make the proxy hold a body in memory.
+
 ## Hosted deployment
 
 The [Vultr runbook](sync-deploy-vultr.md) covers a complete private server step
@@ -135,6 +141,11 @@ directory. Never expose the backend port directly; keep its loopback binding.
 The examples require systemd credential support and Caddy with the
 `request_body` directive. Validate the proxy configuration on the host before
 enabling it. Restrict access and storage usage at the host/proxy as appropriate.
+A proxy that buffers request bodies should authorize each request with
+`/v1/authorize` first, as the [Vultr Caddyfile](../server/deploy/vultr/caddy/Caddyfile)
+does. Set `SQLITE_TMPDIR` to a private directory on the same protected storage
+as the state when the system's `/var/tmp` is not: the server creates that
+directory and refuses to start if it cannot use it.
 
 Enter the same HTTPS origin and account token on Linux and the phone. Sync the
 PC after authoring, sync the phone before reviewing, then sync it afterward.
@@ -158,9 +169,11 @@ reference them; an offline device may still need them during replay.
 
 The backend bounds a connection's network lifetime to 30 seconds, including
 headers, body reads, and response writes, with a separate 20-second socket
-inactivity timeout. Socket shutdown does not cancel decoding or an already
-running database transaction; accepted work may finish after the peer disconnects,
-and idempotent retries reconcile a commit whose response was lost. A slow trickle cannot extend that deadline. There are at
+inactivity timeout. Socket shutdown does not cancel an image decode or a
+database statement that is already running, but the server starts no further
+attachment check once the deadline has passed and abandons the request. A
+commit whose response was lost is reconciled by an idempotent retry. A slow
+trickle cannot extend that deadline. There are at
 most 32 worker threads and four authenticated requests per account (including
 all its device tokens). Excess account requests receive `429 ACCOUNT_BUSY`;
 excess global requests receive `503 SERVER_BUSY`. Retry after existing requests
@@ -168,10 +181,21 @@ finish. Unauthenticated partial headers still consume global slots until their
 deadline. Keep the backend loopback-only and protect the VPN/proxy boundary;
 these bounds are not a substitute for public-edge connection/rate controls.
 
+Checking an attachment decodes it, which is the server's most expensive
+operation: one 32-megapixel image holds about 128 MiB while decoded. Only the
+decoder named by the file's extension ever parses its bytes. At most four
+images are decoded at once in the whole process and two per account; a request
+that cannot get a decoder before its deadline receives `503 SERVER_BUSY`. An
+event's attachment count and total size are checked from file metadata before
+any attachment is read. A sync request decodes the attachments of the events it
+uploads before it takes the account's write lock. Each account remembers its
+16384 most recently checked attachments, so a request cut off at the deadline
+(`503 REQUEST_TIMEOUT`) resumes on retry rather than starting again.
+
 ## Protocol and compatibility
 
 Upgrade the server and every synced device together to protocol 5. Clients send
-`X-BetterFlash-Protocol: 4`; the server rejects older clients with HTTP 426.
+`X-BetterFlash-Protocol: 5`; the server rejects older clients with HTTP 426.
 New clients require `/v1/info` to advertise `independent-schedules`,
 `hierarchy-repair`, `short-interval-schedules`, and `numbered-cloze-markers`. Mixing old
 clients could overwrite review schedules with stale card snapshots.
@@ -192,8 +216,14 @@ The request envelope is:
 {"deviceId":"11111111-1111-4111-8111-111111111111","cursor":0,"events":[]}
 ```
 
-Each event contains `id`, `deviceId`, `type`, `payload`, and an ISO `createdAt`
-timestamp with a UTC offset. New event and payload timestamps must use the form
+Each event contains exactly `id`, `deviceId`, `type`, `payload`, and an ISO
+`createdAt` timestamp with a UTC offset. The server rejects an event with any
+other field, and a payload with a field its event type does not define. The
+account's `collectionId` is the device identifier of the events the server
+writes itself (hierarchy repairs, generated card deletions and graduation
+repairs); a request that uses it as its `deviceId` is rejected, as is a client
+event that carries the repair marker `resolvedEventId`.
+New event and payload timestamps must use the form
 `YYYY-MM-DDTHH:MM:SS[.sss](Z|+HH:MM|-HH:MM)`, with one to three optional
 fractional digits and an offset no greater than 14:00 in either direction.
 Calendar dates and times must be valid, and both the local date and the UTC

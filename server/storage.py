@@ -5,6 +5,7 @@ import fcntl
 from pathlib import Path
 import os
 import sqlite3
+import stat
 import tempfile
 from uuid import UUID, uuid4
 
@@ -15,6 +16,26 @@ def require_sqlite(verified_backport=False):
              or (version[:2] == (3, 44) and version >= (3, 44, 6)) or verified_backport)
     return "WAL" if fixed else "DELETE"
 
+
+def require_temporary_directory():
+    """Make the directory SQLITE_TMPDIR names usable, and return it.
+
+    SQLite silently writes its temporary files to /var/tmp when that directory
+    is missing or not writable. A deployment that sets the variable chose where
+    such files may land (on an encrypted volume, say), so a directory that
+    cannot be used is an error. Unset, SQLite keeps its own default.
+    """
+    configured = os.environ.get("SQLITE_TMPDIR")
+    if not configured:
+        return None
+    directory = Path(configured)
+    if not directory.is_absolute():
+        raise ValueError(f"SQLITE_TMPDIR must be an absolute path, not {configured}")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    metadata = directory.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_mode & 0o077 or not os.access(directory, os.W_OK | os.X_OK):
+        raise ValueError(f"SQLITE_TMPDIR {directory} must be a private writable directory (mode 0700), not a link")
+    return directory
 
 
 def require_existing(path, media):

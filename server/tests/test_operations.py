@@ -179,7 +179,8 @@ class Operations(unittest.TestCase):
                 with target, self.assertRaises(main.ProtocolError):
                     self.store.media_sizes(self.event)
             self.store._validated_media.update(dict.fromkeys(range(256)))
-            self.assertEqual(self.store.media_sizes(self.event), {path.name: len(data)})
+            with patch.object(main, "MEDIA_CACHE_ENTRIES", 256):
+                self.assertEqual(self.store.media_sizes(self.event), {path.name: len(data)})
             self.assertEqual(len(self.store._validated_media), 256)
 
     def test_process_exit_before_commit_preserves_last_acknowledged_event(self):

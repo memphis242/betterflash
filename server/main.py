@@ -2,9 +2,11 @@
 """Private account event and attachment transport for BetterFlash."""
 
 import argparse
+from collections import OrderedDict
 import errno
+import ipaddress
 import time
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -71,10 +73,28 @@ MAX_WORKERS = 32
 ACCOUNT_WORKERS = 4
 REQUEST_SECONDS = 30
 IMAGE_PIXELS = 32000000
+# A decoded image of IMAGE_PIXELS holds about 128 MiB, so decoding is rationed
+# for the whole process and, within that, for each account.
+DECODE_WORKERS = 4
+ACCOUNT_DECODES = 2
+assert 1 <= ACCOUNT_DECODES <= DECODE_WORKERS <= MAX_WORKERS
+MEDIA_CACHE_ENTRIES = 16384
 Image.MAX_IMAGE_PIXELS = IMAGE_PIXELS
 warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
 MEDIA_RE = re.compile(r"^/v1/media/([0-9a-f]{64}\.(?:png|jpg|jpeg|webp|gif|wav))$")
 EVENT_TYPES = frozenset(("deck.upsert", "deck.delete", "card.upsert", "card.delete", "review.add", "review.correct", "variant.upsert", "history.apply"))
+EVENT_KEYS = frozenset(("id", "deviceId", "type", "createdAt", "payload"))
+PAYLOAD_KEYS = MappingProxyType({
+    "deck.upsert": frozenset(("deck", "restore", "restoreDependency", "resolvedEventId", "restoreContainerOnly")),
+    "deck.delete": frozenset(("id",)),
+    "card.upsert": frozenset(("card", "variants", "restore", "freshVariantIds")),
+    "card.delete": frozenset(("id",)),
+    "review.add": frozenset(("review", "variant", "historyOnly")),
+    "review.correct": frozenset(("review", "variant", "previousReview", "previousVariant", "historyOnly")),
+    "variant.upsert": frozenset(("variant", "reset")),
+    "history.apply": frozenset(("changes",)),
+})
+assert frozenset(PAYLOAD_KEYS) == EVENT_TYPES
 MEDIA_REFERENCE = re.compile(r'''media:([^\x09-\x0d\x20\)\]>"'`]+)''')
 
 
@@ -139,17 +159,21 @@ class Accounts:
         self.stores = MappingProxyType(stores)
         self.digests = MappingProxyType(digests)
 
-    def authorize(self, authorization):
+    def identify(self, authorization):
+        """Return the store and registered token digest for a bearer header, or (None, None)."""
         if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
-            return None
+            return None, None
         token = authorization[7:]
         if not token or "\n" in token or "\r" in token:
-            return None
+            return None, None
         supplied = hashlib.sha256(token.encode()).hexdigest()
         for digest, store in self.digests.items():
             if hmac.compare_digest(supplied, digest):
-                return store
-        return None
+                return store, digest
+        return None, None
+
+    def authorize(self, authorization):
+        return self.identify(authorization)[0]
 
 
 def valid_uuid(value):
@@ -534,6 +558,8 @@ def validate_event(event, device):
         raise ProtocolError("INVALID_EVENT", "Deletion scopes are server response metadata and cannot be submitted by clients.")
     instant(event.get("createdAt"))
     validate_payload(event["type"], event["payload"])
+    if not set(event) <= EVENT_KEYS or not set(event["payload"]) <= PAYLOAD_KEYS[event["type"]]:
+        raise ProtocolError("INVALID_EVENT", "The event or its payload contains a field this operation does not define.")
     try:
         canonical = json.dumps(event, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False)
         size = len(canonical.encode())
@@ -587,18 +613,35 @@ def valid_media_bytes(name, data):
         expected = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".gif": "GIF", ".webp": "WEBP"}.get(Path(name).suffix)
         if expected is None or not 0 < len(data) <= MEDIA_LIMIT:
             return False
-        with Image.open(io.BytesIO(data)) as image:
+        # Only the decoder the extension names ever parses the bytes. The JPEG
+        # decoder reports a multi-picture file as another format.
+        with Image.open(io.BytesIO(data), formats=(expected,)) as image:
             if image.format != expected or not 0 < image.width * image.height <= IMAGE_PIXELS:
                 return False
             image.verify()
         # Decode the first displayed frame, matching the client's QImageReader use.
         # Never iterate an untrusted animation's remaining frames.
-        with Image.open(io.BytesIO(data)) as image:
+        with Image.open(io.BytesIO(data), formats=(expected,)) as image:
             image.load()
         return True
     except (OSError, ValueError, SyntaxError, EOFError, OverflowError, UnidentifiedImageError,
             Image.DecompressionBombError, Image.DecompressionBombWarning):
         return False
+
+
+_decode_slots = threading.BoundedSemaphore(DECODE_WORKERS)
+
+
+@contextmanager
+def decode_slot(slots, deadline):
+    """Hold one image decoding slot, waiting no longer than the request's deadline."""
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    if not slots.acquire(timeout=timeout):
+        raise ProtocolError("SERVER_BUSY", "The server is busy checking attachments. Retry shortly.", 503)
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 class Store:
@@ -610,7 +653,8 @@ class Store:
             raise SystemExit(f"SYNC_STORAGE: Partial storage at {path} or {media}. Preserve and restore both before initializing.")
         self.path = str(path)
         self.request_slots = threading.BoundedSemaphore(ACCOUNT_WORKERS)
-        self._validated_media = {}
+        self._decode_slots = threading.BoundedSemaphore(ACCOUNT_DECODES)
+        self._validated_media = OrderedDict()
         self._media_validation_lock = threading.Lock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.media = Path(media).resolve()
@@ -992,9 +1036,48 @@ class Store:
                 database.execute("INSERT INTO review_sessions(session_id,deck_name,started_at) VALUES(?,?,?)",
                                  (session_id, deck_name, started_at))
 
-    def media_sizes(self, event):
-        result = {}
-        for name in event_media(event):
+    def valid_media(self, name, data, deadline=None):
+        """Check attachment bytes against their content-addressed name and format."""
+        if hashlib.sha256(data).hexdigest() != name.split(".")[0]:
+            return False
+        if name.endswith(".wav"):
+            return valid_media_bytes(name, data)
+        with decode_slot(self._decode_slots, deadline), decode_slot(_decode_slots, deadline):
+            return valid_media_bytes(name, data)
+
+    def check_stored_media(self, name, signature, deadline):
+        """Read one stored attachment back and remember that its current bytes are valid."""
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ProtocolError("REQUEST_TIMEOUT", "Checking this request's attachments took too long. Retry: attachments already checked are remembered.", 503)
+        try:
+            descriptor = os.open(self.media / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, "rb") as source:
+                current = os.fstat(source.fileno())
+                if not stat.S_ISREG(current.st_mode) or not 0 < current.st_size <= MEDIA_LIMIT:
+                    raise OSError("invalid media file")
+                data = source.read(MEDIA_LIMIT + 1)
+            if not self.valid_media(name, data, deadline):
+                raise ProtocolError("MEDIA_INVALID", "A referenced attachment is invalid. Restore valid media or recover this collection from a trusted backup.", 422)
+        except OSError as failure:
+            diagnostics.record(40, "media_validation_failed", **diagnostics.cause(failure))
+            raise ProtocolError("MEDIA_STORAGE", "Cannot validate server attachment storage. Check server logs.", 500) from failure
+        with self._media_validation_lock:
+            self._validated_media[name] = signature
+            self._validated_media.move_to_end(name)
+            while len(self._validated_media) > MEDIA_CACHE_ENTRIES:
+                self._validated_media.popitem(last=False)
+
+    def media_sizes(self, event, deadline=None):
+        """Return the size of every attachment an event references, each one checked.
+
+        The count and byte limits are applied to file metadata before any
+        attachment is read, so an oversized event costs no decoding.
+        """
+        names = event_media(event)
+        if len(names) > PAGE_MEDIA_COUNT:
+            raise ProtocolError("MEDIA_EVENT_LIMIT", "A card can reference at most 64 images and 64 MiB of attached data.", 413)
+        result, unchecked = {}, []
+        for name in sorted(names):
             try:
                 metadata = (self.media / name).lstat()
             except OSError as failure:
@@ -1007,32 +1090,21 @@ class Store:
             signature = (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
             with self._media_validation_lock:
                 validated = self._validated_media.get(name) == signature
+                if validated:
+                    self._validated_media.move_to_end(name)
             if not validated:
-                try:
-                    descriptor = os.open(self.media / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                    with os.fdopen(descriptor, "rb") as source:
-                        current = os.fstat(source.fileno())
-                        if not stat.S_ISREG(current.st_mode) or not 0 < current.st_size <= MEDIA_LIMIT:
-                            raise OSError("invalid media file")
-                        data = source.read(MEDIA_LIMIT + 1)
-                    if hashlib.sha256(data).hexdigest() != name.split(".")[0] or not valid_media_bytes(name, data):
-                        raise ProtocolError("MEDIA_INVALID", "A referenced attachment is invalid. Restore valid media or recover this collection from a trusted backup.", 422)
-                except OSError as failure:
-                    diagnostics.record(40, "media_validation_failed", **diagnostics.cause(failure))
-                    raise ProtocolError("MEDIA_STORAGE", "Cannot validate server attachment storage. Check server logs.", 500) from failure
-                with self._media_validation_lock:
-                    if len(self._validated_media) >= 256:
-                        del self._validated_media[next(iter(self._validated_media))]
-                    self._validated_media[name] = signature
+                unchecked.append((name, signature))
             result[name] = metadata.st_size
-        if len(result) > PAGE_MEDIA_COUNT or sum(result.values()) > PAGE_MEDIA_LIMIT:
+        if sum(result.values()) > PAGE_MEDIA_LIMIT:
             raise ProtocolError("MEDIA_EVENT_LIMIT", "A card can reference at most 64 images and 64 MiB of attached data.", 413)
+        for name, signature in unchecked:
+            self.check_stored_media(name, signature, deadline)
         return result
 
     def media_budget(self, target, size):
         return self.budget.upload(target, size, ProtocolError)
 
-    def sync(self, body):
+    def sync(self, body, deadline=None):
         if not isinstance(body, dict) or not valid_uuid(body.get("deviceId")):
             raise ProtocolError("INVALID_REQUEST", "Send a device UUID, cursor, and event array.")
         cursor, events = body.get("cursor"), body.get("events")
@@ -1043,9 +1115,22 @@ class Store:
             raise ProtocolError("INVALID_REQUEST", "The collection identifier is invalid.")
         if collection_id is not None and collection_id != self.collection_id:
             raise ProtocolError("COLLECTION_MISMATCH", "This collection belongs to a different sync account.", 409)
+        if body["deviceId"] == self.collection_id:
+            raise ProtocolError("INVALID_REQUEST", "This device identifier is reserved for the server's own events.")
         if len(events) > EVENT_LIMIT:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
         canonical_events = [(event, validate_event(event, body["deviceId"])) for event in events]
+        if any("resolvedEventId" in event["payload"] for event, _ in canonical_events):
+            raise ProtocolError("INVALID_EVENT", "Hierarchy repairs are created only by the server.")
+        # Attachments are decoded before the write lock is taken, so the
+        # transaction finds them already checked. It reports every attachment
+        # error itself, in event order with the other rejections.
+        for event, _ in canonical_events:
+            try:
+                self.media_sizes(event, deadline)
+            except ProtocolError as failure:
+                if failure.status == 503:
+                    raise
         with closing(self.connect()) as database:
             database.execute("BEGIN IMMEDIATE")
             try:
@@ -1061,7 +1146,7 @@ class Store:
                     if existing and existing[0] != canonical:
                         raise Conflict()
                     if not existing:
-                        self.media_sizes(event)
+                        self.media_sizes(event, deadline)
                         self.record_review_session(database, event)
                         cursor_result = database.execute("INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
                                          (event["id"], body["deviceId"], canonical, event["createdAt"]))
@@ -1094,7 +1179,7 @@ class Store:
                         if outgoing and response_bytes + size > RESPONSE_BYTES:
                             break
                         event = json.loads(row["event_json"])
-                        assets = {**media_sizes, **self.media_sizes(event)}
+                        assets = {**media_sizes, **self.media_sizes(event, deadline)}
                         if outgoing and (len(assets) > PAGE_MEDIA_COUNT or sum(assets.values()) > PAGE_MEDIA_LIMIT):
                             break
                         wrapper = {"seq": row["seq"], "event": event}
@@ -1160,9 +1245,12 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(20)
         self._request_store = None
+        self._token = None
         self._request_id = uuid4().hex
         diagnostics.set_request_id(self._request_id)
         self._started_at = time.monotonic()
+        # Work that outlives the connection stops here too (Store.sync).
+        self._expires_at = self._started_at + REQUEST_SECONDS
         self._deadline = threading.Timer(REQUEST_SECONDS, self.expire_request)
         self._deadline.daemon = True
         self._deadline.start()
@@ -1194,13 +1282,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._request_store = None
             diagnostics.set_request_id(None)
 
+    def origin(self):
+        """Who a log record is attributed to: the client's address and, once known, its token.
+
+        The address is the proxy's client when the peer is a local proxy, and
+        is logged only after it parses as an address. The token is named by
+        the digest prefix that the operator's device list shows.
+        """
+        peer = self.client_address[0]
+        headers = getattr(self, "headers", None)
+        forwarded = headers.get("X-Forwarded-For") if headers is not None else None
+        client = peer
+        try:
+            if forwarded and ipaddress.ip_address(peer).is_loopback:
+                client = str(ipaddress.ip_address(forwarded.rpartition(",")[2].strip()))
+        except ValueError:
+            pass
+        return {"client": client} if self._token is None else {"client": client, "token": self._token}
+
     def log_request(self, code="-", size="-"):
         path = getattr(self, "path", "").partition("?")[0]
-        route = path if path in ("/health", "/ready", "/v1/info", "/v1/sync") else ("/v1/media/{id}" if MEDIA_RE.fullmatch(path) else "other")
-        diagnostics.record(20, "request", request_id=self._request_id, route=route, status=code, duration_ms=round((time.monotonic() - self._started_at) * 1000))
+        route = path if path in ("/health", "/ready", "/v1/authorize", "/v1/info", "/v1/sync") else ("/v1/media/{id}" if MEDIA_RE.fullmatch(path) else "other")
+        diagnostics.record(20, "request", request_id=self._request_id, route=route, status=code,
+                           duration_ms=round((time.monotonic() - self._started_at) * 1000), **self.origin())
 
     def log_message(self, *_args):
-        # HTTP headers and user content never enter the server log.
+        # Raw HTTP headers and user content never enter the server log.
         pass
 
     def send_json(self, status, value, *, body=True):
@@ -1217,21 +1324,45 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def send_error_value(self, failure, *, body=True):
-        diagnostics.record(40 if failure.status >= 500 else 30, "request_failed", request_id=self._request_id, code=failure.code, status=failure.status)
+        origin = self.origin()
+        fields = {"request_id": self._request_id, "code": failure.code, "status": failure.status, **origin}
+        if failure.status >= 500:
+            diagnostics.record(40, "request_failed", **fields)
+        else:
+            # A client that repeats one rejection cannot push older records out of the log.
+            diagnostics.record_limited(30, "request_failed", (origin["client"], failure.code), **fields)
         self.send_json(failure.status, {"error": {"code": failure.code, "message": failure.message, "requestId": self._request_id}}, body=body)
 
-    def authorized(self, *, body=True):
+    def request_path(self, *, body=True):
+        """Return the request's path, or answer 400 and return None for an unparsable target."""
+        try:
+            return urlsplit(self.path).path
+        except ValueError:
+            self.send_error_value(ProtocolError("INVALID_REQUEST", "The request target is not a valid path."), body=body)
+            return None
+
+    def authenticated(self, *, body=True):
+        """Return the store the bearer token belongs to, or answer 401 or 503 and return None."""
         if self.accounts is not None:
-            store = self.accounts.authorize(self.headers.get("Authorization"))
+            store, digest = self.accounts.identify(self.headers.get("Authorization"))
         elif TOKEN:
             supplied = self.headers.get("Authorization", "").encode()
             expected = ("Bearer " + TOKEN).encode()
-            store = self.store if hmac.compare_digest(supplied, expected) else None
+            matches = hmac.compare_digest(supplied, expected)
+            store, digest = (self.store, hashlib.sha256(TOKEN.encode()).hexdigest()) if matches else (None, None)
         else:
             self.send_error_value(ProtocolError("SERVER_NOT_CONFIGURED", "Configure a server access token.", 503), body=body)
             return None
         if store is None:
             self.send_error_value(ProtocolError("UNAUTHORIZED", "Use the server's configured access token.", 401), body=body)
+            return None
+        self._token = digest[:12]
+        return store
+
+    def authorized(self, *, body=True):
+        """Authenticate and take one of the account's request slots for this request."""
+        store = self.authenticated(body=body)
+        if store is None:
             return None
         assert self._request_store is None
         if not store.request_slots.acquire(blocking=False):
@@ -1269,9 +1400,17 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def get_media(self, *, body):
-        path = urlsplit(self.path).path
+        path = self.request_path(body=body)
+        if path is None:
+            return
         if path == "/health":
             self.send_json(200, {"ok": True}, body=body)
+            return
+        if path == "/v1/authorize":
+            # A reverse proxy asks this before it accepts a request body, so it
+            # answers from the token alone and holds no account request slot.
+            if self.authenticated(body=body) is not None:
+                self.send_json(200, {"ok": True}, body=body)
             return
         if path == "/ready":
             store = self.authorized(body=body)
@@ -1333,7 +1472,10 @@ class Handler(BaseHTTPRequestHandler):
         self.get_media(body=False)
 
     def do_PUT(self):
-        match = MEDIA_RE.fullmatch(urlsplit(self.path).path)
+        path = self.request_path()
+        if path is None:
+            return
+        match = MEDIA_RE.fullmatch(path)
         if not match:
             self.send_error_value(ProtocolError("NOT_FOUND", "The endpoint was not found.", 404))
             return
@@ -1345,8 +1487,7 @@ class Handler(BaseHTTPRequestHandler):
         temporary = None
         try:
             data = self.read_body(MEDIA_LIMIT)
-            if (not data or hashlib.sha256(data).hexdigest() != match.group(1).split(".")[0]
-                    or not valid_media_bytes(match.group(1), data)):
+            if not data or not store.valid_media(match.group(1), data, self._expires_at):
                 raise ProtocolError("MEDIA_INVALID", "The media bytes do not match the filename or supported format.", 422)
             target = store.media / match.group(1)
             with store.media_budget(target, len(data)):
@@ -1380,7 +1521,10 @@ class Handler(BaseHTTPRequestHandler):
                 temporary.unlink(missing_ok=True)
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/v1/sync":
+        path = self.request_path()
+        if path is None:
+            return
+        if path != "/v1/sync":
             self.send_error_value(ProtocolError("NOT_FOUND", "The endpoint was not found.", 404))
             return
         store = self.authorized()
@@ -1390,7 +1534,7 @@ class Handler(BaseHTTPRequestHandler):
             body = decode_json(self.read_body(BODY_LIMIT))
             if self.headers.get("X-BetterFlash-Protocol") != str(PROTOCOL_VERSION):
                 raise ProtocolError("CLIENT_UPGRADE_REQUIRED", "Upgrade every synced client to protocol 5 with short-interval schedules and numbered cloze markers before syncing this collection.", 426)
-            result = store.sync(body)
+            result = store.sync(body, deadline=self._expires_at)
         except ProtocolError as failure:
             self.send_error_value(failure)
         except (ValueError, UnicodeError, RecursionError):
@@ -1429,7 +1573,7 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             try:
                 request.settimeout(1)
                 request_id = uuid4().hex
-                diagnostics.record(30, "server_busy", request_id=request_id)
+                diagnostics.record_limited(30, "server_busy", ("server_busy",), request_id=request_id)
                 data = json.dumps({"error": {"code": "SERVER_BUSY", "message": "Server is busy. Retry shortly.", "requestId": request_id}}).encode()
                 request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
                                 b"Content-Type: application/json\r\n"
@@ -1469,6 +1613,10 @@ def main():
     if journal_mode != "WAL":
         print(f"SYNC_SQLITE: SQLite {sqlite3.sqlite_version} uses DELETE journaling because its WAL fix is unverified.", file=sys.stderr, flush=True)
     os.umask(0o077)
+    try:
+        storage.require_temporary_directory()
+    except (OSError, ValueError) as failure:
+        raise SystemExit(f"SYNC_SQLITE_TMPDIR: {failure}") from None
     account_mode = arguments.accounts_file is not None or arguments.data_dir is not None
     explicit_legacy_storage = arguments.database is not None or arguments.media is not None
     if account_mode and (arguments.accounts_file is None or arguments.data_dir is None):

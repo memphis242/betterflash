@@ -75,6 +75,16 @@ INFO adds request timing and startup details. DEBUG adds connection events.
 No level intentionally records credentials, request bodies or card text.
 The service rotates on the next write after UTC midnight or the size limit.
 
+A request record names who it came from. `client` is the caller's address: the
+last `X-Forwarded-For` entry when the peer is a proxy on loopback and the entry
+parses as an address, otherwise the peer itself. `token` is the first 12
+characters of the SHA-256 digest of the token that authenticated, the same
+prefix a device list shows; a request that failed authentication has none. No
+header is logged verbatim. One client repeating one rejection is recorded five
+times a minute: the fifth record carries `limited`, and the first record of a
+later minute carries the number dropped as `suppressed`. A flood of rejected
+requests therefore cannot rotate older records away.
+
 Set the following variables with prefix `BETTERFLASH_SYNC_` in root-owned
 `/etc/betterflash-sync/limits.conf`, then restart. Use integer bytes.
 
@@ -88,6 +98,12 @@ Set the following variables with prefix `BETTERFLASH_SYNC_` in root-owned
 | DATABASE_BYTES | 2147483648 | Logical SQLite pages per account |
 | MEDIA_BYTES | 8589934592 | Attachment bytes per account |
 | MEDIA_FILES | 100000 | Attachment count per account |
+
+`SQLITE_TMPDIR` (no prefix) names the directory for SQLite's temporary files,
+which otherwise go to `/var/tmp`. Set it when `/var/tmp` is less protected
+than the state, for example when only the state volume is encrypted. The
+server creates the directory with mode 0700 and exits with
+`SYNC_SQLITE_TMPDIR` if it cannot use it.
 
 Run one service per state root. Use a filesystem quota and free-space alerts
 for physical storage, including temporary writes, journals and migrations.
