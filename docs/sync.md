@@ -64,8 +64,8 @@ The server decodes every attachment a device uploads, so an outdated Pillow
 lets a device that holds a token exhaust the host's memory or processor with
 one small file. The Vultr deployment carries its own pinned Pillow in every
 release for that reason (`server/deploy/vultr/requirements.txt`). A missing
-Pillow installation fails startup before listening, and the `startup` record
-in the server log names the Pillow version in use.
+Pillow installation fails startup before listening. At log level `INFO` the
+`startup` record in the server log names the Pillow version in use.
 
 For multiple user accounts, omit `BETTERFLASH_SYNC_TOKEN` and start with an
 immutable credential registry and data root. First provision the registry as shown below.

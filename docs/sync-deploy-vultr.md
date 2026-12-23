@@ -596,10 +596,15 @@ server checks every attachment by decoding it, so an outdated decoder lets a
 device that holds a token exhaust the box's memory or processor with one small
 file. EPEL's Pillow package gets no updates, so each release carries its own
 Pillow beside the server's files, and the server imports that one whatever
-the box has installed. **Verify** which one a live server runs:
-`grep pillow /opt/bfs/current/RELEASE`, and the `startup` record in
-`/srv/bfs/state/logs/sync.log` carries the same `pillow_version`. The
-repository's audit workflow checks the pinned Pillow against published
+the box has installed. **Verify** which one the live release imports; it must
+name the version in `RELEASE` and a path under `/opt/bfs/releases`:
+
+```bash
+grep '^pillow=' /opt/bfs/current/RELEASE
+(cd /opt/bfs/current/server && /usr/bin/python3 -s -c 'import PIL; print(PIL.__version__, PIL.__file__)')
+```
+
+The repository's audit workflow checks the pinned Pillow against published
 advisories twice a week. A box installed before releases carried Pillow still
 has EPEL's package; remove it with `dnf remove python3-pillow` once no release
 without a `pillow=` line in its `RELEASE` is one you would roll back to.
