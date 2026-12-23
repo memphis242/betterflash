@@ -565,9 +565,9 @@ server and all devices together. Older clients are refused, not corrupted.
 **Rolling back:** `bfs-release rollback` returns to the previous code and leaves
 account data alone. It is not safe after a release that changed the stored
 data format; check the release's notes first. It changes the server only. If
-the previous release cannot work behind the installed proxy configuration, it
-refuses, changes nothing, and says to run that release's `bootstrap.sh host`
-first.
+the previous release does not start on this box, it refuses and changes
+nothing. If that release cannot work behind the installed proxy configuration,
+it also refuses, and says to run that release's `bootstrap.sh host` first.
 
 **Host updates.** `dnf-automatic` installs, every morning, the updates that
 carry a security advisory. It installs nothing else and never reboots. That

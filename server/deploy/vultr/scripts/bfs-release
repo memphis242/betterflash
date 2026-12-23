@@ -15,7 +15,8 @@
 # putting an older database back would drop changes that devices already count
 # as delivered, so that is a deliberate manual step (runbook section 7).
 #
-# Both refuse a release that the installed proxy configuration cannot front.
+# Both refuse a release that does not start on this box, or that the installed
+# proxy configuration cannot front, and leave the live release serving.
 set -Eeuo pipefail
 BFS_JOB=bfs-release
 # shellcheck source=lib/common.sh
@@ -44,6 +45,13 @@ require_proxy_route() { # <release directory> <release id>
   grep -F '/v1/authorize' /etc/caddy/Caddyfile >/dev/null 2>&1 || return 0
   grep -F '"/v1/authorize"' "$1/server/main.py" >/dev/null \
     || bfs_die "release $2 has no /v1/authorize route, and the installed Caddyfile asks it before every request, so no device could sync through the proxy. Nothing was changed. Install that release's own proxy configuration first: unpack its tarball, run deploy/scripts/bootstrap.sh host from it, then rerun this command."
+}
+
+# Importing main.py checks the interpreter and every image decoder, with the
+# Pillow that the release carries.
+require_starts() { # <release directory> <release id>
+  BFS_CODE_DIR=$1 bfs_python main.py --help >/dev/null \
+    || bfs_die "release $2 does not start on this box (message above); the live service was not touched"
 }
 
 start_and_check() { # <release id>
@@ -86,9 +94,7 @@ cmd_install() {
   require_proxy_route "$incoming" "$id"
   chmod 755 "$incoming"
   restorecon -RF "$incoming" 2>/dev/null || bfs_warn "restorecon on the new release failed; check SELinux labels if the server cannot start"
-  # Importing main.py checks the interpreter and every image decoder.
-  BFS_CODE_DIR=$incoming bfs_python main.py --help >/dev/null \
-    || bfs_die "release $id does not start on this box (message above); the live service was not touched"
+  require_starts "$incoming" "$id"
 
   [[ -z $previous ]] || printf '%s\n' "$previous" >"$incoming/PREVIOUS"
   # Assigned on its own so that an unreadable registry stops the deploy.
@@ -127,6 +133,7 @@ cmd_rollback() {
   previous=$(<"$current/PREVIOUS")
   [[ -f $previous/server/main.py ]] || bfs_die "previous release $previous is gone; install its tarball instead"
   require_proxy_route "$previous" "${previous##*/}"
+  require_starts "$previous" "${previous##*/}"
   activate "$previous"
   start_and_check "${previous##*/}"
   bfs_log "rolled back to ${previous##*/} (code only; account data is unchanged)"
