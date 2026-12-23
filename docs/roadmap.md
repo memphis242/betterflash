@@ -145,6 +145,54 @@ audio lifecycle behavior when that milestone begins.
 - Revisit GPU backends and model quantization after measuring startup, memory,
   and review latency.
 
+## Updatable local model runtimes
+
+Recorded 2026-12-23. Agreed direction, not started. Implementation waits until
+work resumes on the desktop PC, which has the memory and CPU to test local
+models. The laptop uses remote language and speech models, with only the
+embedding model running locally.
+
+**Goal:** let a user run newly released models without waiting for a BetterFlash
+release. New model architectures often need a newer llama.cpp, and the
+application links one pinned revision statically. For example, the revision
+pinned on the recorded date lacks the tokenizer support Qwen4-35B-A3B needs.
+
+**Approach:** run llama.cpp as a child process owned by the application, not as
+a replaceable in-process library. The public `llama.h` structures change between
+revisions, and chat templates and sampling use llama.cpp's internal C++ `common`
+library, so replacing a shared library under a compiled application is unsafe.
+The user has no server, port, or key to configure.
+
+First stage, on Linux:
+
+- Bundle a tested `llama-server`, start it on demand over a private Unix socket,
+  and stop it after use so model memory is released. Replace the in-process code
+  behind `LocalLanguageModel::generate()`, preserving cancellation, resource
+  limits, and clear error reporting.
+- Add an explicit **Update runtime** action that downloads an official upstream
+  build and verifies its published SHA-256. Install versions side by side,
+  activate one only after the known-input test passes, and keep the previous
+  and bundled versions available for rollback.
+- Add custom models from a Hugging Face GGUF or a local file, beyond the
+  built-in Gemma and LFM profiles. Report an unsupported architecture clearly
+  and suggest a runtime update.
+
+Later stages and constraints:
+
+- Extend the same runtime management to Whisper, which already runs in a
+  bundled helper process.
+- Evaluate ONNX Runtime updates separately. Its C API is versioned, but new
+  speech or embedding models may also need model-specific processing code.
+- Keep the bundled runtime on Android, which restricts running downloaded
+  executables. Its llama.cpp compatibility patch remains necessary while the
+  pinned source needs it.
+
+Settle before implementation: the trust policy for downloaded builds, since a
+checksum from the same release page does not independently authenticate them;
+which upstream versions to offer; and how CPU and Vulkan builds are selected.
+
+See [local model support](local-models.md) for current behavior.
+
 ## Future hands-free voice review
 
 - Refine the existing always-on review mode and wake-word handling into a
