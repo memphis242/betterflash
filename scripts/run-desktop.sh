@@ -13,7 +13,8 @@ if [[ -f "${build_dir}/CMakeCache.txt" ]]; then
         printf 'BUILD_SOURCE_MISMATCH: Rebuild from this worktree with a separate build directory.\n' >&2
         exit 1
     fi
-    cmake --build "$build_dir" --parallel "${BETTERFLASH_JOBS:-24}"
+    export CMAKE_BUILD_PARALLEL_LEVEL="${BETTERFLASH_JOBS:-$(nproc)}"
+    cmake --build "$build_dir"
 else
     BETTERFLASH_BUILD_DIR="$build_dir" "${project_dir}/scripts/build-desktop.sh"
 fi
