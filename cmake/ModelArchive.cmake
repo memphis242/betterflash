@@ -2,14 +2,13 @@ include(FetchContent)
 
 set(BETTERFLASH_LIBARCHIVE_SOURCE_SHA256
     "ad5dfe0d9a5999494c445b9bc3271d84160950bb1790cf892fb132f563d036b6")
+# Only the sources are fetched here; Android adds the library build explicitly below.
 FetchContent_Declare(betterflash_libarchive
     URL "https://codeload.github.com/libarchive/libarchive/tar.gz/refs/tags/v3.8.1"
     URL_HASH "SHA256=${BETTERFLASH_LIBARCHIVE_SOURCE_SHA256}"
+    SOURCE_SUBDIR betterflash-unused
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-FetchContent_GetProperties(betterflash_libarchive)
-if(NOT betterflash_libarchive_POPULATED)
-    FetchContent_Populate(betterflash_libarchive)
-endif()
+FetchContent_MakeAvailable(betterflash_libarchive)
 set(BETTERFLASH_LIBARCHIVE_SOURCE_DIR "${betterflash_libarchive_SOURCE_DIR}")
 
 if(NOT EXISTS "${BETTERFLASH_LIBARCHIVE_SOURCE_DIR}/libarchive/archive.h"
