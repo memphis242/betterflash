@@ -330,14 +330,14 @@ Then prove from the PC that the VPN reaches SSH and nothing else. **[BOX]**
 Listen for one minute on a port the policy does not admit:
 
 ```bash
-timeout 60 python3 -c 'import socket; socket.create_server(("", 8765)).accept()'
+timeout 60 python3 -c 'import socket; socket.create_server(("", 9999)).accept()'
 ```
 
 **[PC]** While it listens:
 
 ```bash
 nc -vz -w 5 bfs-host.netbird.cloud 22        # succeeds
-nc -vz -w 5 bfs-host.netbird.cloud 8765      # Connection refused
+nc -vz -w 5 bfs-host.netbird.cloud 9999      # Connection refused
 ```
 
 If the second command connects, the `bfs-vpn` policy is not in force: run
@@ -885,8 +885,11 @@ request without a token before reading its body, a 36-second upload through
 it, `bootstrap.sh host` on a box whose service account still had its home in
 the state directory while sync was running, the checksum that `bfs-release`
 demands, `bfs-update-check` with late security updates, a pending reboot and
-an outdated Pillow, and a release serving attachments with its own Pillow
-after `python3-pillow` was removed from the box.
+an outdated Pillow, a release serving attachments with its own Pillow after
+`python3-pillow` was removed from the box, `bootstrap.sh host` stopped
+partway and run again, the proxy in front of a release from before it asked
+about tokens, and the firewall check with the tunnel interface in the `drop`
+zone and with a second policy that accepts everything.
 
 First exercised on the real box: LUKS, SELinux enforcement, NetBird enrolment,
 certificate issuance, swap, systemd credentials, and B2.
