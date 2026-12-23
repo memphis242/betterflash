@@ -144,7 +144,9 @@ class AttachmentChecks(StoreCase):
         self.assertTrue(any(issubclass(warning.category, UserWarning) for warning in raised),
                         "this file no longer makes Pillow warn, so it proves nothing")
         printed = io.StringIO()
-        with redirect_stderr(printed):
+        # A test runner may put filters of its own ahead of the server's.
+        with warnings.catch_warnings(), redirect_stderr(printed):
+            main.filter_decoder_warnings()
             self.assertTrue(main.valid_media_bytes("a.jpg", data))
         self.assertEqual(printed.getvalue(), "")
 
