@@ -66,7 +66,7 @@ subset="$(( week % 4 + 1 ))/4"
 restic check --retry-lock 30m --read-data-subset="$subset"
 
 key_note="storage is not Backblaze B2, so the key was not examined"
-if [[ $RESTIC_REPOSITORY == s3:https://*.backblazeb2.com/* ]]; then
+if [[ $RESTIC_REPOSITORY == s3:*backblazeb2.com* ]]; then
   excess=$(b2_key_excess) \
     || bfs_die "forget, prune and the repository check passed, but Backblaze did not say what the storage key may do (message above), so it is not known whether this box can erase its backups. Rerun: systemctl start bfs-backup-verify"
   [[ -z $excess ]] \

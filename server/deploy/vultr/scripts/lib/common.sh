@@ -215,7 +215,8 @@ _bfs_firewall_diff() {
 # Print one line for each way the host firewall differs from what bootstrap.sh
 # sets up, and nothing when it is as intended: firewalld running, every
 # interface but the NetBird one in the drop zone, that zone admitting nothing,
-# and the VPN policy admitting SSH and HTTPS only.
+# the NetBird interface in the trusted zone whenever it exists, and the VPN
+# policy, the only one beside firewalld's own, admitting SSH and HTTPS only.
 bfs_firewall_problems() {
   local out zone="" key value
   if ! out=$(firewall-cmd --state 2>&1); then
@@ -239,6 +240,13 @@ bfs_firewall_problems() {
   else
     printf 'firewalld cannot list its active zones: %s\n' "$out"
   fi
+  # In any other zone the VPN policy does not apply to the tunnel: in drop,
+  # nothing on the VPN reaches this box, SSH included.
+  if [[ -e /sys/class/net/wt0 ]]; then
+    out=$(firewall-cmd --get-zone-of-interface=wt0 2>&1) || true
+    [[ $out == trusted ]] \
+      || printf 'the NetBird interface wt0 is not in firewalld zone trusted (firewalld says: %s), so the VPN reaches the wrong ports of this box or none; systemctl restart netbird puts it back\n' "$out"
+  fi
   if out=$(firewall-cmd --info-zone=drop 2>&1); then
     _bfs_firewall_diff 'firewalld zone drop' \
       'target=DROP;services=;ports=;protocols=;forward-ports=;source-ports=' <<<"$out"
@@ -247,9 +255,22 @@ bfs_firewall_problems() {
   fi
   if out=$(firewall-cmd --info-policy="$BFS_VPN_POLICY" 2>&1); then
     _bfs_firewall_diff "firewalld policy $BFS_VPN_POLICY" \
-      'priority=-100;target=REJECT;ingress-zones=trusted;egress-zones=HOST;services=https ssh;ports=;protocols=;forward-ports=;source-ports=' <<<"$out"
+      'disable=no;priority=-100;target=REJECT;ingress-zones=trusted;egress-zones=HOST;services=https ssh;ports=;protocols=;forward-ports=;source-ports=' <<<"$out"
   else
     printf 'firewalld has no policy %s (%s), so every port of this box is open to the VPN\n' "$BFS_VPN_POLICY" "$out"
+  fi
+  if out=$(firewall-cmd --get-active-policies 2>&1); then
+    # A policy name on a line of its own, then its indented "key: value" lines.
+    # allow-host-ipv6 is firewalld's own, for IPv6 neighbour discovery.
+    while read -r key value; do
+      [[ -n $key && -z $value && $key != *: ]] || continue
+      case $key in
+        allow-host-ipv6 | "$BFS_VPN_POLICY") ;;
+        *) printf 'firewalld has another active policy, %s, which may admit what %s rejects\n' "$key" "$BFS_VPN_POLICY" ;;
+      esac
+    done <<<"$out"
+  else
+    printf 'firewalld cannot list its active policies: %s\n' "$out"
   fi
   return 0
 }

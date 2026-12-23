@@ -57,6 +57,14 @@
 		# fill this proxy's memory with requests it holds for the server.
 		forward_auth 127.0.0.1:8765 {
 			uri /v1/authorize
+
+			# A release from before that route existed answers 404. The request
+			# then goes on to the server, which checks the token itself, as
+			# every release does. So this file can sit in front of any release,
+			# and a deploy or a rollback never has to change it first.
+			@no_route status 404
+			handle_response @no_route {
+			}
 		}
 
 		reverse_proxy 127.0.0.1:8765 {

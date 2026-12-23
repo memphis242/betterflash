@@ -7,18 +7,22 @@
 # reboots, because a reboot locks the volume. This job reports what that
 # leaves behind:
 #
-#   - a security update that has waited SECURITY_DAYS: dnf-automatic is not
-#     installing them
-#   - any other update that has waited GRACE_DAYS. The NetBird repository
-#     publishes no advisories, so its packages are never installed
-#     automatically, and neither is a fix that was not filed as one.
-#   - a reboot that installed updates need before they take effect
+#   - a package that has had a security update pending for SECURITY_DAYS:
+#     dnf-automatic is not installing them
+#   - a package that has had any other update pending for GRACE_DAYS. The
+#     NetBird repository publishes no advisories, so its packages are never
+#     installed automatically, and neither is a fix that was not filed as one.
+#   - a reboot that installed updates need before they take effect, and
+#     services that still run code an update replaced
 #   - a Caddy release newer than the installed binary, and a Pillow release
 #     newer than the one in the live release. Both come in the release
 #     tarball, not from a repository.
 #
-# An update has waited since the oldest version newer than the installed one
-# was built. The job installs nothing and needs no unlocked volume.
+# A package has waited since this job first found an update for the version
+# that is installed, which it remembers in SEEN. A newer update for the same
+# installed version does not restart that clock; installing one does. A
+# package's build date says nothing about when it was published, so it is not
+# used. The job installs nothing and needs no unlocked volume.
 #
 # Run it by hand for the current list: bfs-update-check
 # Clear it with: dnf upgrade, then a reboot if it asks; for Caddy and Pillow,
@@ -32,6 +36,7 @@ BFS_UNIT=bfs-update-check.service
 readonly SECURITY_DAYS=3
 readonly GRACE_DAYS=14
 readonly SHOWN=12
+readonly SEEN=/var/lib/bfs/pending-updates   # first seen, package, installed versions
 readonly CADDY=/usr/local/bin/caddy
 readonly CADDY_LATEST=https://api.github.com/repos/caddyserver/caddy/releases/latest
 readonly PILLOW_LATEST=https://pypi.org/pypi/pillow/json
@@ -40,37 +45,37 @@ readonly NUMBERS='[0-9]+(\.[0-9]+)+'
 bfs_require_root
 bfs_ping_on_exit HC_UPDATES_URL
 
+now=$(date -u +%s)
+readonly now
 findings=()
 finding() { findings+=("$*"); bfs_warn "$*"; }
 
 # One line for every pending version of every package: name, version,
-# repository, build time. dnf exits non-zero when a repository cannot be read.
+# repository. A repository that cannot be read fails the command, whatever its
+# own configuration says, so an unreachable one is never taken for "no updates".
 pending() {
-  dnf -q "$@" repoquery --upgrades --qf '%{name}\t%{evr}\t%{repoid}\t%{buildtime}'
+  dnf -q -y --setopt='*.skip_if_unavailable=False' "$@" repoquery --upgrades --qf '%{name}\t%{evr}\t%{repoid}'
 }
 
-# Succeeds when version <1> is older than version <2>.
-older() {
-  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$2" ]]
+# Read pending() lines on stdin and print for each: the time this job first
+# found an update for what is installed (the time SEEN holds, or now), name,
+# pending version, repository, installed versions.
+stamped() {
+  awk -F '\t' -v OFS='\t' -v now="$now" '
+    ARGIND == 1 { if (NF == 3 && $1 ~ /^[0-9]+$/) first[$2 FS $3] = $1; next }
+    ARGIND == 2 { have[$1] = ($1 in have) ? have[$1] " " $2 : $2; next }
+    /^$/ { next }
+    NF != 3 { printf "dnf printed a line that is not name, version, repository: %s\n", $0 > "/dev/stderr"; bad = 1; next }
+    { key = $1 FS have[$1]; print ((key in first) ? first[key] : now), $1, $2, $3, have[$1] }
+    END { exit bad }' "$SEEN" "$1" -
 }
 
-# Read pending() lines on stdin and print "name (repository)" for each package
-# whose oldest pending version was built more than <days> ago.
+# Read stamped() lines on stdin and print "name (repository)" for each package
+# that has had an update pending for more than <days>.
 waited() {
-  local days=$1
-  TZ=UTC awk -F '\t' -v limit="$(( $(date -u +%s) - days * 86400 ))" '
-    NF == 4 {
-      stamp = $4
-      gsub(/[-:]/, " ", stamp)
-      built = mktime(stamp " 00")
-      if (built < 0) { printf "unreadable build time \"%s\" for %s\n", $4, $1 > "/dev/stderr"; bad = 1; next }
-      if (!($1 in oldest) || built < oldest[$1]) oldest[$1] = built
-      repo[$1] = $3
-    }
-    END {
-      if (bad) exit 1
-      for (name in oldest) if (oldest[name] < limit) printf "%s (%s)\n", name, repo[name]
-    }' | sort
+  awk -F '\t' -v limit="$(( now - $1 * 86400 ))" '
+    NF == 5 && $1 + 0 < limit { late[$2] = $4 }
+    END { for (name in late) printf "%s (%s)\n", name, late[name] }' | sort
 }
 
 # Join the lines on stdin with commas, naming at most SHOWN of them.
@@ -80,35 +85,66 @@ shown() {
     END { if (NR > max) list = list ", and " (NR - max) " more"; print list }'
 }
 
+# Succeeds when version <1> is older than version <2>.
+older() {
+  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$2" ]]
+}
+
+install -d -m 700 "${SEEN%/*}"
+[[ -f $SEEN ]] || : >"$SEEN"
+# Name and version of everything installed, sorted, so a package with several
+# installed versions always reads the same.
+installed=$(mktemp)
+BFS_CLEANUP=forget_installed
+forget_installed() { rm -f -- "$installed"; }
+rpm -qa --qf '%{NAME}\t%{EVR}\n' | LC_ALL=C sort >"$installed"
+
 all=$(pending --refresh) \
   || bfs_die "dnf cannot list pending updates (message above), so nothing here was checked. Fix the repository named in the message, then rerun bfs-update-check."
 security=$(pending --security) \
   || bfs_die "dnf cannot list pending security updates (message above). Fix the repository named in the message, then rerun bfs-update-check."
+all=$(stamped "$installed" <<<"$all") \
+  || bfs_die "cannot read what dnf listed (message above), so nothing here was checked"
+security=$(stamped "$installed" <<<"$security") \
+  || bfs_die "cannot read the security updates dnf listed (message above)"
+# A package with nothing pending any more is forgotten.
+awk -F '\t' -v OFS='\t' 'NF == 5 && !done[$2]++ { print $1, $2, $5 }' <<<"$all" >"$SEEN.new"
+mv -f "$SEEN.new" "$SEEN"
 
-late_security=$(waited "$SECURITY_DAYS" <<<"$security") \
-  || bfs_die "cannot read the build times dnf reported (message above)"
-late=$(waited "$GRACE_DAYS" <<<"$all") \
-  || bfs_die "cannot read the build times dnf reported (message above)"
+late_security=$(waited "$SECURITY_DAYS" <<<"$security")
+late=$(waited "$GRACE_DAYS" <<<"$all")
 # A package already named as a late security update is not named twice.
 late_other=$(comm -23 <(printf '%s\n' "$late") <(printf '%s\n' "$late_security") | sed '/^$/d')
 
 if [[ -n $late_security ]]; then
-  finding "$(wc -l <<<"$late_security") security update(s) have waited more than $SECURITY_DAYS days, so dnf-automatic is not installing them (systemctl list-timers dnf-automatic.timer; journalctl -u dnf-automatic -n 50): $(shown <<<"$late_security")"
+  finding "$(wc -l <<<"$late_security") package(s) have had a security update pending for more than $SECURITY_DAYS days, so dnf-automatic is not installing them (systemctl list-timers dnf-automatic.timer; journalctl -u dnf-automatic -n 50): $(shown <<<"$late_security")"
 fi
 if [[ -n $late_other ]]; then
-  finding "$(wc -l <<<"$late_other") update(s) that nothing installs automatically have waited more than $GRACE_DAYS days ($(shown <<<"$late_other")). Install them with: dnf upgrade"
+  finding "$(wc -l <<<"$late_other") package(s) have had an update that nothing installs automatically pending for more than $GRACE_DAYS days ($(shown <<<"$late_other")). Install them with: dnf upgrade"
 fi
 
 # needs-restarting -r exits 1 both when a reboot is needed and when it fails,
 # so its text decides.
+reboot_summary="no reboot needed"
 reboot_status=0
 reboot_text=$(dnf -q needs-restarting -r 2>&1) || reboot_status=$?
 if (( reboot_status != 0 )); then
+  reboot_summary="a reboot is pending"
   if grep -i 'reboot is required' <<<"$reboot_text" >/dev/null; then
     finding "installed updates need a reboot to take effect ($(grep '^ *\* ' <<<"$reboot_text" | tr -d '* ' | shown)). Reboot, then unlock the volume with bfs-unlock (runbook section 5)"
   else
     finding "dnf needs-restarting -r failed, so a pending reboot cannot be ruled out: ${reboot_text##*$'\n'}"
   fi
+fi
+
+# A service started before an update keeps running the code that was replaced.
+if stale=$(dnf -q needs-restarting -s 2>&1); then
+  stale=$(sed '/^[[:space:]]*$/d' <<<"$stale" | sort -u)
+  if [[ -n $stale ]]; then
+    finding "$(wc -l <<<"$stale") service(s) still run code that an installed update replaced ($(shown <<<"$stale")). Restart them with systemctl restart, or reboot and unlock the volume (runbook section 5)"
+  fi
+else
+  finding "dnf needs-restarting -s failed, so services still running replaced code cannot be ruled out: ${stale##*$'\n'}"
 fi
 
 caddy_installed=$("$CADDY" version 2>/dev/null | cut -d' ' -f1) || caddy_installed=""
@@ -145,6 +181,6 @@ if (( ${#findings[@]} > 0 )); then
   joined=$(printf '%s; ' "${findings[@]}")
   bfs_die "${#findings[@]} thing(s) need attention: ${joined%; }"
 fi
-count=$(cut -f1 <<<"$all" | sed '/^$/d' | sort -u | wc -l)
-bfs_ok_summary="nothing overdue: $count package(s) have a newer version still inside its waiting period, no reboot needed, Caddy $caddy_installed is the latest release, $pillow_summary"
+count=$(cut -f2 <<<"$all" | sed '/^$/d' | sort -u | wc -l)
+bfs_ok_summary="nothing overdue: $count package(s) have a newer version still inside its waiting period, $reboot_summary, no service waits for a restart, Caddy $caddy_installed is the latest release, $pillow_summary"
 bfs_log "$bfs_ok_summary"

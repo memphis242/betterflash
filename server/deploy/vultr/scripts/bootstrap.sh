@@ -29,8 +29,14 @@ readonly HOSTNAME_WANTED=bfs-host
 readonly SWAP_MB=2048
 readonly TIMERS=(bfs-health.timer bfs-backup.timer bfs-backup-verify.timer bfs-restore-drill.timer bfs-cert-check.timer bfs-update-check.timer)
 readonly SSHD_DROPIN=/etc/ssh/sshd_config.d/00-bfs.conf
+# Exists from the moment a file Caddy runs on is about to be replaced until
+# Caddy has been restarted on it, so a run that stops in between still
+# restarts Caddy when it is rerun. A reboot clears it and starts Caddy afresh.
+readonly CADDY_RESTART=/run/bfs-caddy-restart
 
-changed_caddy=0
+# Sync is stopped for a moment when the service account's home changes; it is
+# started again however this script ends.
+trap bfs_resume_sync EXIT
 
 check_os() {
   # shellcheck source=/dev/null
@@ -67,12 +73,14 @@ setup_firewall() {
   firewall-cmd -q --permanent --zone=trusted --query-interface=wt0 \
     || firewall-cmd -q --permanent --zone=trusted --change-interface=wt0
   # Built from nothing on every run, so it holds exactly what is written here.
-  # Nothing takes effect before the reload below.
+  # Nothing takes effect before the reload below. The target comes last: a run
+  # that stops partway leaves a policy that rejects nothing, which the check
+  # below and bfs-health report, and never one that rejects SSH.
   firewall-cmd -q --permanent --delete-policy="$BFS_VPN_POLICY" 2>/dev/null || true
   firewall-cmd -q --permanent --new-policy="$BFS_VPN_POLICY"
   local option
   for option in --add-ingress-zone=trusted --add-egress-zone=HOST --set-priority=-100 \
-    --set-target=REJECT --add-service=ssh --add-service=https; do
+    --add-service=ssh --add-service=https --set-target=REJECT; do
     firewall-cmd -q --permanent --policy="$BFS_VPN_POLICY" "$option"
   done
   [[ $(firewall-cmd --get-default-zone) == drop ]] || firewall-cmd -q --set-default-zone=drop
@@ -157,21 +165,17 @@ setup_service_home() {
   local home
   home=$(getent passwd "$BFS_USER" | cut -d: -f6)
   [[ $home != "$BFS_HOME" ]] || return 0
-  # usermod refuses to change an account that has running processes.
-  local was_active=0
-  if systemctl is-active --quiet bfs-sync.service; then
-    was_active=1
-    systemctl stop bfs-sync.service
+  # usermod refuses to change an account that has running processes, so sync
+  # stops for a moment, and no backup, deploy or account change may run as
+  # that account meanwhile. The lock is on the volume.
+  if bfs_is_unlocked; then
+    bfs_lock_maintenance
   fi
-  if ! usermod --home "$BFS_HOME" "$BFS_USER"; then
-    (( ! was_active )) || systemctl start bfs-sync.service
-    bfs_die "could not change the home of $BFS_USER from $home to $BFS_HOME (message above). See what still runs as it: pgrep -u $BFS_USER -a"
-  fi
+  bfs_pause_sync
+  usermod --home "$BFS_HOME" "$BFS_USER" \
+    || bfs_die "could not change the home of $BFS_USER from $home to $BFS_HOME (message above). See what still runs as it: pgrep -u $BFS_USER -a"
   bfs_log "home of $BFS_USER changed from $home to $BFS_HOME"
-  if (( was_active )); then
-    systemctl start bfs-sync.service
-    bfs_wait_sync || bfs_die "bfs-sync did not come back after its account's home changed: journalctl -u bfs-sync -n 50"
-  fi
+  bfs_resume_sync || bfs_die "bfs-sync did not come back after its account's home changed: journalctl -u bfs-sync -n 50"
 }
 
 setup_users_and_dirs() {
@@ -197,9 +201,14 @@ install_files() {
   for f in "$DEPLOY_DIR"/scripts/bfs-*; do
     install -m 755 "$f" "/usr/local/sbin/$(basename "$f")"
   done
-  # A running Caddy keeps its old configuration until it is restarted.
-  cmp -s "$DEPLOY_DIR/caddy/Caddyfile" /etc/caddy/Caddyfile || changed_caddy=1
-  cmp -s "$DEPLOY_DIR/systemd/caddy.service" /etc/systemd/system/caddy.service || changed_caddy=1
+  # A running Caddy keeps its old binary and configuration until it is
+  # restarted, so the need for one is written down before anything changes.
+  local caddy_src="$BUNDLE_DIR/caddy/caddy"
+  if ! cmp -s "$DEPLOY_DIR/caddy/Caddyfile" /etc/caddy/Caddyfile \
+    || ! cmp -s "$DEPLOY_DIR/systemd/caddy.service" /etc/systemd/system/caddy.service \
+    || { [[ -x $caddy_src ]] && ! cmp -s "$caddy_src" /usr/local/bin/caddy; }; then
+    : >"$CADDY_RESTART"
+  fi
   for f in "$DEPLOY_DIR"/systemd/*; do
     install -m 644 "$f" "/etc/systemd/system/$(basename "$f")"
   done
@@ -225,11 +234,9 @@ install_files() {
     done < <(grep '^HC_[A-Z_]*=' "$DEPLOY_DIR/env/healthchecks.env.example")
   fi
 
-  local caddy_src="$BUNDLE_DIR/caddy/caddy"
   if [[ -x $caddy_src ]]; then
     if ! cmp -s "$caddy_src" /usr/local/bin/caddy; then
       install -m 755 "$caddy_src" /usr/local/bin/caddy
-      changed_caddy=1
       bfs_log "installed $(/usr/local/bin/caddy version | cut -d' ' -f1) to /usr/local/bin/caddy"
     fi
   else
@@ -256,14 +263,18 @@ enable_units() {
   for t in "${TIMERS[@]}"; do systemctl enable --now "$t" >/dev/null; done
   # Started only by bfs-unlock (bfs.target), never at boot.
   systemctl disable caddy.service bfs-sync.service >/dev/null 2>&1 || true
-  if (( changed_caddy )) && systemctl is-active --quiet caddy; then
-    (
-      bfs_source_env "$BFS_HOST_ENV"
-      bfs_source_env "$BFS_SECRETS_DIR/caddy.env"
-      /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
-    ) || bfs_die "the new Caddy configuration does not validate, so the running Caddy was left alone. It would fail at the next restart. Check it as shown in runbook section 9."
-    systemctl restart caddy
-    bfs_log "restarted caddy on the new binary or configuration"
+  if [[ -e $CADDY_RESTART ]]; then
+    if systemctl is-active --quiet caddy; then
+      (
+        bfs_source_env "$BFS_HOST_ENV"
+        bfs_source_env "$BFS_SECRETS_DIR/caddy.env"
+        /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+      ) || bfs_die "the new Caddy configuration does not validate, so the running Caddy was left alone. It would fail at the next restart. Check it as shown in runbook section 9, then rerun this script."
+      systemctl restart caddy
+      bfs_log "restarted caddy on the new binary or configuration"
+    fi
+    # A Caddy that is not running starts on the new files.
+    rm -f "$CADDY_RESTART"
   fi
 }
 

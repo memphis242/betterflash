@@ -6,13 +6,15 @@
 #
 # Checks:
 #   - the firewall is as bootstrap.sh set it up: firewalld running, public
-#     interfaces in the drop zone, only SSH and HTTPS admitted from the VPN.
+#     interfaces in the drop zone, the NetBird interface in the trusted zone,
+#     only SSH and HTTPS admitted from the VPN.
 #     Checked before the volume, so it is reported while locked as well.
 #   - the encrypted volume is unlocked and swap is on
 #   - caddy and bfs-sync are active (a running backup pauses bfs-sync; the
 #     check then waits for it)
 #   - the server answers on loopback, and through Caddy over TLS on the
-#     NetBird address (proxy, certificate and server together)
+#     NetBird address (proxy, certificate and server together), where a
+#     request without a device token is refused with 401
 #   - the public A record still points at this box's NetBird address
 #   - / and /srv/bfs are below 85% full
 #
@@ -68,6 +70,12 @@ else
   curl -fsS -m 10 -o /dev/null --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" \
     "https://$BFS_HOSTNAME/health" \
     || fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (journalctl -u caddy -n 50)"
+  # /health needs no token, so it says nothing about the path a device takes.
+  # A request without a token must come back refused, not served and not lost.
+  refused=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" \
+    "https://$BFS_HOSTNAME/v1/info") || refused="no answer"
+  [[ $refused == 401 ]] \
+    || fail "https://$BFS_HOSTNAME/v1/info answered a request without a device token with '$refused' instead of 401, so devices cannot sync or the token check is not in force (journalctl -u caddy -n 50; journalctl -u bfs-sync -n 50)"
   dns_ip=$(getent ahostsv4 "$BFS_HOSTNAME" | awk 'NR==1{print $1}' || true)
   [[ $dns_ip == "$wt0_ip" ]] \
     || fail "DNS A record for $BFS_HOSTNAME resolves to '${dns_ip:-nothing}', not this box's NetBird address $wt0_ip; fix the record at the DNS provider"

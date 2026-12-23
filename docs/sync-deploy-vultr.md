@@ -326,6 +326,23 @@ getenforce                                   # Enforcing
 systemctl list-timers 'bfs-*' --no-pager     # six timers
 ```
 
+Then prove from the PC that the VPN reaches SSH and nothing else. **[BOX]**
+Listen for one minute on a port the policy does not admit:
+
+```bash
+timeout 60 python3 -c 'import socket; socket.create_server(("", 8765)).accept()'
+```
+
+**[PC]** While it listens:
+
+```bash
+nc -vz -w 5 bfs-host.netbird.cloud 22        # succeeds
+nc -vz -w 5 bfs-host.netbird.cloud 8765      # Connection refused
+```
+
+If the second command connects, the `bfs-vpn` policy is not in force: run
+`bfs-health` on the box and read what it says about the firewall.
+
 The health timer reports "encrypted volume is locked" until step 9.
 
 ### Step 9. Encrypt the data volume [YOU, BOX]
@@ -549,11 +566,12 @@ mkdir -p /root/rel/<id> && tar -xzf /root/bfs-release-<id>.tar.gz -C /root/rel/<
 bfs-release install /root/bfs-release-<id>.tar.gz <sha256>
 ```
 
-Run the two commands one after the other. `bootstrap.sh host` already puts the
-new release's proxy configuration and units in place, so until `install` has
-switched the server, the proxy may ask it for something the old code lacks, and
-devices are then refused. `bootstrap.sh host` also restarts sync once, for a
-few seconds, if the service account's home directory has to change. `install`
+`bootstrap.sh host` puts the new release's commands, units and proxy
+configuration in place and restarts Caddy if its files changed. The proxy
+configuration works in front of any release, so devices keep syncing until
+`install` switches the server. `bootstrap.sh host` also restarts sync once,
+for a few seconds, if the service account's home directory has to change. If
+it stops partway, fix what it names and run it again. `install`
 refuses a tarball that does not match the sha256, checks that the new code
 starts on this box, pauses sync, snapshots every account, switches and waits
 for health. **Verify:** `release <id> is live`, and `/health` answers from the
@@ -566,21 +584,23 @@ server and all devices together. Older clients are refused, not corrupted.
 account data alone. It is not safe after a release that changed the stored
 data format; check the release's notes first. It changes the server only. If
 the previous release does not start on this box, it refuses and changes
-nothing. If that release cannot work behind the installed proxy configuration,
-it also refuses, and says to run that release's `bootstrap.sh host` first.
+nothing.
 
 **Host updates.** `dnf-automatic` installs, every morning, the updates that
 carry a security advisory. It installs nothing else and never reboots. That
 leaves out NetBird, whose repository publishes no advisories, any fix that was
 not filed as a security advisory, and Caddy and Pillow, which come in the
-release tarball. `bfs-update-check` reports daily what is left: a security
-update that has waited 3 days, any other update that has waited 14, a reboot
-that installed updates need, and a Caddy or Pillow release newer than the one
-in use. Clear it with:
+release tarball. `bfs-update-check` reports daily what is left: a package
+that has had a security update pending for 3 days, or any other update for 14,
+a reboot that installed updates need, services that still run code an update
+replaced, and a Caddy or Pillow release newer than the one in use. The check
+counts from the day it first finds a package behind, so its first run on a box
+starts every clock. Clear it with:
 
 ```bash
 dnf upgrade
 dnf needs-restarting -r || { bfs-lock && reboot; }     # then section 5
+dnf needs-restarting -s                                # restart each one it names, or reboot
 bfs-update-check                                       # nothing overdue
 ```
 
@@ -785,12 +805,12 @@ in `bootstrap.sh`, the `dns` block in the Caddyfile and the variables in
 
 | Check | Fails when |
 |---|---|
-| `bfs-health` (5 min) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, the server fails on loopback or through Caddy, DNS or the NetBird address changed, or a disk is 85% full |
+| `bfs-health` (5 min) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, the server fails on loopback or through Caddy, a request without a device token is not refused, DNS or the NetBird address changed, or a disk is 85% full |
 | `bfs-backup` | an account fails verification, or the upload fails |
 | `bfs-verify` | pruning or the repository check fails, or the B2 key on the box can do more than read and upload |
 | `bfs-drill` | a restored account fails verification, or the server cannot start on it |
 | `bfs-cert` | the certificate does not verify, or has under 21 days left |
-| `bfs-updates` | an update, a reboot or a Caddy release has waited too long (section 6, Host updates) |
+| `bfs-updates` | an update has stayed pending too long, a reboot or a service restart is due, or a newer Caddy or Pillow is released (section 6, Host updates) |
 
 A job that stops running looks like silence, and silence also alerts. The alert
 text says what failed. Then:
@@ -872,7 +892,8 @@ First exercised on the real box: LUKS, SELinux enforcement, NetBird enrolment,
 certificate issuance, swap, systemd credentials, and B2.
 
 Not yet exercised on the real box: the `bfs-vpn` policy beside a running
-NetBird client, the storage key check against a real B2 key,
-`bfs-update-check` against the NetBird repository, and the bundled Pillow's
-libraries loading under SELinux enforcement. After the first deploy
+NetBird client, `bfs-health` asking firewalld about it under SELinux
+enforcement, the storage key check against a real B2 key, `bfs-update-check`
+against the NetBird repository, and the bundled Pillow's libraries loading
+under SELinux enforcement. After the first deploy
 that brings them, run step 13 and the probes of steps 7 and 12 again.

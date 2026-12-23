@@ -160,7 +160,9 @@ week and on changes to its own inputs. It installs the newest bandit and
 pip-audit on each run, scans the server and the deployment's Python tools with
 the settings in `server/bandit.yaml`, and checks the pinned Pillow against the
 advisories published by then. An advisory it passes over is named in the
-workflow with the reason.
+workflow with the reason. It runs only while GitHub Actions is enabled for the
+repository, and GitHub stops the schedule of a public repository after 60 days
+without a commit; a run from the Actions page starts it again.
 
 Keep startup checks for missing image decoders, corrupt metadata and unavailable
 journal modes. A healthy host cannot exercise every dependency failure.
