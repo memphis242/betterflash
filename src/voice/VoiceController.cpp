@@ -1449,7 +1449,14 @@ void VoiceController::startLocalPlayback(const QByteArray &pcm, const quint64 re
     const QPointer<QAudioSink> sink = m_audioSink;
     connect(m_audioSink, &QAudioSink::stateChanged, this, [this, request, sink](const QAudio::State state) {
         if (request != m_speechGeneration || !m_speaking || !sink || m_audioSink != sink) return;
-        if (sink->error() != QAudio::NoError && !(state == QAudio::IdleState && sink->error() == QAudio::UnderrunError)) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+        const bool playbackFailed = sink->error() != QAudio::NoError;
+#else
+        // An idle sink reports an underrun when the buffer drains.
+        const bool playbackFailed = sink->error() != QAudio::NoError
+            && !(state == QAudio::IdleState && sink->error() == QAudio::UnderrunError);
+#endif
+        if (playbackFailed) {
             speechError(QStringLiteral("Audio playback failed. Check the selected sound output and try again.")); return;
         }
         switch (state) {
