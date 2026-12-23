@@ -67,15 +67,17 @@ if [[ -z $wt0_ip ]]; then
 else
   [[ $wt0_ip == "$BFS_BIND_IP" ]] \
     || fail "NetBird address is $wt0_ip but $BFS_HOST_ENV says BFS_BIND_IP=$BFS_BIND_IP; the peer was re-enrolled. Update BFS_BIND_IP and the DNS A record, then systemctl restart caddy"
-  curl -fsS -m 10 -o /dev/null --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" \
-    "https://$BFS_HOSTNAME/health" \
-    || fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (journalctl -u caddy -n 50)"
-  # /health needs no token, so it says nothing about the path a device takes.
-  # A request without a token must come back refused, not served and not lost.
-  refused=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" \
-    "https://$BFS_HOSTNAME/v1/info") || refused="no answer"
-  [[ $refused == 401 ]] \
-    || fail "https://$BFS_HOSTNAME/v1/info answered a request without a device token with '$refused' instead of 401, so devices cannot sync or the token check is not in force (journalctl -u caddy -n 50; journalctl -u bfs-sync -n 50)"
+  if curl -fsS -m 10 -o /dev/null --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" "https://$BFS_HOSTNAME/health"; then
+    # /health needs no token, so it says nothing about the path a device
+    # takes. A request without a token must come back refused, not served and
+    # not lost.
+    refused=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" \
+      "https://$BFS_HOSTNAME/v1/info") || refused="no answer"
+    [[ $refused == 401 ]] \
+      || fail "https://$BFS_HOSTNAME/v1/info answered a request without a device token with '$refused' instead of 401, so devices cannot sync or the token check is not in force (journalctl -u caddy -n 50; journalctl -u bfs-sync -n 50)"
+  else
+    fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (journalctl -u caddy -n 50)"
+  fi
   dns_ip=$(getent ahostsv4 "$BFS_HOSTNAME" | awk 'NR==1{print $1}' || true)
   [[ $dns_ip == "$wt0_ip" ]] \
     || fail "DNS A record for $BFS_HOSTNAME resolves to '${dns_ip:-nothing}', not this box's NetBird address $wt0_ip; fix the record at the DNS provider"
