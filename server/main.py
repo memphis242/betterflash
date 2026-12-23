@@ -28,8 +28,9 @@ import warnings
 
 try:
     from PIL import Image, UnidentifiedImageError, features
-except ImportError:
-    raise SystemExit("SYNC_IMAGE_DECODER: Install python3-pillow (Fedora) or python3-pil (Debian) before starting the server.") from None
+except ImportError as failure:
+    raise SystemExit(f"SYNC_IMAGE_DECODER: Pillow cannot be imported ({failure}). Install it for the Python that runs the server, "
+                     "such as python3-pillow (Fedora) or python3-pil (Debian), before starting the server.") from None
 Image.init()
 if not features.check("jpg") or not features.check("webp") or not {"PNG", "GIF"}.issubset(Image.OPEN):
     raise SystemExit("SYNC_IMAGE_DECODER: Install Pillow with PNG, GIF, JPEG and WebP decoding support before starting the server.")
@@ -1627,7 +1628,8 @@ def main():
         diagnostics.configure(arguments.data_dir or str(Path(arguments.database or "betterflash-sync.sqlite3").absolute().parent))
     except (OSError, RuntimeError, ValueError) as failure:
         raise SystemExit(f"SYNC_LOG: {failure}") from failure
-    diagnostics.record(20, "startup", journal_mode=journal_mode, sqlite_version=sqlite3.sqlite_version)
+    diagnostics.record(20, "startup", journal_mode=journal_mode, sqlite_version=sqlite3.sqlite_version,
+                       pillow_version=Image.__version__)
     with ExitStack() as locks:
         try:
             serve(arguments, account_mode, journal_mode, locks)

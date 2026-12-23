@@ -74,7 +74,7 @@ firewall every five minutes.
 | `/srv/bfs/backup` | LUKS | nightly and pre-deploy snapshots, replaced accounts |
 | `/srv/bfs/restore`, `/srv/bfs/swapfile` | LUKS | restore scratch space, 2 GiB swap |
 | `/etc/bfs` | boot disk | `host.env`, `limits.conf`, `healthchecks.env` |
-| `/opt/bfs/releases/<id>` | boot disk | server code; `/opt/bfs/current` links to the live release |
+| `/opt/bfs/releases/<id>` | boot disk | server code and the Pillow it decodes attachments with; `/opt/bfs/current` links to the live release |
 | `/usr/local/sbin/bfs-*` | boot disk | operations commands |
 
 The boot disk can be rebuilt from this repository. Everything else is on the
@@ -158,8 +158,9 @@ Put every credential in your password manager as you create it.
 
 ### Workstation tools [PC]
 
-`vultr-cli` 3.8 or newer but below 4, `jq`, `flock`, `podman`, `b2` 4 or newer
-for the backup key, and an SSH key (`~/.ssh/id_ed25519.pub`). That key is all
+`vultr-cli` 3.8 or newer but below 4, `jq`, `flock`, `podman`, `python3` with
+`pip`, `b2` 4 or newer for the backup key, and an SSH key
+(`~/.ssh/id_ed25519.pub`). That key is all
 that stands between a device on your VPN and root on the box: give it a
 passphrase, or use a hardware-backed one (`ssh-keygen -t ed25519-sk`).
 
@@ -210,7 +211,8 @@ Never add other rules.
 server/deploy/vultr/scripts/build-release.sh
 ```
 
-It packs the server from the current commit, the deployment files, and a Caddy
+It packs the server from the current commit, the deployment files, the Pillow
+wheel that `server/deploy/vultr/requirements.txt` pins by SHA-256, and a Caddy
 binary with the Porkbun DNS module, built from the versions pinned at the top
 of the script. Uncommitted changes are not included. **Verify:** it prints the
 tarball path under `/workspace/build/betterflash-releases/`, its sha256, and
@@ -570,11 +572,11 @@ first.
 **Host updates.** `dnf-automatic` installs, every morning, the updates that
 carry a security advisory. It installs nothing else and never reboots. That
 leaves out NetBird, whose repository publishes no advisories, any fix that was
-not filed as a security advisory, and Caddy, which comes in the release
-tarball. `bfs-update-check` reports daily what is left: a security update that
-has waited 3 days, any other update that has waited 14, a reboot that
-installed updates need, and a Caddy release newer than the installed one.
-Clear it with:
+not filed as a security advisory, and Caddy and Pillow, which come in the
+release tarball. `bfs-update-check` reports daily what is left: a security
+update that has waited 3 days, any other update that has waited 14, a reboot
+that installed updates need, and a Caddy or Pillow release newer than the one
+in use. Clear it with:
 
 ```bash
 dnf upgrade
@@ -585,7 +587,22 @@ bfs-update-check                                       # nothing overdue
 A NetBird upgrade can drop the SSH session for a moment. If the box does not
 come back on the VPN, use the View Console. For Caddy, set `CADDY_VERSION` and
 `CADDY_BUILDER` at the top of `build-release.sh` as its comment describes,
-commit, then build and deploy.
+commit, then build and deploy. For Pillow, set the new version and hash in
+`server/deploy/vultr/requirements.txt` as its comment describes, commit, then
+build and deploy.
+
+**Pillow comes with the release, not from the box's repositories.** The
+server checks every attachment by decoding it, so an outdated decoder lets a
+device that holds a token exhaust the box's memory or processor with one small
+file. EPEL's Pillow package gets no updates, so each release carries its own
+Pillow beside the server's files, and the server imports that one whatever
+the box has installed. **Verify** which one a live server runs:
+`grep pillow /opt/bfs/current/RELEASE`, and the `startup` record in
+`/srv/bfs/state/logs/sync.log` carries the same `pillow_version`. The
+repository's audit workflow checks the pinned Pillow against published
+advisories twice a week. A box installed before releases carried Pillow still
+has EPEL's package; remove it with `dnf remove python3-pillow` once no release
+without a `pillow=` line in its `RELEASE` is one you would roll back to.
 
 ## 7. Backups and restore
 
@@ -814,6 +831,11 @@ To check the Caddy configuration by hand:
 - **SELinux denials look like "permission denied".** Check
   `ausearch -m AVC -ts recent`, fix labels with `restorecon -Rv <path>`, and
   never turn SELinux off.
+- **The bundled Pillow fits one Python.** It is built for CPython 3.12, the
+  system Python of AlmaLinux 10. On another Python the release does not start,
+  `bfs-release install` says so and leaves the live release alone; set
+  `BOX_PYTHON` in `build-release.sh` and the matching wheel's hash in
+  `requirements.txt`.
 - **`SYNC_SQLITE ... DELETE journaling` in the log is normal** on AlmaLinux 10.
   Its SQLite 3.46 lacks a WAL fix, so the server chooses the safe mode.
 - **Never start `betterflash-sync-init` or `--initialize-storage` to fix a
@@ -837,13 +859,15 @@ NetBird client does it), the firewall check in `bfs-health`, Caddy refusing a
 request without a token before reading its body, a 36-second upload through
 it, `bootstrap.sh host` on a box whose service account still had its home in
 the state directory while sync was running, the checksum that `bfs-release`
-demands, and `bfs-update-check` with late security updates and with a pending
-reboot.
+demands, `bfs-update-check` with late security updates, a pending reboot and
+an outdated Pillow, and a release serving attachments with its own Pillow
+after `python3-pillow` was removed from the box.
 
 First exercised on the real box: LUKS, SELinux enforcement, NetBird enrolment,
 certificate issuance, swap, systemd credentials, and B2.
 
 Not yet exercised on the real box: the `bfs-vpn` policy beside a running
-NetBird client, the storage key check against a real B2 key, and
-`bfs-update-check` against the NetBird repository. After the first deploy
+NetBird client, the storage key check against a real B2 key,
+`bfs-update-check` against the NetBird repository, and the bundled Pillow's
+libraries loading under SELinux enforcement. After the first deploy
 that brings them, run step 13 and the probes of steps 7 and 12 again.

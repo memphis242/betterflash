@@ -57,9 +57,15 @@ to the application log. Unlock the keyring and verify the credential before
 restarting if that happens.
 
 The server and provisioning tool require Python 3.11 or newer; the server also requires Pillow with PNG, JPEG, GIF, and WebP support.
-Install the distribution's `python3-pillow` (Fedora) or `python3-pil` (Debian).
-No graphical display is needed. Keep the decoder package updated with the host's
-security updates. A missing Pillow installation fails startup before listening.
+Install the distribution's `python3-pillow` (Fedora) or `python3-pil` (Debian)
+if the distribution keeps that package patched, and otherwise a current Pillow
+from PyPI for the Python that runs the server. No graphical display is needed.
+The server decodes every attachment a device uploads, so an outdated Pillow
+lets a device that holds a token exhaust the host's memory or processor with
+one small file. The Vultr deployment carries its own pinned Pillow in every
+release for that reason (`server/deploy/vultr/requirements.txt`). A missing
+Pillow installation fails startup before listening, and the `startup` record
+in the server log names the Pillow version in use.
 
 For multiple user accounts, omit `BETTERFLASH_SYNC_TOKEN` and start with an
 immutable credential registry and data root. First provision the registry as shown below.

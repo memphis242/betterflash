@@ -13,14 +13,16 @@
 #     publishes no advisories, so its packages are never installed
 #     automatically, and neither is a fix that was not filed as one.
 #   - a reboot that installed updates need before they take effect
-#   - a Caddy release newer than the installed binary. Caddy is built into the
-#     release tarball, not installed from a repository.
+#   - a Caddy release newer than the installed binary, and a Pillow release
+#     newer than the one in the live release. Both come in the release
+#     tarball, not from a repository.
 #
 # An update has waited since the oldest version newer than the installed one
 # was built. The job installs nothing and needs no unlocked volume.
 #
 # Run it by hand for the current list: bfs-update-check
-# Clear it with: dnf upgrade, then a reboot if it asks (runbook section 6)
+# Clear it with: dnf upgrade, then a reboot if it asks; for Caddy and Pillow,
+# a new release (runbook section 6)
 set -Eeuo pipefail
 BFS_JOB=bfs-update-check
 BFS_UNIT=bfs-update-check.service
@@ -32,6 +34,8 @@ readonly GRACE_DAYS=14
 readonly SHOWN=12
 readonly CADDY=/usr/local/bin/caddy
 readonly CADDY_LATEST=https://api.github.com/repos/caddyserver/caddy/releases/latest
+readonly PILLOW_LATEST=https://pypi.org/pypi/pillow/json
+readonly NUMBERS='[0-9]+(\.[0-9]+)+'
 
 bfs_require_root
 bfs_ping_on_exit HC_UPDATES_URL
@@ -43,6 +47,11 @@ finding() { findings+=("$*"); bfs_warn "$*"; }
 # repository, build time. dnf exits non-zero when a repository cannot be read.
 pending() {
   dnf -q "$@" repoquery --upgrades --qf '%{name}\t%{evr}\t%{repoid}\t%{buildtime}'
+}
+
+# Succeeds when version <1> is older than version <2>.
+older() {
+  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$2" ]]
 }
 
 # Read pending() lines on stdin and print "name (repository)" for each package
@@ -105,12 +114,31 @@ fi
 caddy_installed=$("$CADDY" version 2>/dev/null | cut -d' ' -f1) || caddy_installed=""
 caddy_latest=$(curl -fsS -m 20 --retry 3 -H 'Accept: application/vnd.github+json' "$CADDY_LATEST" \
   | "$BFS_PYTHON" -I -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])') || caddy_latest=""
-if [[ ! $caddy_installed =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+if [[ ! $caddy_installed =~ ^v$NUMBERS$ ]]; then
   finding "$CADDY reports version '${caddy_installed}', which cannot be compared with Caddy's releases; reinstall it from a release tarball"
-elif [[ ! $caddy_latest =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+elif [[ ! $caddy_latest =~ ^v$NUMBERS$ ]]; then
   finding "could not learn Caddy's latest release from $CADDY_LATEST (message above), so the installed $caddy_installed was not compared"
-elif [[ $caddy_installed != "$caddy_latest" && $(printf '%s\n%s\n' "$caddy_installed" "$caddy_latest" | sort -V | tail -n 1) == "$caddy_latest" ]]; then
+elif older "$caddy_installed" "$caddy_latest"; then
   finding "Caddy $caddy_latest is released and this box runs $caddy_installed. Set CADDY_VERSION and CADDY_BUILDER in build-release.sh, build a release and deploy it (runbook section 6)"
+fi
+
+# The server imports the Pillow inside the live release. A release without one
+# falls back to the system package, which its repository does not update.
+pillow_summary="no release is installed, so there is no Pillow to compare"
+if [[ -f $BFS_CURRENT/RELEASE ]]; then
+  pillow_live=$(sed -n 's/^pillow=//p' "$BFS_CURRENT/RELEASE")
+  pillow_latest=$(curl -fsS -m 20 --retry 3 "$PILLOW_LATEST" \
+    | "$BFS_PYTHON" -I -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])') || pillow_latest=""
+  pillow_summary="Pillow $pillow_live is the latest release"
+  if [[ -z $pillow_live ]]; then
+    finding "the live release carries no Pillow, so the server decodes attachments with the system package, which gets no updates. Build a release from a current main and deploy it (runbook section 6)"
+  elif [[ ! $pillow_live =~ ^$NUMBERS$ ]]; then
+    finding "$BFS_CURRENT/RELEASE names Pillow '$pillow_live', which cannot be compared with Pillow's releases; build the release again"
+  elif [[ ! $pillow_latest =~ ^$NUMBERS$ ]]; then
+    finding "could not learn Pillow's latest release from $PILLOW_LATEST (message above), so the bundled $pillow_live was not compared"
+  elif older "$pillow_live" "$pillow_latest"; then
+    finding "Pillow $pillow_latest is released and the live release carries $pillow_live. Set the new version and hash in server/deploy/vultr/requirements.txt, build a release and deploy it (runbook section 6)"
+  fi
 fi
 
 if (( ${#findings[@]} > 0 )); then
@@ -118,5 +146,5 @@ if (( ${#findings[@]} > 0 )); then
   bfs_die "${#findings[@]} thing(s) need attention: ${joined%; }"
 fi
 count=$(cut -f1 <<<"$all" | sed '/^$/d' | sort -u | wc -l)
-bfs_ok_summary="nothing overdue: $count package(s) have a newer version still inside its waiting period, no reboot needed, Caddy $caddy_installed is the latest release"
+bfs_ok_summary="nothing overdue: $count package(s) have a newer version still inside its waiting period, no reboot needed, Caddy $caddy_installed is the latest release, $pillow_summary"
 bfs_log "$bfs_ok_summary"

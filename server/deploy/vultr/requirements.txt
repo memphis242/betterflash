@@ -1,0 +1,15 @@
+# The Pillow that every release bundles: one wheel, for the box's Python
+# (CPython 3.12 on x86-64 with glibc), named by its SHA-256.
+#
+# build-release.sh downloads exactly this file and unpacks it beside the
+# server's modules, so the server never uses a Pillow from the box's package
+# repositories. The audit workflow checks this pin against the published
+# advisories twice a week, and bfs-update-check on the box reports a newer
+# release.
+#
+# To update: set the version, and the sha256 that
+# https://pypi.org/project/pillow/#files lists for its
+# cp312 manylinux_2_28_x86_64 wheel. Commit, then build and deploy
+# (runbook section 6).
+pillow==13.0.0 \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca

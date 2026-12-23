@@ -43,9 +43,11 @@ check_os() {
 
 install_packages() {
   dnf -y -q install epel-release
-  # The server runs on the system Python; Pillow comes from EPEL.
+  # The server runs on the system Python. Its Pillow comes inside the release,
+  # not from a repository: EPEL, which is here for restic, does not update its
+  # Pillow package.
   # curl is deliberately absent: the image ships curl-minimal, which conflicts.
-  dnf -y -q install firewalld cryptsetup sqlite restic python3 python3-pillow openssl tar \
+  dnf -y -q install firewalld cryptsetup sqlite restic python3 openssl tar \
     policycoreutils-python-utils dnf-automatic dnf-plugins-core util-linux
 }
 
