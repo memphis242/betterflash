@@ -601,7 +601,7 @@ name the version in `RELEASE` and a path under `/opt/bfs/releases`:
 
 ```bash
 grep '^pillow=' /opt/bfs/current/RELEASE
-(cd /opt/bfs/current/server && /usr/bin/python3 -s -c 'import PIL; print(PIL.__version__, PIL.__file__)')
+(cd /opt/bfs/current/server && /usr/bin/python3 -s -B -c 'import PIL; print(PIL.__version__, PIL.__file__)')
 ```
 
 The repository's audit workflow checks the pinned Pillow against published
