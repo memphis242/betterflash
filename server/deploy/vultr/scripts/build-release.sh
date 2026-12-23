@@ -3,7 +3,7 @@
 # Build a release tarball ON THE WORKSTATION (not the VPS). It contains:
 #   RELEASE        id, commit, build time, Caddy version
 #   server/        the sync server's Python files
-#   caddy/caddy    Caddy with the Cloudflare DNS module (xcaddy, in podman)
+#   caddy/caddy    Caddy with the Porkbun DNS module (xcaddy, in podman)
 #   deploy/        server/deploy/vultr: scripts, units, Caddyfile, templates
 #
 #   server/deploy/vultr/scripts/build-release.sh [REF]    (default: HEAD)
@@ -43,12 +43,12 @@ cp "$work"/src/server/*.py "$stage/server/"
 [[ -d $work/src/server/deploy/vultr ]] || die "commit $commit has no server/deploy/vultr"
 cp -a "$work/src/server/deploy/vultr" "$stage/deploy"
 
-log "caddy with the Cloudflare DNS module"
+log "caddy with the Porkbun DNS module"
 caddy_log="$out/caddy-build.log"
 podman run --rm -v "$stage/caddy:/out:Z" docker.io/library/caddy:2-builder \
-  xcaddy build ${CADDY_VERSION:+"$CADDY_VERSION"} --with github.com/caddy-dns/cloudflare --output /out/caddy \
+  xcaddy build ${CADDY_VERSION:+"$CADDY_VERSION"} --with github.com/caddy-dns/porkbun --output /out/caddy \
   >"$caddy_log" 2>&1 || die "xcaddy build failed; see $caddy_log"
-"$stage/caddy/caddy" list-modules | grep '^dns.providers.cloudflare' >/dev/null || die "the built Caddy lacks dns.providers.cloudflare"
+"$stage/caddy/caddy" list-modules | grep '^dns.providers.porkbun' >/dev/null || die "the built Caddy lacks dns.providers.porkbun"
 
 cat >"$stage/RELEASE" <<EOF
 id=$id

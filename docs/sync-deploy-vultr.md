@@ -50,7 +50,7 @@ are; git holds the history.
                                      │   └─► bfs-sync 127.0.0.1:8765                        │
  public internet ──► eth0: dropped   │ /srv/bfs = LUKS volume: accounts, secrets, snapshots │
                                      └──────────────────────────────────────────────────────┘
- DNS: flashcards.example.com  A  100.x.y.z   (public record, private address, "DNS only")
+ DNS: flashcards.example.com  A  100.x.y.z   (public record, private address)
  Backups: restic, encrypted on the box ──► Backblaze B2
 ```
 
@@ -82,7 +82,7 @@ LUKS volume and in the restic backups.
 | **Region** | The nearest of ams, atl, blr, ewr, lax, lhr, mxp, nrt, ord, sea, sgp, syd | The data volume needs NVMe Block Storage, sold only in these (2026-12). `plan` confirms that your region also has the instance type. |
 | **Plan** | `vhp-1c-2gb-amd`: 1 vCPU, 2 GB, 50 GB, $12/month | Validating large images can briefly take several hundred MB. The $6 plan has 1 GB, which leaves too little beside the OS. |
 | **Data volume** | 20 GB NVMe, about $2/month | See `env/limits.conf` for how the space is budgeted. |
-| **Hostname** | `flashcards.<a domain you own>` | The DNS token can rewrite its whole zone, so a domain used for little else limits the damage of a leak. |
+| **Hostname** | `flashcards.<a domain you own>` | The DNS API key is account-wide: it can rewrite every domain that has API Access switched on. Switch it on for this domain only, and prefer a domain used for little else. |
 
 ### Accounts and credentials [YOU]
 
@@ -100,9 +100,12 @@ Put every credential in your password manager as you create it.
    same network, the default "all to all" policy lets them reach this box.
    They still need an SSH key or a device token to get in. To close that too,
    see step 7.
-3. **Domain on Cloudflare.** Create an API token from the **Edit zone DNS**
-   template for that one zone, with no expiry. Put the domain's renewal date
-   in your calendar.
+3. **Domain on Porkbun**, using Porkbun's own nameservers. Turn on 2FA. Under
+   Account > API Access create an API key named `bfs-host`, and note the API
+   key (`pk1_...`) and the secret key (`sk1_...`, shown once). Then in Domain
+   Management > Details for this one domain, switch **API Access** on; leave
+   it off on every other domain. Put the domain's renewal date in your
+   calendar.
 4. **Backblaze B2.** 2FA on. A **private** bucket with lifecycle "Keep prior
    versions for this number of days: 30". An application key for this bucket
    only, **Read and Write**. Note the keyID, the applicationKey (shown once)
@@ -177,7 +180,7 @@ server/deploy/vultr/scripts/build-release.sh
 ```
 
 It packs the server from the current commit, the deployment files, and a Caddy
-binary with the Cloudflare DNS module. Uncommitted changes are not included.
+binary with the Porkbun DNS module. Uncommitted changes are not included.
 **Verify:** it prints the tarball path under
 `/workspace/build/betterflash-releases/` and its sha256.
 
@@ -333,9 +336,11 @@ bfs-lock && bfs-unlock --no-start
 
 ### Step 10. Point the hostname at the box [YOU]
 
-Cloudflare > DNS > Add record: **type A**, name `flashcards`, address
-`100.x.y.z`, **Proxy status: DNS only**, TTL 5 min. A private address in public
-DNS is harmless, because it only routes over the VPN. "Proxied" cannot work.
+Porkbun > Domain Management > Details > DNS Records: **type A**, host
+`flashcards`, answer `100.x.y.z`, TTL 600 (the minimum). A private address in
+public DNS is harmless, because it only routes over the VPN. If the domain
+serves nothing else, delete the parking records Porkbun added by default (the
+`ALIAS` and `*` `CNAME` to `pixie.porkbun.com`).
 
 **Verify [PC]:** `dig +short flashcards.example.com` prints exactly `100.x.y.z`.
 
@@ -345,7 +350,8 @@ DNS is harmless, because it only routes over the VPN. "Proxied" cannot work.
 
 ```bash
 umask 077; cd /srv/bfs/secrets
-read -rs -p 'Cloudflare API token: ' v && printf 'CF_API_TOKEN=%s\n' "$v" > caddy.env; echo
+read -rs -p 'Porkbun API key: ' v && printf 'PORKBUN_API_KEY=%s\n' "$v" > caddy.env; echo
+read -rs -p 'Porkbun secret key: ' v && printf 'PORKBUN_API_SECRET_KEY=%s\n' "$v" >> caddy.env; echo
 read -rs -p 'restic password: ' v && printf '%s\n' "$v" > restic-password; echo; unset v
 cp /root/rel/<id>/deploy/env/backup.env.example backup.env
 vi backup.env                       # bucket URL, B2 keyID and applicationKey
@@ -385,8 +391,8 @@ curl https://flashcards.example.com/health      # {"ok":true}
 ```
 
 The certificate can take a minute on first start. If it does not arrive, read
-`journalctl -u caddy`. The usual causes are a token for the wrong zone or a
-typo in `BFS_HOSTNAME`.
+`journalctl -u caddy`. The usual causes are API Access left off for the
+domain, a mistyped key, or a typo in `BFS_HOSTNAME`.
 
 ### Step 13. Prove every scheduled job [BOX]
 
@@ -635,14 +641,14 @@ the server, which takes about a second.
 
 | To change | Edit | Then |
 |---|---|---|
-| Cloudflare token | `/srv/bfs/secrets/caddy.env` | `systemctl restart caddy` |
+| Porkbun API key | `/srv/bfs/secrets/caddy.env` | `systemctl restart caddy` |
 | B2 key | `/srv/bfs/secrets/backup.env` | `systemctl start bfs-backup` |
 | Storage limits, log level | `/etc/bfs/limits.conf` | `systemctl restart bfs-sync` |
 | Hostname or NetBird address | `/etc/bfs/host.env` and the DNS record | `systemctl restart caddy` |
 | restic password | `restic key add`, then `restic key remove` | update the file and the password manager |
 
 **Another DNS provider:** change the module in `build-release.sh` and its check
-in `bootstrap.sh`, the `dns` line in the Caddyfile and the variable in
+in `bootstrap.sh`, the `dns` block in the Caddyfile and the variables in
 `caddy.env`.
 
 ## 9. Observability
@@ -692,7 +698,7 @@ To check the Caddy configuration by hand:
   Its SQLite 3.46 lacks a WAL fix, so the server chooses the safe mode.
 - **Never start `betterflash-sync-init` or `--initialize-storage` to fix a
   missing database.** That is data loss to restore, not a new account.
-- **Lapsed domain, expired DNS token:** both break the certificate. The daily
+- **Lapsed domain, revoked DNS API key:** both break the certificate. The daily
   check warns three weeks ahead.
 
 ### What has and has not been exercised

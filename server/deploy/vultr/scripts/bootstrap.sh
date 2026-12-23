@@ -162,8 +162,8 @@ install_files() {
   else
     [[ -x /usr/local/bin/caddy ]] || bfs_die "no Caddy binary at $caddy_src and none installed; build the release with server/deploy/vultr/scripts/build-release.sh"
   fi
-  /usr/local/bin/caddy list-modules | grep '^dns.providers.cloudflare' >/dev/null \
-    || bfs_die "/usr/local/bin/caddy has no dns.providers.cloudflare module; rebuild it with build-release.sh"
+  /usr/local/bin/caddy list-modules | grep '^dns.providers.porkbun' >/dev/null \
+    || bfs_die "/usr/local/bin/caddy has no dns.providers.porkbun module; rebuild it with build-release.sh"
 }
 
 setup_selinux() {

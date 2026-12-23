@@ -2,7 +2,7 @@
 # by bootstrap.sh. Values come from the environment (caddy.service):
 #   BFS_HOSTNAME   e.g. flashcards.example.com                  (/etc/bfs/host.env)
 #   BFS_BIND_IP    the box's NetBird address, 100.x.y.z         (/etc/bfs/host.env)
-#   CF_API_TOKEN   Cloudflare token, Zone:DNS:Edit on one zone  (/srv/bfs/secrets/caddy.env)
+#   PORKBUN_API_KEY, PORKBUN_API_SECRET_KEY   Porkbun API key pair  (/srv/bfs/secrets/caddy.env)
 {
 	# No admin API: nothing on the box can reconfigure Caddy at runtime.
 	admin off
@@ -23,7 +23,10 @@
 	tls {
 		# DNS-01 needs no inbound port. For another DNS provider see the
 		# runbook, section 8.
-		dns cloudflare {env.CF_API_TOKEN}
+		dns porkbun {
+			api_key {env.PORKBUN_API_KEY}
+			api_secret_key {env.PORKBUN_API_SECRET_KEY}
+		}
 		# NetBird manages this box's resolv.conf, so ask public resolvers.
 		resolvers 1.1.1.1 1.0.0.1
 	}
