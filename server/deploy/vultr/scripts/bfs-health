@@ -64,12 +64,12 @@ fi
 # A proxy that cannot start, or cannot get a certificate, is most often one
 # that lacks its DNS credentials; say so beside the symptom.
 proxy_cause=$(bfs_caddy_env_problems)
-proxy_cause=${proxy_cause:+ Likely cause: ${proxy_cause//$'\n'/; } (runbook step 11).}
+proxy_cause=${proxy_cause:+. Likely cause: ${proxy_cause//$'\n'/, } (runbook step 11)}
 for unit in caddy bfs-sync; do
   systemctl is-active --quiet "$unit" && continue
   cause=""
   [[ $unit != caddy ]] || cause=$proxy_cause
-  fail "$unit is $(systemctl is-active "$unit" || true) (journalctl -u $unit -n 50).$cause"
+  fail "$unit is $(systemctl is-active "$unit" || true) (journalctl -u $unit -n 50)$cause"
 done
 
 curl -fsS -m 5 -o /dev/null "$BFS_SYNC_URL/health" \
@@ -95,7 +95,7 @@ else
     [[ $refused == 401 ]] \
       || fail "https://$BFS_HOSTNAME/v1/info answered a request without a device token with '$refused' instead of 401, so devices cannot sync or the token check is not in force (journalctl -u caddy -n 50; journalctl -u bfs-sync -n 50)"
   else
-    fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (curl's reason is the line before this one; journalctl -u caddy -n 50). A first certificate takes a few minutes; after that, look for 'obtain' or 'error' in Caddy's journal.$proxy_cause"
+    fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (curl's reason is the line before this one; journalctl -u caddy -n 50). A first certificate takes a few minutes; after that, look for 'obtain' or 'error' in Caddy's journal$proxy_cause"
   fi
   dns_ip=$(getent ahostsv4 "$BFS_HOSTNAME" | awk 'NR==1{print $1}' || true)
   [[ $dns_ip == "$wt0_ip" ]] \
@@ -108,8 +108,12 @@ for mount in / "$BFS_MOUNT"; do
 done
 
 if (( ${#failures[@]} > 0 )); then
+  # The alert carries every failure; the screen and the journal already show
+  # each one on a line of its own.
   joined=$(printf '%s; ' "${failures[@]}")
-  bfs_die "${#failures[@]} check(s) failed: ${joined%; }"
+  bfs_fail_reason="${#failures[@]} check(s) failed: ${joined%; }"
+  printf '%s: %s check(s) failed; each is a warning above, with what to look at\n' "$BFS_JOB" "${#failures[@]}" >&2
+  exit 1
 fi
 bfs_ok_summary="all checks passed"
 bfs_log "$bfs_ok_summary"

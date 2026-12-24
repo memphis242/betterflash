@@ -285,13 +285,18 @@ find_one() {
   esac
 }
 
+# can_prompt: a person is at the keyboard and the terminal can be written to,
+# wherever this script's own output was sent.
+can_prompt() { [[ -t 0 ]] && { : >/dev/tty; } 2>/dev/null; }
+
 confirm() {
   if (( ASSUME_YES )); then log "  (--yes) $1"; return 0; fi
-  [[ -t 0 ]] || die "a confirmation is needed for: $1. stdin is not a terminal; rerun interactively or pass --yes."
+  can_prompt || die "a confirmation is needed for: $1. There is no terminal to ask on; rerun interactively or pass --yes."
   local answer
-  read -r -p "$1 [y/N] " answer
-  # The terminal echoed the answer; the record of the run needs it written.
-  [[ -z ${BFS_RUN_LOG:-} ]] || log "(answered: ${answer:-nothing})"
+  # Asked on the terminal itself; the question and its answer then go into
+  # the output, which is what the record of the run keeps.
+  read -r -p "$1 [y/N] " answer 2>/dev/tty
+  log "  answered \"${answer}\" to: $1"
   [[ $answer == y || $answer == Y ]] || die "declined at: $1. Resources created so far are kept; list them with: $0 inventory"
 }
 
@@ -327,11 +332,11 @@ check_tools() {
   fi
 
   if [[ -z ${VULTR_API_KEY:-} ]]; then
-    # A recorded run prints through a pipe; BFS_RUN_TTY says whether a person
-    # sees the other end of it.
-    if [[ -t 0 && (-t 2 || ${BFS_RUN_TTY:-0} == 1) ]]; then
-      read -rs -p "Vultr API key (input hidden): " VULTR_API_KEY
-      printf '\n' >&2
+    # Asked on the terminal itself, so the prompt shows wherever the output
+    # was sent, and never enters the record of the run.
+    if can_prompt; then
+      read -rs -p "Vultr API key (input hidden): " VULTR_API_KEY 2>/dev/tty
+      printf '\n' >/dev/tty
     fi
     [[ -n ${VULTR_API_KEY:-} ]] || die "VULTR_API_KEY is not set and there is no terminal to prompt on. Create an API key in the Vultr console (Account > API), with Access Control allowing this PC's public IPv4 /32 and home IPv6 /64, then run this script from an interactive terminal and paste it at the prompt."
   fi

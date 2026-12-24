@@ -54,7 +54,7 @@ if [[ -f $BFS_SWAPFILE ]]; then
     bfs_log "swap already on"
   else
     swapon "$BFS_SWAPFILE" \
-      || bfs_die "swapon $BFS_SWAPFILE failed (its message is above). \"Permission denied\" is a missing SELinux label: restorecon -v $BFS_SWAPFILE, then run bfs-unlock again. Anything else: run the live release's deploy/scripts/bootstrap.sh volume, which rebuilds the file's label and header."
+      || bfs_die "swapon $BFS_SWAPFILE failed (its message is above). \"Permission denied\" is a missing SELinux label: restorecon -v $BFS_SWAPFILE, then run bfs-unlock again. Anything else means the file is damaged; it holds nothing to keep. Remove it (rm $BFS_SWAPFILE) and run the live release's deploy/scripts/bootstrap.sh volume, which writes a new one and turns it on."
     bfs_log "swap on"
   fi
 else

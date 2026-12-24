@@ -52,4 +52,4 @@ done
 if (( ${#failed[@]} > 0 )); then
   bfs_die "${#failed[@]} of ${#jobs[@]} job(s) failed: ${failed[*]}. Each one's last lines above say why and what to do. Rerun one alone with: bfs-check-jobs ${failed[0]#bfs-}"
 fi
-bfs_log "all ${#jobs[@]} job(s) passed. Their Healthchecks.io checks should now be green; one that is not has a wrong ping URL in $BFS_HC_ENV"
+bfs_log "all ${#jobs[@]} job(s) passed. Their Healthchecks.io checks should now be green. For one that is not, the job's line above is a warning that its ping did not go out: the URL in $BFS_HC_ENV is wrong, or hc-ping.com was not reachable."

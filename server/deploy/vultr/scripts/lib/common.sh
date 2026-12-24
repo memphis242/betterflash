@@ -90,13 +90,16 @@ bfs_record_session() {
   since=$(date '+%F %T')
   who="${SUDO_USER:-$(id -un)}${SSH_CONNECTION:+ from ${SSH_CONNECTION%% *}}"
   # The script decides its own exit status; the trap and errexit of this
-  # outer shell must not turn it into a second message. On Ctrl-C this shell
-  # waits for the script to end and then closes the record.
+  # outer shell must not turn it into a second message. On Ctrl-C, or when
+  # the terminal goes away, this shell waits for the script to end and then
+  # closes the record.
   trap - ERR
-  trap : INT
+  trap : INT HUP
   set +e
   printf 'started by %s: %s\n' "$who" "$0${*:+ $*}" | systemd-cat -t "$BFS_JOB"
-  BFS_RECORDED=$BFS_JOB "$0" "$@" 2>&1 | {
+  # Through bash by name: a script started as `bash bootstrap.sh` has no
+  # slash in $0, and would otherwise be looked for on PATH.
+  BFS_RECORDED=$BFS_JOB "$BASH" -- "$0" "$@" 2>&1 | {
     # Ctrl-C and a dropped connection end the script, not its record.
     trap '' INT HUP QUIT TERM
     # tee writes to the terminal through the descriptor it inherits, and to
@@ -130,16 +133,45 @@ bfs_require_unlocked() {
   bfs_is_unlocked || bfs_die "$BFS_MOUNT is not mounted, so the encrypted volume is locked and there is no data or secrets to work with. Unlock it with bfs-unlock (runbook section 5), then rerun."
 }
 
+# Print the number of the first line of an environment file that is not a
+# comment, blank, or NAME=value. The value is either bare and free of spaces,
+# quotes and the characters the shell acts on, or wholly inside one pair of
+# quotes with no quote, dollar, backquote or backslash in it. Nothing is
+# printed for a file that is sound.
+#
+# These files hold secrets, are read by the shell here and by systemd in the
+# units, and the two disagree about anything but the plain form. A line of
+# another form would also be run as a command when the file is sourced, and
+# its text, secret included, would end up in an error message and so in the
+# journal. So the line is never shown, only counted.
+_bfs_env_bad_line() {
+  local file=$1 line n=0
+  local -r name='[A-Za-z_][A-Za-z0-9_]*'
+  local -r bare='[^][:space:]"'"'"'`$;&|()<>\\[*?{}~!#]*'
+  local -r quoted='"[^"'"'"'`$\\]*"|'"'"'[^"'"'"'`$\\]*'"'"
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ $line =~ ^$name=($bare|$quoted)$ ]] && continue
+    printf '%s\n' "$n"
+    return 0
+  done <"$file"
+}
+
 # Source KEY=value lines and export every key. A missing or unreadable file
-# is an error that names the file.
+# is an error that names the file, and one with a line of another form is an
+# error that names the line by its number, never by its text.
 bfs_source_env() {
-  local file=$1 remedy
+  local file=$1 remedy bad
   case $file in
     "$BFS_HOST_ENV") remedy="bootstrap.sh host creates it from an example; set its three values as in runbook step 9" ;;
-    "$BFS_SECRETS_DIR"/*) remedy="Write it as in runbook step 11 (owner root, mode 600). After the volume was lost, bfs-restore brings it back (runbook section 7, Restore C)" ;;
+    "$BFS_SECRETS_DIR/caddy.env") remedy="Write it as in runbook step 11 (owner root, mode 600). After the volume was lost, bfs-restore brings it back (runbook section 7, Restore C)" ;;
+    "$BFS_SECRETS_DIR"/*) remedy="Write it as in runbook step 11 (owner root, mode 600)" ;;
     *) remedy="bootstrap.sh host installs it; run that again" ;;
   esac
   [[ -r $file ]] || bfs_die "cannot read $file (missing, or wrong permissions). $remedy."
+  bad=$(_bfs_env_bad_line "$file")
+  [[ -z $bad ]] || bfs_die "line $bad of $file is not a plain NAME=value: no spaces around the =, and no \$, backquote or backslash in the value. The line is not shown here because it may hold a secret; correct it with an editor."
   set -a
   # shellcheck source=/dev/null
   . "$file"
@@ -195,6 +227,11 @@ bfs_caddy_env_problems() {
     printf '%s is missing\n' "$file"
     return 0
   fi
+  names=$(_bfs_env_bad_line "$file")
+  if [[ -n $names ]]; then
+    printf 'line %s of %s is not NAME=value\n' "$names" "$file"
+    return 0
+  fi
   names=$(grep -o '{env\.[A-Za-z0-9_]*}' /etc/caddy/Caddyfile 2>/dev/null | tr -d '{}' | cut -d. -f2 | sort -u) || true
   for name in $names; do
     (
@@ -211,12 +248,19 @@ bfs_caddy_env_problems() {
 # disk (/etc/bfs/healthchecks.env) on purpose, so that a run refused because
 # the volume is locked still reports why rather than going silent.
 bfs_ping_on_exit() {
-  local var=$1
+  local var=$1 bad
   if [[ -r $BFS_HC_ENV ]]; then
-    set -a
-    # shellcheck source=/dev/null
-    . "$BFS_HC_ENV"
-    set +a
+    # A ping URL lets anyone who has it silence or trip the check, so a line
+    # that cannot be read is counted, not shown.
+    bad=$(_bfs_env_bad_line "$BFS_HC_ENV")
+    if [[ -n $bad ]]; then
+      bfs_warn "line $bad of $BFS_HC_ENV is not NAME=https://..., so the file was not read and this run reports to no dead-man switch. Correct it with an editor."
+    else
+      set -a
+      # shellcheck source=/dev/null
+      . "$BFS_HC_ENV"
+      set +a
+    fi
   fi
   _bfs_hc_url=${!var:-}
   # BFS_NO_PING=1 runs a job without reporting, for retries whose

@@ -54,8 +54,10 @@ check_os() {
   . /etc/os-release
   [[ ${ID:-} == almalinux && ${VERSION_ID:-} == 10* ]] \
     || bfs_die "this script targets AlmaLinux 10; found ${PRETTY_NAME:-unknown}. Adjust it before using another OS."
-  [[ $(getenforce) == Enforcing ]] \
-    || bfs_warn "SELinux is $(getenforce), not Enforcing. Set SELINUX=enforcing in /etc/selinux/config, touch /.autorelabel and reboot before going on."
+  local selinux
+  selinux=$(getenforce 2>/dev/null) || selinux="not installed (no getenforce)"
+  [[ $selinux == Enforcing ]] \
+    || bfs_warn "SELinux is $selinux, not Enforcing. Set SELINUX=enforcing in /etc/selinux/config, touch /.autorelabel and reboot before going on."
 }
 
 install_packages() {

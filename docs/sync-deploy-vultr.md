@@ -506,6 +506,11 @@ the first one starts `caddy.env` again. For `restic init`:
 The backup commands refuse a `backup.env` that still holds an example value,
 and every job warns while its line in `healthchecks.env` does.
 
+Every line of these files is a plain `NAME=value`: no spaces around the `=`,
+no `export`, and a value with a space in it inside one pair of quotes. A
+command that meets another kind of line stops and names it by its number
+only, because the line may hold a secret and every message is recorded.
+
 ### Step 12. Install the server and create the accounts [BOX]
 
 ```bash
@@ -567,7 +572,9 @@ Healthchecks.io checks are green.
 **If a job fails:** its whole output is printed under `FAILED`, and the last
 lines say why and what to do. Fix that and run the one job again:
 `bfs-check-jobs backup`. A job that passes while its Healthchecks.io check
-stays grey has a wrong ping URL in `/etc/bfs/healthchecks.env`.
+stays grey did not get its ping out: its output then holds a warning that
+says so. Either the URL in `/etc/bfs/healthchecks.env` is wrong, or the box
+could not reach `hc-ping.com` (`curl -sI https://hc-ping.com`).
 
 ### Step 14. Connect the devices [YOU, PC]
 
@@ -1125,6 +1132,20 @@ partway and run again, the proxy in front of a release from before it asked
 about tokens, and the firewall check with the tunnel interface in the `drop`
 zone and with a second policy that accepts everything.
 
+Rehearsed there for the records and the failure guidance, with a release
+assembled from a real build's staged files: `bfs-unlock` with no `host.env`,
+with the example one and with a device that does not exist; `bfs-release
+install` with a wrong checksum, with a server that cannot start, and as an
+upgrade and a rollback whose closing health checks fail; `bfs-check-jobs`
+with jobs that pass and jobs that fail; the lines `bfs-account` records;
+`bfs-restore` without `backup.env`; `bfs-log` reading each of these back;
+and an install whose terminal goes away after the switch, which leaves the
+new release serving and a record that ends with the state and the status. On
+the PC: `vultr-provision.sh` against a stand-in `vultr-cli`, for the record
+file, the hidden key prompt with the output sent to a file, and Ctrl-C.
+systemd credentials needed a stand-in there, and Caddy, firewalld and restic
+were absent, so the messages about them were read, not provoked.
+
 First exercised on the real box: LUKS, SELinux enforcement, NetBird enrolment,
 certificate issuance, swap, systemd credentials, and B2.
 
@@ -1132,5 +1153,8 @@ Not yet exercised on the real box: the `bfs-vpn` policy beside a running
 NetBird client, `bfs-health` asking firewalld about it under SELinux
 enforcement, the storage key check against a real B2 key, `bfs-update-check`
 against the NetBird repository, and the bundled Pillow's libraries loading
-under SELinux enforcement. After the first deploy
-that brings them, run step 13 and the probes of steps 7 and 12 again.
+under SELinux enforcement. Also not yet exercised there: the journal record
+of each command and `bfs-log`, `bfs-check-jobs` against the six real units,
+the health checks that now close `bfs-unlock` and `bfs-release`, and the
+remedies printed for restic, LUKS, swap and Caddy failures. After the first
+deploy that brings them, run step 13 and the probes of steps 7 and 12 again.

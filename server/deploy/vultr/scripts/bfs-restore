@@ -115,7 +115,7 @@ while IFS= read -r id; do
     bfs_log "moved the current copy of $id to $aside"
   fi
   bfs_python backup.py restore "$data/$id" "$BFS_STATE/$id" \
-    || bfs_die "restoring account $id failed (message above), and $BFS_STATE/$id does not exist now. $HALFWAY"
+    || bfs_die "restoring account $id failed (message above). If $BFS_STATE/$id exists, it was not confirmed as written and is not to be trusted. $HALFWAY"
 done <<<"$ids"
 bfs_fail_hint="Every account holds the snapshot's copy and sync is STOPPED; only the step that message names is left."
 restorecon -RF "$BFS_STATE" 2>/dev/null || bfs_warn "restorecon failed; check SELinux labels if the server cannot start"

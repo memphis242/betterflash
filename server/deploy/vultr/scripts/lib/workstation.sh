@@ -17,8 +17,9 @@
 # public: a provisioning run names the instance and its public address.
 #   $BFS_DEPLOY_LOG_DIR, default ${XDG_STATE_HOME:-~/.local/state}/bfs-deploy
 #
-# In the child, BFS_RUN_LOG is the file, and BFS_RUN_TTY is 1 when a person
-# can see what the child prints.
+# In the child, BFS_RUN_LOG is the file. A prompt must go to /dev/tty, not to
+# either stream: both lead into the pipe, and from there to wherever the
+# caller sent this script's output.
 record_run() {
   local name=$1 dir log status
   shift
@@ -29,15 +30,16 @@ record_run() {
     printf '%s: warning: cannot write a log under %s, so this run is not recorded. Set BFS_DEPLOY_LOG_DIR to a directory of yours.\n' "$name" "$dir" >&2
     return 0
   fi
-  local tty=0
-  [[ ! -t 1 ]] || tty=1
   # The script decides its own exit status; nothing here may add to it. On
-  # Ctrl-C this shell waits for the script to end and then closes the record.
+  # Ctrl-C, or when the terminal goes away, this shell waits for the script
+  # to end and then closes the record.
   trap - ERR
-  trap : INT
+  trap : INT HUP
   set +e
   printf '%s started in %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PWD" "$0${*:+ $*}" >>"$log"
-  BFS_RUN_LOG=$log BFS_RUN_TTY=$tty "$0" "$@" 2>&1 | {
+  # Through bash by name: a script started as `bash build-release.sh` has no
+  # slash in $0, and would otherwise be looked for on PATH.
+  BFS_RUN_LOG=$log "$BASH" -- "$0" "$@" 2>&1 | {
     # Ctrl-C and a closed terminal end the script, not its record.
     trap '' INT HUP QUIT TERM
     # tee writes to the terminal through the descriptor it inherits, and to
