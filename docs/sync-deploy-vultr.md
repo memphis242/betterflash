@@ -97,7 +97,7 @@ restic's cache are on the volume.
 | **Region** | The nearest of ams, atl, blr, ewr, lax, lhr, mxp, nrt, ord, sea, sgp, syd | The data volume needs NVMe Block Storage, sold only in these (2026-12). `plan` confirms that your region also has the instance type. |
 | **Plan** | `vhp-1c-2gb-amd`: 1 vCPU, 2 GB, 50 GB, $12/month | Validating large images can briefly take several hundred MB. The $6 plan has 1 GB, which leaves too little beside the OS. |
 | **Data volume** | 20 GB NVMe, about $2/month | See `env/limits.conf` for how the space is budgeted. |
-| **Hostname** | `flashcards.<a domain you own>` | The DNS API key is account-wide: it can rewrite every domain that has API Access switched on. Switch it on for this domain only, and prefer a domain used for little else. |
+| **Hostname** | `flashcards.<a domain you own>` | The DNS API key on the box can rewrite every DNS record of this domain. Limit the key to this domain (below), and prefer a domain used for little else. |
 
 ### Accounts and credentials [YOU]
 
@@ -120,11 +120,18 @@ Put every credential in your password manager as you create it.
    a device token to get in. Step 7 closes that too, and is not optional on a
    shared network.
 3. **Domain on Porkbun**, using Porkbun's own nameservers. Turn on 2FA. Under
-   Account > API Access create an API key named `bfs-host`, and note the API
-   key (`pk1_...`) and the secret key (`sk1_...`, shown once). Then in Domain
-   Management > Details for this one domain, switch **API Access** on; leave
-   it off on every other domain. Put the domain's renewal date in your
-   calendar.
+   Account > API Access create an API key named `bfs-host` with these limits:
+
+   | Setting | Choose | Why |
+   |---|---|---|
+   | Permissions | **Custom**, with only DNS (`dns`) ticked; `read` is always included | Caddy only adds and removes the TXT record that proves the domain is yours. "Manage, but no purchases" could also change nameservers and mail. |
+   | Domains | The registered domain, such as `example.com`, not `flashcards.example.com` | The match is exact, and Porkbun checks the parent domain of a record. |
+   | IP addresses | Empty for now; step 11 sets the box's address | The box does not exist yet. |
+
+   Note the API key (`pk1_...`) and the secret key (`sk1_...`, shown once).
+   Then in Domain Management > Details for this one domain, switch **API
+   Access** on; leave it off on every other domain. Put the domain's renewal
+   date in your calendar.
 4. **Backblaze B2.** 2FA on. A **private** bucket with lifecycle "Keep prior
    versions for this number of days: 30". Then an application key for this
    bucket only that can list, read and upload, and nothing else. The web form
@@ -491,11 +498,19 @@ vi /etc/bfs/healthchecks.env        # the six ping URLs
 cd /root; umask 022
 ```
 
+Then run `curl -4 ifconfig.me` on the box, and enter the address it prints as
+the only allowed IP address of the `bfs-host` key (Porkbun > Account > API
+Access) **[YOU]**. The box has no IPv6. A rebuilt box has a new address:
+change it there too, or the certificate stops renewing.
+
 **Verify:** "created restic repository", and `ls -l /srv/bfs/secrets` shows
 every file as `-rw-------` root.
 
 **If it fails:** to correct a pasted Porkbun value, repeat both Porkbun lines:
-the first one starts `caddy.env` again. For `restic init`:
+the first one starts `caddy.env` again. If Caddy's journal later shows a
+Porkbun 403, its code names the limit to correct on the key:
+`IP_NOT_ALLOWED`, `DOMAIN_NOT_ALLOWED` or `INSUFFICIENT_SCOPE`. For
+`restic init`:
 
 | restic says | Meaning | Do |
 |---|---|---|
