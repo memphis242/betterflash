@@ -113,8 +113,15 @@ def save_master(rgba: np.ndarray, path: Path) -> None:
     assert ok, f"could not write {path}"
 
 
-def save_reference(master_png: Path, path: Path, size: int = MASTER_SIZE // 2) -> None:
-    """A reduced copy of the current mark, so the study folder can show it beside the candidates."""
+TILE_SIZE = 448  # the board's grid shows a mark at up to 224 px; twice that for high-density screens
+
+
+def save_reduced(master_png: Path, path: Path, size: int) -> None:
+    """A square master reduced to `size` pixels.
+
+    The board's grid uses reduced copies: a page holding every full-size master
+    at once is heavy enough to fail on a machine that is short of memory.
+    """
     image = cv2.imread(str(master_png), cv2.IMREAD_UNCHANGED)
     assert image is not None and image.ndim == 3 and image.shape[2] == 4, master_png
     rgba = image.astype(np.float32) / 255.0

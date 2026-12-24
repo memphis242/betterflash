@@ -7,7 +7,7 @@ from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 
 import common as c
-from curves import Anatomy, Spine, normals, ribbon, seam_exit
+from curves import Anatomy, Spine, lit_side, normals, ribbon, seam_exit
 from shapes import MASTER_SIZE, Layers, resample
 
 
@@ -16,17 +16,6 @@ def _field(rng: np.random.Generator, sigma_master: float) -> np.ndarray:
     noise = rng.standard_normal((c.WORK_SIZE, c.WORK_SIZE)).astype(np.float32)
     blurred = cv2.GaussianBlur(noise, (0, 0), sigma_master * c.SUPERSAMPLE)
     return blurred / blurred.std()
-
-
-def _lit_side(outline: np.ndarray) -> np.ndarray:
-    """0..1 along the silhouette: 0 facing the light (upper left), 1 facing away."""
-    tangent = np.roll(outline, -1, axis=0) - np.roll(outline, 1, axis=0)
-    tangent /= np.maximum(np.hypot(tangent[:, 0], tangent[:, 1]), 1e-9)[:, None]
-    normal = np.column_stack([tangent[:, 1], -tangent[:, 0]])
-    centre = outline.mean(axis=0)
-    outward = np.sign(((outline - centre) * normal).sum(axis=1).mean())
-    facing = (normal * outward) @ (np.float64([1.0, 1.0]) / np.sqrt(2.0))
-    return ndi.gaussian_filter1d(0.5 + 0.5 * facing, 12.0, mode="wrap")
 
 
 def _dashes(spine: Spine, rng: np.random.Generator, *, lanes: int, lane_gap: float, length: tuple[float, float],
@@ -111,7 +100,7 @@ def engraving(layers: Layers, anatomy: Anatomy, *, color: str, period: float = 1
 
     body = c.fill_mask([anatomy.outline])
     outline = resample(anatomy.outline, 2.0)
-    weight = 7.0 + 9.0 * _lit_side(outline)
+    weight = 7.0 + 9.0 * lit_side(outline)
     surface, context = c.new_mask_surface()
     for index in range(len(outline)):
         nxt = (index + 1) % len(outline)
@@ -167,7 +156,7 @@ def stipple(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 11,
         context.arc(x, y, radius, 0.0, 2.0 * np.pi)
         context.fill()
     outline = resample(anatomy.outline, 2.0)
-    weight = 5.5 + 5.0 * _lit_side(outline)
+    weight = 5.5 + 5.0 * lit_side(outline)
     for index in range(len(outline)):
         nxt = (index + 1) % len(outline)
         context.set_line_width(float(weight[index]))

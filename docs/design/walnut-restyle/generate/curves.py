@@ -129,6 +129,17 @@ def calm(spine: Spine, sigma_px: float, *, trim: tuple[int, int] = (0, 0)) -> Sp
     return Spine(points=points * (1.0 - weight) + smooth * weight, radius=even_radius)
 
 
+def lit_side(outline: np.ndarray) -> np.ndarray:
+    """0..1 along the silhouette: 0 facing the light (upper left), 1 facing away."""
+    tangent = np.roll(outline, -1, axis=0) - np.roll(outline, 1, axis=0)
+    tangent /= np.maximum(np.hypot(tangent[:, 0], tangent[:, 1]), 1e-9)[:, None]
+    normal = np.column_stack([tangent[:, 1], -tangent[:, 0]])
+    centre = outline.mean(axis=0)
+    outward = np.sign(((outline - centre) * normal).sum(axis=1).mean())
+    facing = (normal * outward) @ (np.float64([1.0, 1.0]) / np.sqrt(2.0))
+    return ndi.gaussian_filter1d(0.5 + 0.5 * facing, 12.0, mode="wrap")
+
+
 def seam_exit(anatomy: Anatomy) -> np.ndarray:
     """The short run that carries the seam out through the bottom dent of the silhouette."""
     trunk = anatomy.trunk

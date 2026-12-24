@@ -14,8 +14,9 @@ from scipy import ndimage as ndi
 from scipy.special import erf
 
 import common as c
-from curves import Anatomy, Spine, calm, normals, ribbon
-from shapes import MASTER_SIZE, Layers, resample
+from curves import Anatomy, Spine, calm, lit_side, normals, ribbon
+from flat import fold_fill, kernel_mask, shade_fill
+from shapes import MASTER_SIZE, Layers, contours, resample
 
 
 def paper_tooth(rng: np.random.Generator, *, fine: float = 0.9, coarse: float = 2.6) -> np.ndarray:
@@ -241,8 +242,8 @@ def _near(mask: np.ndarray, pixels: float) -> np.ndarray:
 FOLD_NAMES = ("left_prong", "right_prong", "trunk", "left_crease", "right_crease")
 
 
-def graphite_study(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 7) -> np.ndarray:
-    """A shaded pencil study: searched contour, dark folds, hatched form."""
+def _study(layers: Layers, anatomy: Anatomy, seed: int) -> np.ndarray:
+    """Pigment coverage of the shaded study: searched contour, dark folds, hatched form."""
     rng = np.random.default_rng(seed)
     tooth = paper_tooth(rng)
     sheet = Sheet(rng)
@@ -261,7 +262,134 @@ def graphite_study(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 
     for name in FOLD_NAMES:
         draw_fold(sheet, getattr(anatomy, name), width=14.0, pressure=0.92, fill=1.12)
     draw_outline(sheet, contour, width=23.0, pressure=0.86, wander=1.8)
+    return sheet.develop(tooth) * 0.94
+
+
+def graphite_study(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 7) -> np.ndarray:
+    """A shaded pencil study: searched contour, dark folds, hatched form."""
+    return c.layer(_study(layers, anatomy, seed), c.hex_color(color))
+
+
+def graphite_on_paper(layers: Layers, anatomy: Anatomy, *, paper: str, color: str, seed: int = 7) -> np.ndarray:
+    """The shaded study on a kernel-shaped piece of paper, so one file serves both theme canvases."""
+    # The paper reaches just past the contour line, so the line lies on it.
+    paper_shape = c.fill_mask(contours(_near(layers.body, 8.0), smooth=3.0))
+    return c.stack([
+        c.layer(paper_shape, c.hex_color(paper)),
+        c.layer(_study(layers, anatomy, seed), c.hex_color(color)),
+    ])
+
+
+def draw_weighted_outline(sheet: Sheet, outline: np.ndarray, emphasis: np.ndarray, *, width: float,
+                          pressure: float, wander: float, swing: float = 0.35,
+                          lengths: tuple[float, float] = (150.0, 380.0)) -> None:
+    """The contour with its weight following `emphasis` (0 lightest .. 1 heaviest at each outline point)."""
+    assert len(outline) == len(emphasis), (len(outline), len(emphasis))
+    spacing = 2.5
+    drifted = drift(outline, sheet.rng, amplitude=wander, wavelength=220.0, spacing=spacing, closed=True)
+    for stroke in split_strokes(np.column_stack([drifted, emphasis]), sheet.rng, spacing=spacing, lengths=lengths):
+        weight = 1.0 + swing * (2.0 * stroke[:, 2] - 1.0)
+        nudge = sheet.rng.normal(0.0, wander * 0.35, 2)
+        sheet.stroke(stroke[:, :2] + nudge, width=width * weight,
+                     pressure=pressure * sheet.rng.uniform(0.82, 1.0) * (0.8 + 0.2 * float(weight.mean())))
+
+
+def tonal_study(layers: Layers, anatomy: Anatomy, *, color: str, chalk: bool = False, seed: int = 11) -> np.ndarray:
+    """A fully toned drawing: in graphite the shadows are worked, in chalk (for a dark ground) the lights.
+
+    Either way the whole kernel carries tone, so it reads as a solid form and
+    not only as an outline. No highlight streaks are left or added.
+    """
+    rng = np.random.default_rng(seed)
+    tooth = paper_tooth(rng)
+    sheet = Sheet(rng)
+    contour = resample(anatomy.outline, 2.5)
+    away = lit_side(contour)
+    inner = _inset(layers.body, 8.0)
+    shade = np.minimum(_merge(layers.shade_to_edge, 7.0), inner)
+    # Each pass: area, stroke angle, spacing, stroke width, pressure range. The first
+    # is laid with the side of the lead: broad, faint and grainy.
+    if chalk:
+        ridges = inner * (1.0 - _near(layers.folds, 9.0))
+        lit = ridges * (1.0 - shade)
+        passes = (
+            (lit, -58.0, 24.0, 30.0, (0.20, 0.30)),
+            (ridges, -44.0, 17.0, 9.0, (0.28, 0.40)),
+            (lit, -52.0, 11.0, 10.0, (0.50, 0.68)),
+        )
+        emphasis = 1.0 - away
+    else:
+        passes = (
+            (shade, -58.0, 24.0, 30.0, (0.16, 0.26)),
+            (inner, -44.0, 22.0, 8.0, (0.18, 0.28)),
+            (shade, -52.0, 13.0, 9.5, (0.40, 0.56)),
+            (np.minimum(shade, _near(layers.folds, 52.0)), -16.0, 16.0, 9.0, (0.36, 0.48)),
+        )
+        emphasis = away
+    for mask, angle, spacing, width, pressures in passes:
+        for stroke in hatch(mask, rng, angle_deg=angle, spacing=spacing, min_length=24.0,
+                            max_length=(110.0, 230.0), overshoot=(-2.0, 10.0)):
+            sheet.stroke(stroke, width=width, pressure=rng.uniform(*pressures), lift=0.05)
+    if not chalk:
+        for name in FOLD_NAMES:
+            draw_fold(sheet, getattr(anatomy, name), width=14.0, pressure=0.94, fill=1.15)
+    draw_weighted_outline(sheet, contour, emphasis, width=20.0, pressure=0.9, wander=1.8)
     return c.layer(sheet.develop(tooth) * 0.94, c.hex_color(color))
+
+
+def bold_pencil(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 13) -> np.ndarray:
+    """The study redrawn with a blunt soft pencil, so that line and tone survive small sizes."""
+    rng = np.random.default_rng(seed)
+    # Drawn small and enlarged, so the paper's tooth looks coarse against the line.
+    tooth = paper_tooth(rng, fine=1.5, coarse=4.4)
+    sheet = Sheet(rng)
+    contour = resample(anatomy.outline, 2.5)
+    draw_outline(sheet, contour, width=20.0, pressure=0.32, wander=7.0, lengths=(240.0, 500.0))
+    shade_area = np.minimum(_merge(layers.shade_to_edge, 9.0), _inset(layers.body, 16.0))
+    for stroke in hatch(shade_area, rng, angle_deg=-52.0, spacing=30.0, min_length=40.0,
+                        max_length=(120.0, 240.0), overshoot=(-4.0, 12.0)):
+        sheet.stroke(stroke, width=17.0, pressure=rng.uniform(0.42, 0.60), lift=0.08)
+    for name in FOLD_NAMES:
+        fold = getattr(anatomy, name)
+        press_fold(sheet, fold, pressure=0.5, gain=0.4, floor=7.0, wander=4.0)
+        press_fold(sheet, fold, pressure=0.95, gain=0.45, floor=8.0)
+    draw_outline(sheet, contour, width=42.0, pressure=0.9, wander=2.6, lengths=(200.0, 460.0))
+    return c.layer(sheet.develop(tooth, soften=1.1, grain=0.13) * 0.95, c.hex_color(color))
+
+
+def pencil_over_tones(layers: Layers, anatomy: Anatomy, *, base: str, shade: str, line: str,
+                      seed: int = 19) -> np.ndarray:
+    """Flat kernel and shading fills with the contour and the folds drawn over them in pencil."""
+    rng = np.random.default_rng(seed)
+    tooth = paper_tooth(rng)
+    body = c.fill_mask([anatomy.outline])
+    shade_mask = shade_fill(layers, fold_fill(layers, anatomy, body), body)
+    sheet = Sheet(rng)
+    contour = resample(anatomy.outline, 2.5)
+    draw_outline(sheet, contour, width=11.0, pressure=0.30, wander=5.0, lengths=(220.0, 460.0))
+    for name in FOLD_NAMES:
+        draw_fold(sheet, getattr(anatomy, name), width=14.0, pressure=0.92, fill=1.12)
+    draw_outline(sheet, contour, width=22.0, pressure=0.86, wander=1.8)
+    return c.stack([
+        c.layer(body, c.hex_color(base)),
+        c.layer(shade_mask, c.hex_color(shade)),
+        c.layer(sheet.develop(tooth) * 0.95, c.hex_color(line)),
+    ])
+
+
+def shaded_kernel(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 20) -> np.ndarray:
+    """The solid kernel filled in with pencil: close hatching in two directions inside a firm contour."""
+    rng = np.random.default_rng(seed)
+    tooth = paper_tooth(rng)
+    sheet = Sheet(rng)
+    shape = cv2.resize(kernel_mask(anatomy), (MASTER_SIZE, MASTER_SIZE), interpolation=cv2.INTER_AREA)
+    for angle, spacing, pressures in ((-52.0, 9.0, (0.70, 0.95)), (-38.0, 12.0, (0.50, 0.75))):
+        for stroke in hatch(shape, rng, angle_deg=angle, spacing=spacing, min_length=10.0,
+                            max_length=(120.0, 260.0), overshoot=(-5.0, 4.0)):
+            sheet.stroke(stroke, width=12.0, pressure=rng.uniform(*pressures), landing=0.8, lift=0.4)
+    for loop in contours(shape, smooth=2.0):
+        draw_outline(sheet, resample(loop, 2.5), width=12.0, pressure=0.8, wander=1.4)
+    return c.layer(sheet.develop(tooth, grain=0.16) * 0.96, c.hex_color(color))
 
 
 def contour_sketch(layers: Layers, anatomy: Anatomy, *, color: str, seed: int = 21) -> np.ndarray:

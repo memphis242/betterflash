@@ -88,6 +88,18 @@
   .bar-note { margin: 0; min-width: 0; flex: 1 1 auto; color: var(--ink-muted); font-size: 12px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .status { color: var(--ink-muted); font-size: 12px; white-space: nowrap; }
+  .tabs { display: flex; flex: none; gap: 4px; }
+  .tab {
+    padding: 6px 12px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab:hover { background: var(--surface); }
+  .tab[aria-selected="true"] { border-color: var(--rule); background: var(--accent-soft); color: var(--ink); font-weight: 700; }
   .action {
     padding: 8px 12px;
     border: 1px solid var(--rule);
@@ -98,7 +110,7 @@
   }
   .action:hover { background: var(--accent-soft); }
   .action.primary { background: var(--action-fill); border-color: var(--action-fill); color: var(--action-ink); }
-  .round {
+  .icon-button {
     display: grid;
     place-items: center;
     flex: none;
@@ -110,7 +122,7 @@
     background: transparent;
     cursor: pointer;
   }
-  .round:hover { background: var(--accent-soft); }
+  .icon-button:hover { background: var(--accent-soft); }
   .glyph { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6;
     stroke-linecap: round; stroke-linejoin: round; }
 
@@ -118,12 +130,50 @@
   main { display: flex; min-width: 0; min-height: 0; }
   .board { flex: 1 1 0; min-width: 0; overflow: auto; overflow-anchor: none; padding: 16px 20px 20px; }
   .board.with-reopen { padding-right: 60px; }
-  .tiles {
+  .picks {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    margin-bottom: 12px;
     border-top: 1px solid var(--rule);
     border-left: 1px solid var(--rule);
   }
+  /* A pick is one button filling its cell; its checkbox sits over the button's lower right part,
+     under the name, so the cell stays usable when the board is narrow. */
+  .pick {
+    display: grid;
+    grid-template-columns: 82px minmax(0, 1fr);
+    grid-template-rows: 36px 36px;
+    min-width: 0;
+    border-right: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+  }
+  .pick.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .pick-open {
+    grid-area: 1 / 1 / 3 / 3;
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: start;
+    min-width: 0;
+    padding: 4px 12px 4px 8px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .pick-open:hover { background: var(--surface); }
+  .pick-open .tile-head { padding-top: 8px; }
+  .pick-open .tag { margin-left: auto; }
+  .sprite { display: block; flex: none; background-repeat: no-repeat; background-size: 340px 96px; }
+  .pick-art { width: 64px; height: 64px; background-position: -108px -16px; }
+  .pick .keep { grid-area: 2 / 2; align-self: center; justify-self: start; z-index: 1; font-size: 12px; }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    border-top: 1px solid var(--rule);
+    border-left: 1px solid var(--rule);
+  }
+  .tiles.first-round { grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); }
   .tile {
     display: flex;
     flex-direction: column;
@@ -145,8 +195,7 @@
   .tile-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .number { color: var(--ink-muted); }
   .name { min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .family {
-    margin-left: auto;
+  .tag {
     padding: 0 6px;
     border: 1px solid var(--rule);
     border-radius: 3px;
@@ -154,7 +203,9 @@
     font-size: 11px;
     white-space: nowrap;
   }
-  .tile-art { display: block; width: 100%; max-width: 250px; margin: 6px auto 0; aspect-ratio: 1; }
+  .tag.forward { border-color: var(--accent); color: var(--accent); }
+  .tile-foot .tag:last-child { margin-left: auto; }
+  .tile-art { display: block; width: 100%; max-width: 224px; margin: 6px auto 0; aspect-ratio: 1; }
   .tile-art img { display: block; width: 100%; height: 100%; }
   .mini { display: block; width: 156px; height: 48px; margin: 4px auto 0; overflow: hidden; }
   .mini img { display: block; width: 340px; height: 96px; max-width: none; margin: -24px 0 0 -184px; }
@@ -219,8 +270,22 @@
   .mock-cell::after { content: ""; position: absolute; right: 0; top: 12px; width: 1px; height: 40px; }
   .on-dark-canvas .mock-cell::after { background: var(--dark-rule); }
   .on-light-canvas .mock-cell::after { background: var(--light-rule); }
-  .mock-mark { width: 48px; height: 48px; background-repeat: no-repeat; background-size: 340px 96px;
-    background-position: -184px -24px; }
+  .mock-mark { width: 48px; height: 48px; background-position: -184px -24px; }
+  .lineage { display: flex; flex-wrap: wrap; gap: 10px; }
+  .parent {
+    display: grid;
+    grid-template-columns: 96px 96px;
+    gap: 1px;
+    padding: 0;
+    border: 1px solid var(--rule);
+    background: var(--rule);
+    text-align: left;
+    cursor: pointer;
+  }
+  .parent > span { display: block; }
+  .parent-art { width: 96px; height: 96px; background-position: 0 0; }
+  .parent-name { grid-column: 1 / -1; padding: 4px 8px; background: var(--surface); font-size: 12px; }
+  .parent:hover .parent-name { background: var(--accent-soft); }
   .mock-title { margin-left: 14px; font-size: 24px; font-weight: 700; }
   .mocks { border: 1px solid var(--rule); }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 16px 0 0; }
@@ -255,17 +320,24 @@
 <body>
 <header class="bar">
   <h1>Walnut restyle</h1>
-  <p class="bar-note" title="Each candidate is redrawn by script from the outlines of the current mark. No image model is involved.">10 candidates, redrawn by script from the current mark's own outlines</p>
+  <div class="tabs" role="tablist" aria-label="Rounds">
+    <button class="tab" role="tab" id="tab-2" type="button" data-round="2" aria-controls="board"
+            title="Ten variations on the three marks picked in round 1">Round 2</button>
+    <button class="tab" role="tab" id="tab-1" type="button" data-round="1" aria-controls="board"
+            title="The first ten candidates, and which of them went forward">Round 1</button>
+  </div>
+  <p class="bar-note" id="bar-note"></p>
   <span class="status" id="status" role="status" aria-live="polite"></span>
-  <button class="action primary" id="send" type="button" title="Hand the ticked candidates and your notes back for the next round">Copy shortlist</button>
-  <button class="round" id="theme" type="button">
+  <button class="action primary" id="send" type="button" title="Hand the ticked marks and your notes back for the next round">Copy shortlist</button>
+  <button class="icon-button" id="theme" type="button">
     <svg class="glyph for-dark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>
     <svg class="glyph for-light" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z"/></svg>
   </button>
 </header>
 
 <main>
-  <section class="board" id="board" aria-label="Candidates">
+  <section class="board" id="board" role="tabpanel">
+    <div class="picks" id="picks" aria-label="Marks picked in round 1"></div>
     <div class="tiles" id="tiles"></div>
   </section>
   <div class="grip" id="grip" role="separator" aria-orientation="vertical" aria-label="Resize the detail pane"
@@ -273,10 +345,10 @@
   <aside class="pane" id="pane" aria-label="Candidate details" hidden>
     <div class="pane-head">
       <h2 id="pane-title"></h2>
-      <button class="round" id="reset-width" type="button" title="Reset the pane to its default width" aria-label="Reset the pane to its default width" hidden>
+      <button class="icon-button" id="reset-width" type="button" title="Reset the pane to its default width" aria-label="Reset the pane to its default width" hidden>
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M20 6v12M7.5 12h9M10 9.5 7.5 12l2.5 2.5M14 9.5l2.5 2.5-2.5 2.5"/></svg>
       </button>
-      <button class="round" id="collapse" type="button" title="Collapse the detail pane" aria-label="Collapse the detail pane">
+      <button class="icon-button" id="collapse" type="button" title="Collapse the detail pane" aria-label="Collapse the detail pane">
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5"/></svg>
       </button>
     </div>
@@ -284,7 +356,7 @@
   </aside>
 </main>
 
-<button class="round reopen" id="reopen" type="button" title="Reopen the detail pane" aria-label="Reopen the detail pane" hidden>
+<button class="icon-button reopen" id="reopen" type="button" title="Reopen the detail pane" aria-label="Reopen the detail pane" hidden>
   <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6M11 6.5 5.5 12l5.5 5.5"/></svg>
 </button>
 
@@ -298,59 +370,105 @@
 <script>
 "use strict";
 
+// Round 1 is the first ten candidates; `picked` marks the three that went forward.
+// Round 2 is ten variations on those three; `from` names the marks each grew from.
 const CANDIDATES = Object.freeze([
-  { id: "00", slug: "00-current", name: "Current mark", family: "reference", themed: false, reference: true,
+  { id: "00", round: 1, folder: "", slug: "00-current", name: "Current mark", family: "reference", themed: false, reference: true,
     treatment: "The shipped mark: ivory sticker rim, dark outline, airbrushed highlights, saturated gold.",
     small: "Strong at every size.",
     asset: "Full color, raster." },
-  { id: "01", slug: "01-graphite-study", name: "Graphite study", family: "pencil", themed: true,
+  { id: "01", round: 1, folder: "", slug: "01-graphite-study", name: "Graphite study", family: "pencil", themed: true, picked: true,
     treatment: "Searched contour, folds worked dark, diagonal hatching over the shaded areas.",
     small: "Hatching thins to a haze below 48 px; contour and folds carry it to 32 px.",
     asset: "One pigment, tinted per theme (ivory on dark, graphite on light). Raster." },
-  { id: "02", slug: "02-contour-sketch", name: "Contour sketch", family: "pencil", themed: true,
+  { id: "02", round: 1, folder: "", slug: "02-contour-sketch", name: "Contour sketch", family: "pencil", themed: true,
     treatment: "Contour gone over twice, each fold pressed in as one stroke, two faint upper curves. No shading.",
     small: "The clearest pencil cut at 48 px; light at 16 to 24 px.",
     asset: "One pigment, tinted per theme. Raster." },
-  { id: "03", slug: "03-colored-pencil", name: "Colored pencil", family: "pencil", themed: false,
+  { id: "03", round: 1, folder: "", slug: "03-colored-pencil", name: "Colored pencil", family: "pencil", themed: false,
     treatment: "Ochre ground worked in three directions, sienna shading, umber folds and contour.",
     small: "Holds as a solid shape at every size; the stroke texture is gone by 32 px.",
     asset: "Full color, one file for both themes. Raster." },
-  { id: "04", slug: "04-solid-kernel", name: "Solid kernel", family: "simple", themed: true,
+  { id: "04", round: 1, folder: "", slug: "04-solid-kernel", name: "Solid kernel", family: "simple", themed: true, picked: true,
     treatment: "One flat tone. The seam, two creases and two upper curves are cut out of the silhouette.",
     small: "Seam and creases hold to 24 px; at 16 px only the split reads.",
     asset: "One color, any tint. Vector-ready." },
-  { id: "05", slug: "05-monoline", name: "Monoline", family: "simple", themed: true,
+  { id: "05", round: 1, folder: "", slug: "05-monoline", name: "Monoline", family: "simple", themed: true,
     treatment: "One even line weight: silhouette, seam, two creases, two upper curves. Sits with the app's line glyphs.",
     small: "About 1.3 px of line at 48 px; needs a heavier cut for 16 to 24 px.",
     asset: "One color, any tint. Vector-ready." },
-  { id: "06", slug: "06-two-halves", name: "Two halves", family: "simple", themed: true,
+  { id: "06", round: 1, folder: "", slug: "06-two-halves", name: "Two halves", family: "simple", themed: true,
     treatment: "Only the silhouette and the seam: two lobes facing each other.",
     small: "Reads at every size down to 16 px.",
     asset: "One color, any tint. Vector-ready." },
-  { id: "07", slug: "07-flat-tones", name: "Flat tones", family: "flat", themed: false,
+  { id: "07", round: 1, folder: "", slug: "07-flat-tones", name: "Flat tones", family: "flat", themed: false, picked: true,
     treatment: "The present drawing with the rim, outline and highlights removed: kernel, one shading tone, folds, in a muted palette.",
     small: "On a par with the current mark at every size.",
     asset: "Three flat colors, one file for both themes. Vector-ready." },
-  { id: "08", slug: "08-linocut", name: "Linocut", family: "print", themed: true,
+  { id: "08", round: 1, folder: "", slug: "08-linocut", name: "Linocut", family: "print", themed: true,
     treatment: "A one-block relief print: inked kernel, folds and lit ridges cut away, hand-cut edge, uneven ink.",
     small: "Holds like the solid kernel; the gouge marks are gone below 48 px.",
     asset: "One ink, tinted per theme. Raster." },
-  { id: "09", slug: "09-engraving", name: "Engraving", family: "print", themed: true,
+  { id: "09", round: 1, folder: "", slug: "09-engraving", name: "Engraving", family: "print", themed: true,
     treatment: "Parallel lines that swell with the shading and bend over each lobe, inside an incised contour. On dark the lines carry the light instead of the shadow.",
     small: "Lines merge into an even grey below 64 px; the folds still show at 32 px.",
     asset: "One ink, a separate drawing per theme. Raster." },
-  { id: "10", slug: "10-stipple", name: "Stipple", family: "print", themed: true,
+  { id: "10", round: 1, folder: "", slug: "10-stipple", name: "Stipple", family: "print", themed: true,
     treatment: "Pen dots spaced by tone, as in a specimen plate, inside a thin contour. On dark the dots carry the light.",
     small: "Dots merge below 64 px into a soft grey shape; the weakest of the ten when small.",
     asset: "One ink, a separate drawing per theme. Raster." },
+
+  { id: "11", round: 2, folder: "round-2/", slug: "11-tonal-study", name: "Tonal study", from: ["01"], themed: true,
+    treatment: "The whole kernel carries tone, where 01 is an outline with shaded edges. On the light canvas every lobe is hatched in graphite, cross-hatched beside the folds, and the contour is heavier on the shadow side. The dark canvas gets its own chalk drawing: the lit ridges are worked and the folds are left as bare ground.",
+    small: "On dark it reads as a toned shape with dark folds down to 32 px. On light it is paler, like 01.",
+    asset: "One pigment, a separate drawing per theme. Raster." },
+  { id: "12", round: 2, folder: "round-2/", slug: "12-graphite-on-paper", name: "Graphite on paper", from: ["01"], themed: false,
+    treatment: "The round 1 drawing unchanged, on a kernel-shaped piece of ivory paper. One file serves both themes, so the dark canvas needs no chalk version.",
+    small: "On dark it holds like a solid mark at every size. On light it is as pale as 01.",
+    asset: "Two colors, one file for both themes. Raster." },
+  { id: "13", round: 2, folder: "round-2/", slug: "13-bold-pencil", name: "Bold pencil", from: ["01"], themed: true,
+    treatment: "Redrawn with a blunt soft pencil: the contour nearly twice as heavy, each fold one pressed stroke, coarser hatching and paper grain.",
+    small: "About 1.6 px of contour at 48 px, against 0.9 px for 01. Holds to 32 px; thin at 16 to 24 px.",
+    asset: "One pigment, tinted per theme. Raster." },
+  { id: "14", round: 2, folder: "round-2/", slug: "14-bold-kernel", name: "Bold kernel", from: ["04"], themed: true,
+    treatment: "The seam and the two creases only, each cut about a third wider, corners eased. The two upper curves are gone.",
+    small: "The clearest of the solid marks: creases hold to 24 px, the split to 16 px.",
+    asset: "One color, any tint. Vector-ready." },
+  { id: "15", round: 2, folder: "round-2/", slug: "15-folded-kernel", name: "Folded kernel", from: ["04"], themed: true,
+    treatment: "Finer cuts and two more folds, one low on each lobe, for a surface closer to a brain.",
+    small: "Every fold shows at 48 px. The fine cuts close up from 24 px down, where it reads like 04.",
+    asset: "One color, any tint. Vector-ready." },
+  { id: "16", round: 2, folder: "round-2/", slug: "16-two-tones", name: "Two tones", from: ["07"], themed: false,
+    treatment: "The form shading removed: kernel and folds only, in the same two colors, with the forked seam kept.",
+    small: "Folds hold to 24 px; the kernel reads at every size.",
+    asset: "Two flat colors, one file for both themes. Vector-ready." },
+  { id: "17", round: 2, folder: "round-2/", slug: "17-cast-shade", name: "Cast shade", from: ["07"], themed: false,
+    treatment: "The shading redrawn as one shadow falling away from the upper left: along the near side of each fold and the far edge of the kernel. The traced shading, which ran around the whole rim, is gone.",
+    small: "The shade reads to 32 px, then merges into the kernel.",
+    asset: "Three flat colors, one file for both themes. Vector-ready." },
+  { id: "18", round: 2, folder: "round-2/", slug: "18-kraft", name: "Kraft tones", from: ["07"], themed: false,
+    treatment: "The same drawing in a greyer, paper-like palette, to test how little color the mark needs.",
+    small: "On a par with 07 at every size.",
+    asset: "Three flat colors, one file for both themes. Vector-ready." },
+  { id: "19", round: 2, folder: "round-2/", slug: "19-pencil-over-tones", name: "Pencil over tones", from: ["01", "07"], themed: false,
+    treatment: "The flat kernel and shading of 07, with its fold shapes replaced by the pencil contour and folds of 01, drawn in umber.",
+    small: "Holds like 07 at every size; the pencil texture is gone below 48 px.",
+    asset: "Full color, one file for both themes. Raster." },
+  { id: "20", round: 2, folder: "round-2/", slug: "20-shaded-kernel", name: "Shaded kernel", from: ["01", "04"], themed: true,
+    treatment: "The silhouette and cuts of 04 filled in with pencil: close hatching in two directions inside a firm contour.",
+    small: "Holds like 04 at every size; the stroke texture is gone by 32 px.",
+    asset: "One pigment, tinted per theme. Raster." },
 ]);
 
+const ROUNDS = Object.freeze([2, 1]);
 const LADDER = Object.freeze({ sizes: [96, 64, 48, 32, 24, 16], gap: 12 });
 const PANE = Object.freeze({ fallback: 520, min: 380, max: 760, step: 16 });
 const STORE = "walnut-restyle:";
 
 const byId = (id) => document.getElementById(id);
 const candidateById = new Map(CANDIDATES.map((candidate) => [candidate.id, candidate]));
+// Round 2 chooses among its ten variations and the three marks they grew from.
+const CHOOSABLE = Object.freeze(CANDIDATES.filter((candidate) => candidate.round === 2 || candidate.picked));
 
 function recall(key, fallback) {
   try {
@@ -366,16 +484,43 @@ function remember(key, value) {
 }
 
 const state = {
-  selected: recall("selected", null),
+  round: ROUNDS.includes(recall("round", 2)) ? recall("round", 2) : 2,
+  selected: { 1: recall("r1-selected", null), 2: recall("r2-selected", null) },
   paneOpen: recall("pane-open", false),
   paneWidth: recall("pane-width", PANE.fallback),
-  keep: new Set(recall("keep", [])),
-  notes: recall("notes", {}),
+  keep: new Set(recall("r2-keep", [])),
+  notes: recall("r2-notes", {}),
   queued: null,
 };
 
-function file(candidate, theme) {
+function fileName(candidate, theme) {
   return candidate.slug + (candidate.themed ? "-on-" + theme : "") + ".png";
+}
+
+function master(candidate, theme) {
+  return candidate.folder + fileName(candidate, theme);
+}
+
+function ladder(candidate, theme) {
+  return candidate.folder + "ladders/" + fileName(candidate, theme);
+}
+
+// The grid shows reduced copies, so the page never holds every full-size master at once.
+function tile(candidate, theme) {
+  return candidate.folder + "tiles/" + fileName(candidate, theme);
+}
+
+function label(candidate) {
+  return candidate.id + " " + candidate.name;
+}
+
+function shownInRound(candidate, round) {
+  return round === 2 ? CHOOSABLE.includes(candidate) : candidate.round === 1;
+}
+
+function lineage(candidate) {
+  const parents = candidate.from.map((id) => label(candidateById.get(id)));
+  return parents.length === 1 ? "Grown from " + parents[0] : "A cross of " + parents.join(" and ");
 }
 
 function element(tag, attributes, children) {
@@ -389,43 +534,88 @@ function element(tag, attributes, children) {
   return node;
 }
 
-function themedImages(candidate, folder, extra) {
+function themedImages(candidate, source, extra) {
   return ["dark", "light"].map((theme) => element("img", Object.assign({
-    class: "for-" + theme, src: folder + file(candidate, theme), alt: "", loading: "lazy", decoding: "async",
+    class: "for-" + theme, src: source(candidate, theme), alt: "", loading: "lazy", decoding: "async",
   }, extra || {})));
 }
 
-function buildTiles() {
-  const tiles = byId("tiles");
-  for (const candidate of CANDIDATES) {
-    const open = element("button", {
-      class: "tile-open", type: "button",
-      "aria-label": "Open details for " + candidate.id + " " + candidate.name,
-      title: candidate.treatment,
-    }, [
-      element("span", { class: "tile-head" }, [
-        element("span", { class: "number", text: candidate.id }),
-        element("span", { class: "name", text: candidate.name }),
-      ]),
-      element("span", { class: "tile-art" }, themedImages(candidate, "")),
-      element("span", { class: "mini", title: "Real sizes: 48, 32, 24 and 16 px" },
-        themedImages(candidate, "ladders/", { width: "340", height: "96" })),
-    ]);
-    open.addEventListener("click", () => select(candidate.id));
+// One size of the mark, shown from its ladder strip.
+function sprite(candidate, theme, className) {
+  const node = element("span", { class: "sprite " + className });
+  node.style.backgroundImage = "url('" + ladder(candidate, theme) + "')";
+  return node;
+}
 
-    const foot = element("div", { class: "tile-foot" });
-    if (candidate.reference) {
-      foot.append(element("span", { text: "for comparison" }));
-    } else {
-      const box = element("input", { type: "checkbox", "data-keep": candidate.id });
-      box.checked = state.keep.has(candidate.id);
-      box.addEventListener("change", () => setKeep(candidate.id, box.checked));
-      foot.append(element("label", { class: "keep", title: "Shortlist this candidate for the next round" },
-        [box, document.createTextNode("Take further")]));
-    }
-    foot.append(element("span", { class: "family", text: candidate.family, title: "Family of treatment" }));
-    tiles.append(element("article", { class: "tile", "data-tile": candidate.id }, [open, foot]));
+function keepControl(candidate) {
+  const box = element("input", { type: "checkbox", "data-keep": candidate.id });
+  box.checked = state.keep.has(candidate.id);
+  box.addEventListener("change", () => setKeep(candidate.id, box.checked));
+  return element("label", { class: "keep", title: "Keep this mark in the running for the next round" },
+    [box, document.createTextNode("Take further")]);
+}
+
+function tileHead(candidate) {
+  return element("span", { class: "tile-head" }, [
+    element("span", { class: "number", text: candidate.id }),
+    element("span", { class: "name", text: candidate.name }),
+  ]);
+}
+
+function buildTile(candidate) {
+  const open = element("button", {
+    class: "tile-open", type: "button", "aria-label": "Open details for " + label(candidate), title: candidate.treatment,
+  }, [
+    tileHead(candidate),
+    element("span", { class: "tile-art" }, themedImages(candidate, tile)),
+    element("span", { class: "mini", title: "Real sizes: 48, 32, 24 and 16 px" },
+      themedImages(candidate, ladder, { width: "340", height: "96" })),
+  ]);
+  open.addEventListener("click", () => select(candidate.id));
+
+  const foot = element("div", { class: "tile-foot" });
+  if (candidate.round === 2) {
+    foot.append(keepControl(candidate));
+    foot.append(element("span", {
+      class: "tag", title: lineage(candidate),
+      text: candidate.from.length === 1 ? "from " + candidate.from[0] : candidate.from.join(" + "),
+    }));
+  } else {
+    if (candidate.reference) foot.append(element("span", { text: "for comparison" }));
+    else if (candidate.picked) {
+      foot.append(element("span", { class: "tag forward", text: "went forward", title: "Picked in round 1 and varied in round 2" }));
+    } else foot.append(element("span", { text: "set aside" }));
+    foot.append(element("span", { class: "tag", text: candidate.family, title: "Family of treatment" }));
   }
+  return element("article", { class: "tile", "data-tile": candidate.id }, [open, foot]);
+}
+
+// A round 1 pick, shown small above the variations grown from it.
+function buildPick(candidate) {
+  const open = element("button", {
+    class: "pick-open", type: "button", "aria-label": "Open details for " + label(candidate), title: candidate.treatment,
+  }, [
+    ...["dark", "light"].map((theme) => sprite(candidate, theme, "pick-art for-" + theme)),
+    element("span", { class: "tile-head" }, [
+      element("span", { class: "number", text: candidate.id }),
+      element("span", { class: "name", text: candidate.name }),
+      element("span", { class: "tag", text: "round 1", title: "Picked in round 1" }),
+    ]),
+  ]);
+  open.addEventListener("click", () => select(candidate.id));
+  return element("article", { class: "pick", "data-tile": candidate.id }, [open, keepControl(candidate)]);
+}
+
+function buildBoard() {
+  const second = state.round === 2;
+  const picks = byId("picks");
+  const tiles = byId("tiles");
+  picks.replaceChildren();
+  tiles.replaceChildren();
+  picks.hidden = !second;
+  tiles.classList.toggle("first-round", !second);
+  if (second) picks.append(...CANDIDATES.filter((candidate) => candidate.picked).map(buildPick));
+  tiles.append(...CANDIDATES.filter((candidate) => candidate.round === state.round).map(buildTile));
 }
 
 function ladderOffsets() {
@@ -439,73 +629,88 @@ function ladderOffsets() {
 }
 
 function buildPane(candidate) {
-  byId("pane-title").textContent = candidate.id + " " + candidate.name;
+  byId("pane-title").textContent = label(candidate);
   const body = byId("pane-body");
   body.replaceChildren();
 
-  if (!candidate.reference) {
-    const box = element("input", { type: "checkbox", "data-keep": candidate.id });
-    box.checked = state.keep.has(candidate.id);
-    box.addEventListener("change", () => setKeep(candidate.id, box.checked));
-    body.append(element("label", { class: "keep" }, [box, document.createTextNode("Take further")]));
-
+  if (state.round === 2) {
+    body.append(keepControl(candidate));
     const note = element("textarea", { id: "note", rows: "3", placeholder: "What to keep, change or drop" });
     note.value = state.notes[candidate.id] || "";
     note.addEventListener("input", () => {
       if (note.value.trim()) state.notes[candidate.id] = note.value;
       else delete state.notes[candidate.id];
-      remember("notes", state.notes);
+      remember("r2-notes", state.notes);
       refreshStatus();
     });
     body.append(element("div", { class: "field" }, [
       element("label", { for: "note", text: "Note on " + candidate.id + " (sent with the shortlist)" }), note,
     ]));
+  } else if (!candidate.reference) {
+    body.append(element("p", { class: "caption",
+      text: candidate.picked ? "Went forward: varied in round 2." : "Set aside in round 1." }));
   }
 
   body.append(element("p", { class: "caption", text: "On the dark and the light canvas" }));
   body.append(element("div", { class: "pair" }, ["dark", "light"].map((theme) =>
     element("span", { class: "large on-" + theme + "-canvas" },
-      [element("img", { src: file(candidate, theme), alt: candidate.name + " on the " + theme + " canvas" })]))));
+      [element("img", { src: master(candidate, theme), alt: candidate.name + " on the " + theme + " canvas" })]))));
+
+  if (candidate.from) {
+    body.append(element("p", { class: "caption", text: lineage(candidate) }));
+    body.append(element("div", { class: "lineage" }, candidate.from.map((id) => {
+      const parent = candidateById.get(id);
+      const open = element("button", { class: "parent", type: "button", title: "Open details for " + label(parent) }, [
+        ...["dark", "light"].map((theme) =>
+          element("span", { class: "on-" + theme + "-canvas" }, [sprite(parent, theme, "parent-art")])),
+        element("span", { class: "parent-name", text: label(parent) }),
+      ]);
+      open.addEventListener("click", () => select(parent.id));
+      return open;
+    })));
+  }
 
   body.append(element("p", { class: "caption", text: "Real sizes, in px" }));
   const offsets = ladderOffsets();
   body.append(element("div", { class: "sizes" }, ["dark", "light"].map((theme) => {
-    const ladder = element("div", { class: "ladder" },
-      [element("img", { src: "ladders/" + file(candidate, theme), width: "340", height: "96", alt: "" })]);
+    const strip = element("div", { class: "ladder" },
+      [element("img", { src: ladder(candidate, theme), width: "340", height: "96", alt: "" })]);
     LADDER.sizes.forEach((size, index) => {
-      const label = element("span", { text: String(size) });
-      label.style.left = (offsets[index] + size / 2) + "px";
-      ladder.append(label);
+      const caption = element("span", { text: String(size) });
+      caption.style.left = (offsets[index] + size / 2) + "px";
+      strip.append(caption);
     });
-    return element("div", { class: "on-" + theme + "-canvas" }, [ladder]);
+    return element("div", { class: "on-" + theme + "-canvas" }, [strip]);
   })));
 
   body.append(element("p", { class: "caption", text: "In the app header, at 48 px" }));
-  body.append(element("div", { class: "mocks" }, ["dark", "light"].map((theme) => {
-    const mark = element("span", { class: "mock-mark" });
-    mark.style.backgroundImage = "url('ladders/" + file(candidate, theme) + "')";
-    return element("div", { class: "mock on-" + theme + "-canvas" }, [
-      element("span", { class: "mock-cell" }, [mark]),
+  body.append(element("div", { class: "mocks" }, ["dark", "light"].map((theme) =>
+    element("div", { class: "mock on-" + theme + "-canvas" }, [
+      element("span", { class: "mock-cell" }, [sprite(candidate, theme, "mock-mark")]),
       element("span", { class: "mock-title", text: "Review" }),
-    ]);
-  })));
+    ]))));
 
   body.append(element("dl", {}, [
-    element("dt", { text: "Treatment" }), element("dd", { text: candidate.treatment }),
+    element("dt", { text: candidate.round === 2 ? "What changed" : "Treatment" }), element("dd", { text: candidate.treatment }),
     element("dt", { text: "Small sizes" }), element("dd", { text: candidate.small }),
     element("dt", { text: "Asset" }), element("dd", { text: candidate.asset }),
   ]));
 }
 
+function selectedCandidate() {
+  const candidate = candidateById.get(state.selected[state.round]) || null;
+  return candidate && shownInRound(candidate, state.round) ? candidate : null;
+}
+
 function applyPane() {
-  const candidate = candidateById.get(state.selected) || null;
+  const candidate = selectedCandidate();
   const open = Boolean(candidate) && state.paneOpen;
   byId("pane").hidden = !open;
   byId("grip").hidden = !open;
   byId("reopen").hidden = open || !candidate;
   byId("board").classList.toggle("with-reopen", !open && Boolean(candidate));
   for (const tile of document.querySelectorAll("[data-tile]")) {
-    tile.classList.toggle("selected", open && tile.dataset.tile === state.selected);
+    tile.classList.toggle("selected", open && tile.dataset.tile === candidate.id);
   }
   if (!open) return;
   const width = Math.min(PANE.max, Math.max(PANE.min, Number(state.paneWidth) || PANE.fallback));
@@ -515,7 +720,8 @@ function applyPane() {
   byId("grip").setAttribute("aria-valuemax", String(PANE.max));
   byId("reset-width").hidden = width === PANE.fallback;
   buildPane(candidate);
-  revealTile(state.selected);
+  byId("pane").scrollTop = 0;
+  revealTile(candidate.id);
 }
 
 // Keep the picked tile in view by moving the board's own scroll position only.
@@ -531,9 +737,9 @@ function revealTile(id) {
 }
 
 function select(id) {
-  state.selected = id;
+  state.selected[state.round] = id;
   state.paneOpen = true;
-  remember("selected", id);
+  remember("r" + state.round + "-selected", id);
   remember("pane-open", true);
   applyPane();
 }
@@ -554,13 +760,40 @@ function setPaneWidth(width) {
 
 function setKeep(id, keep) {
   if (keep) state.keep.add(id); else state.keep.delete(id);
-  remember("keep", [...state.keep].sort());
+  remember("r2-keep", [...state.keep].sort());
   for (const box of document.querySelectorAll('[data-keep="' + id + '"]')) box.checked = keep;
   refreshStatus();
 }
 
+function applyRound() {
+  const second = state.round === 2;
+  for (const tab of document.querySelectorAll(".tab")) {
+    const active = Number(tab.dataset.round) === state.round;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  byId("board").setAttribute("aria-labelledby", "tab-" + state.round);
+  const note = byId("bar-note");
+  note.textContent = second
+    ? "Ten variations on the three marks picked in round 1"
+    : "Closed: 01, 04 and 07 went forward to round 2";
+  note.title = "Every mark is redrawn by script from the outlines of the current mark. No image model is involved.";
+  byId("status").hidden = !second;
+  byId("send").hidden = !second;
+  buildBoard();
+  byId("board").scrollTop = 0;
+  applyPane();
+  refreshStatus();
+}
+
+function setRound(round) {
+  state.round = round;
+  remember("round", round);
+  applyRound();
+}
+
 function shortlist() {
-  return CANDIDATES.filter((candidate) => !candidate.reference).map((candidate) => ({
+  return CHOOSABLE.map((candidate) => ({
     id: candidate.id,
     label: candidate.name,
     disposition: state.keep.has(candidate.id) ? "take-further" : "not-selected",
@@ -570,7 +803,7 @@ function shortlist() {
 
 function shortlistText(items) {
   const kept = items.filter((item) => item.disposition === "take-further");
-  const lines = ["Walnut restyle shortlist: take further " +
+  const lines = ["Walnut restyle, round 2 shortlist: take further " +
     (kept.length ? kept.map((item) => item.id + " " + item.label).join(", ") : "none") + "."];
   for (const item of items) {
     if (item.note) lines.push("- " + item.id + " " + item.label + " (" + item.disposition + "): " + item.note);
@@ -596,15 +829,15 @@ async function sendShortlist() {
   const items = shortlist();
   const kept = items.filter((item) => item.disposition === "take-further");
   if (!kept.length && !items.some((item) => item.note)) {
-    refreshStatus("Nothing to hand over yet: tick Take further on a candidate, or leave a note.");
+    refreshStatus("Nothing to hand over yet: tick Take further on a mark, or leave a note.");
     return;
   }
   const text = shortlistText(items);
   if (window.lavish && typeof window.lavish.queuePrompt === "function") {
     window.lavish.queuePrompt(
       text + "\nAccount for every candidate ID below before reporting back.",
-      { tag: "tracked-batch", text: "Shortlist: " + (kept.map((item) => item.id).join(", ") || "none"),
-        queueKey: "walnut-shortlist", data: { items } });
+      { tag: "tracked-batch", text: "Round 2 shortlist: " + (kept.map((item) => item.id).join(", ") || "none"),
+        queueKey: "walnut-shortlist-round-2", data: { items } });
     state.queued = signature(items);
     refreshStatus("Queued. Press Send to Agent in the review bar to hand it over.");
     return;
@@ -622,9 +855,9 @@ async function sendShortlist() {
 
 function applyThemeControl() {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  const label = "Switch to the " + next + " theme";
-  byId("theme").title = label;
-  byId("theme").setAttribute("aria-label", label);
+  const text = "Switch to the " + next + " theme";
+  byId("theme").title = text;
+  byId("theme").setAttribute("aria-label", text);
 }
 
 function wire() {
@@ -639,6 +872,19 @@ function wire() {
   byId("reopen").addEventListener("click", () => setPaneOpen(true));
   byId("reset-width").addEventListener("click", () => setPaneWidth(PANE.fallback));
   byId("manual-copy-close").addEventListener("click", () => byId("manual-copy").close());
+
+  const tabs = [...document.querySelectorAll(".tab")];
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => setRound(Number(tab.dataset.round)));
+    tab.addEventListener("keydown", (event) => {
+      const steps = { ArrowRight: 1, ArrowLeft: -1 };
+      if (!(event.key in steps)) return;
+      const next = tabs[(tabs.indexOf(tab) + steps[event.key] + tabs.length) % tabs.length];
+      setRound(Number(next.dataset.round));
+      next.focus();
+      event.preventDefault();
+    });
+  }
 
   const grip = byId("grip");
   grip.addEventListener("pointerdown", (event) => {
@@ -670,19 +916,18 @@ function wire() {
   });
 }
 
-buildTiles();
-wire();
-applyThemeControl();
 // A review host may attach its hand-over channel after this script runs.
 function nameHandOver() {
   const hosted = Boolean(window.lavish && typeof window.lavish.queuePrompt === "function");
   byId("send").textContent = hosted ? "Queue shortlist" : "Copy shortlist";
 }
+
+wire();
+applyThemeControl();
 nameHandOver();
 window.addEventListener("load", nameHandOver);
 setTimeout(nameHandOver, 1500);
-applyPane();
-refreshStatus();
+applyRound();
 </script>
 </body>
 </html>

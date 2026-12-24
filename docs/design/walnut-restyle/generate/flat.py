@@ -29,10 +29,13 @@ def _bridge(mask: np.ndarray, pixels: float) -> np.ndarray:
     return cv2.GaussianBlur(closed.astype(np.float32), (0, 0), 1.2)
 
 
-def flat_tones(layers: Layers, anatomy: Anatomy, *, base: str, shade: str, fold: str) -> np.ndarray:
-    """The present drawing as three flat fills: kernel, form shading, folds."""
-    body = c.fill_mask([anatomy.outline])
-    fold_mask = np.maximum(c.fill_mask(contours(layers.folds, smooth=1.5)), c.fill_mask([seam_exit(anatomy)])) * body
+def fold_fill(layers: Layers, anatomy: Anatomy, body: np.ndarray) -> np.ndarray:
+    """The traced folds, carried out through the bottom dent, at working resolution."""
+    return np.maximum(c.fill_mask(contours(layers.folds, smooth=1.5)), c.fill_mask([seam_exit(anatomy)])) * body
+
+
+def shade_fill(layers: Layers, fold_mask: np.ndarray, body: np.ndarray) -> np.ndarray:
+    """The form shading as clean flat shapes at working resolution."""
     shade_small = _bridge(layers.shade_to_edge, 9.0) > 0.5
     # Slivers of base tone stranded between shading, folds and the edge join the shading.
     folds_small = cv2.resize(fold_mask, layers.body.shape[::-1], interpolation=cv2.INTER_AREA) > 0.3
@@ -41,7 +44,43 @@ def flat_tones(layers: Layers, anatomy: Anatomy, *, base: str, shade: str, fold:
     sizes = ndi.sum(base_small, labels, index=range(1, count + 1))
     slivers = np.isin(labels, [i + 1 for i, size in enumerate(sizes) if size < 3000.0])
     shade_small = _bridge((shade_small | slivers).astype(np.float32), 4.0)
-    shade_mask = c.fill_mask(contours(shade_small, smooth=3.0, min_area=900.0)) * body
+    return c.fill_mask(contours(shade_small, smooth=3.0, min_area=900.0)) * body
+
+
+def flat_tones(layers: Layers, anatomy: Anatomy, *, base: str, shade: str, fold: str) -> np.ndarray:
+    """The present drawing as three flat fills: kernel, form shading, folds."""
+    body = c.fill_mask([anatomy.outline])
+    fold_mask = fold_fill(layers, anatomy, body)
+    shade_mask = shade_fill(layers, fold_mask, body)
+    return c.stack([
+        c.layer(body, c.hex_color(base)),
+        c.layer(shade_mask, c.hex_color(shade)),
+        c.layer(fold_mask, c.hex_color(fold)),
+    ])
+
+
+def two_tones(layers: Layers, anatomy: Anatomy, *, base: str, fold: str) -> np.ndarray:
+    """Kernel and folds only: the flat drawing without its form shading."""
+    body = c.fill_mask([anatomy.outline])
+    return c.stack([
+        c.layer(body, c.hex_color(base)),
+        c.layer(fold_fill(layers, anatomy, body), c.hex_color(fold)),
+    ])
+
+
+def cast_shade(layers: Layers, anatomy: Anatomy, *, base: str, shade: str, fold: str,
+               reach: float = 44.0) -> np.ndarray:
+    """Three flat fills with the shading redrawn as one shadow falling away from the upper left.
+
+    Every ridge is shaded where a step of `reach` pixels toward the lower right
+    leaves it: along the near side of each fold and the far edge of the kernel.
+    """
+    body = c.fill_mask([anatomy.outline])
+    fold_mask = fold_fill(layers, anatomy, body)
+    ridges = body * (1.0 - fold_mask)
+    steps = int(round(reach * c.SUPERSAMPLE / np.sqrt(2.0)))
+    off_ridge = cv2.dilate(1.0 - ridges, np.eye(steps, dtype=np.uint8), anchor=(0, 0))
+    shade_mask = _round_corners(ridges * off_ridge, 4.0) * ridges
     return c.stack([
         c.layer(body, c.hex_color(base)),
         c.layer(shade_mask, c.hex_color(shade)),
@@ -70,20 +109,56 @@ def _cut(spine: Spine, *, gain: float, floor: float, ease: tuple[float, float]) 
     return ribbon(spine.points, (spine.radius * gain + floor) * profile)
 
 
-def solid_kernel(layers: Layers, anatomy: Anatomy, *, color: str, seam_gap: float = 36.0) -> np.ndarray:
-    """One flat silhouette, split by the seam and cut by its main folds."""
+def _keep_apart(spine: Spine, other: Spine, clearance: float) -> Spine:
+    """The line pushed sideways wherever it comes within `clearance` pixels of another line."""
+    delta = spine.points[:, None, :] - other.points[None, :, :]
+    gaps = np.hypot(delta[..., 0], delta[..., 1])
+    rows = np.arange(len(gaps))
+    nearest = gaps.argmin(axis=1)
+    gap = gaps[rows, nearest]
+    away = delta[rows, nearest] / np.maximum(gap, 1e-9)[:, None]
+    pushed = spine.points + away * np.clip(clearance - gap, 0.0, None)[:, None]
+    return Spine(points=ndi.gaussian_filter1d(pushed, 14.0, axis=0, mode="nearest"), radius=spine.radius)
+
+
+def kernel_mask(anatomy: Anatomy, *, seam_gap: float = 36.0, mouth: float = 56.0,
+                crease: tuple[float, float] = (0.95, 7.0), swoosh: float = 12.0, low_swoosh: float = 0.0,
+                corner: float = 5.0) -> np.ndarray:
+    """The silhouette split by the seam and cut by its folds, at working resolution.
+
+    `crease` is (gain on each crease's own width, added half-width). `swoosh`
+    and `low_swoosh` are the half-widths of the upper and lower curves; 0
+    leaves them out.
+    """
     body = c.fill_mask([anatomy.outline])
     cuts = [
-        _seam_cut(anatomy, seam_gap, mouth=56.0),
-        _cut(calm(anatomy.left_crease, 44.0, trim=(0, 26)), gain=0.95, floor=7.0, ease=(40, 90)),
-        _cut(calm(anatomy.right_crease, 44.0), gain=0.95, floor=7.0, ease=(40, 40)),
-        _cut(calm(anatomy.left_swoosh, 30.0, trim=(34, 0)), gain=0.0, floor=12.0, ease=(22, 30)),
-        _cut(calm(anatomy.right_swoosh, 30.0), gain=0.0, floor=12.0, ease=(22, 30)),
+        _seam_cut(anatomy, seam_gap, mouth=mouth),
+        _cut(calm(anatomy.left_crease, 44.0, trim=(0, 26)), gain=crease[0], floor=crease[1], ease=(40, 90)),
+        _cut(calm(anatomy.right_crease, 44.0), gain=crease[0], floor=crease[1], ease=(40, 40)),
     ]
+    if swoosh > 0.0:
+        cuts += [
+            _cut(calm(anatomy.left_swoosh, 30.0, trim=(34, 0)), gain=0.0, floor=swoosh, ease=(22, 30)),
+            _cut(calm(anatomy.right_swoosh, 30.0), gain=0.0, floor=swoosh, ease=(22, 30)),
+        ]
+    if low_swoosh > 0.0:
+        # The lower-left curve runs close beside the crease; it is moved off far enough to leave kernel between.
+        left_crease = calm(anatomy.left_crease, 44.0, trim=(0, 26))
+        apart = float(left_crease.radius.max()) * crease[0] + crease[1] + low_swoosh + 46.0
+        left_low = _keep_apart(calm(anatomy.left_low_swoosh, 30.0, trim=(20, 70)), left_crease, apart)
+        cuts += [
+            _cut(left_low, gain=0.0, floor=low_swoosh, ease=(40, 60)),
+            _cut(calm(anatomy.right_low_swoosh, 30.0, trim=(8, 8)), gain=0.0, floor=low_swoosh, ease=(26, 26)),
+        ]
     cut_mask = np.zeros_like(body)
     for loop in cuts:
         cut_mask = np.maximum(cut_mask, c.fill_mask([loop]))
-    return c.layer(_round_corners(body * (1.0 - cut_mask), 5.0), c.hex_color(color))
+    return _round_corners(body * (1.0 - cut_mask), corner)
+
+
+def solid_kernel(layers: Layers, anatomy: Anatomy, *, color: str, **shape: float | tuple[float, float]) -> np.ndarray:
+    """One flat silhouette, split by the seam and cut by its main folds."""
+    return c.layer(kernel_mask(anatomy, **shape), c.hex_color(color))
 
 
 def two_halves(layers: Layers, anatomy: Anatomy, *, color: str, gap: float = 46.0) -> np.ndarray:

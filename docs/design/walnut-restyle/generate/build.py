@@ -2,8 +2,9 @@
 
 Usage: build.py [--master PNG] [--out DIR] [NAME_PREFIX ...]
 
-With no prefixes every candidate is rendered. One-color marks are written
-twice, tinted for the dark and for the light theme canvas.
+With no prefixes every candidate of both rounds is rendered. One-color marks
+are written twice, tinted for the dark and for the light theme canvas. The
+second round (11 to 20) is written to the round-2 folder.
 """
 from __future__ import annotations
 
@@ -29,14 +30,20 @@ FONTS_DIR = REPOSITORY / "packaging" / "fonts"
 
 # Inks for the one-color marks, by theme canvas.
 IVORY, GRAPHITE = "#efe4da", "#403b40"
+PAPER = "#f1e9dc"
 TAN, UMBER = "#d9bb91", "#6b4a31"
 LINE_ON_DARK, LINE_ON_LIGHT = "#f7eee8", "#322832"
 PRINT_ON_DARK, PRINT_ON_LIGHT = "#f3e8dc", "#33282f"
 
 Maker = Callable[[], np.ndarray]
+Table = dict[str, tuple[Maker, ...]]
+
+# The second round keeps the palettes of the marks it grew from.
+KERNEL_BASE, KERNEL_SHADE, KERNEL_FOLD = "#d3b285", "#b48d5f", "#4a3526"
+SECOND_ROUND_FOLDER = "round-2"
 
 
-def candidates(layers, lines) -> dict[str, tuple[Maker, ...]]:
+def first_round(layers, lines) -> Table:
     """Each candidate's renderer: one for a full-color mark, (on dark, on light) for a one-color mark."""
     return {
         "01-graphite-study": (
@@ -56,7 +63,7 @@ def candidates(layers, lines) -> dict[str, tuple[Maker, ...]]:
             lambda: flat.two_halves(layers, lines, color=TAN),
             lambda: flat.two_halves(layers, lines, color=UMBER)),
         "07-flat-tones": (
-            lambda: flat.flat_tones(layers, lines, base="#d3b285", shade="#b48d5f", fold="#4a3526"),),
+            lambda: flat.flat_tones(layers, lines, base=KERNEL_BASE, shade=KERNEL_SHADE, fold=KERNEL_FOLD),),
         "08-linocut": (
             lambda: prints.linocut(layers, lines, color="#f1e4d3"),
             lambda: prints.linocut(layers, lines, color="#3d2c24")),
@@ -67,6 +74,48 @@ def candidates(layers, lines) -> dict[str, tuple[Maker, ...]]:
             lambda: prints.stipple(layers, lines, color=PRINT_ON_DARK, scratchboard=True),
             lambda: prints.stipple(layers, lines, color=PRINT_ON_LIGHT)),
     }
+
+
+def second_round(layers, lines) -> Table:
+    """Ten variations on the three marks chosen from the first round: 01, 04 and 07."""
+    bold = dict(seam_gap=48.0, mouth=66.0, crease=(1.25, 11.0), swoosh=0.0, corner=10.0)
+    folded = dict(seam_gap=30.0, mouth=52.0, crease=(0.9, 6.0), swoosh=11.0, low_swoosh=10.0, corner=4.0)
+    return {
+        "11-tonal-study": (
+            lambda: pencil.tonal_study(layers, lines, color=IVORY, chalk=True),
+            lambda: pencil.tonal_study(layers, lines, color=GRAPHITE)),
+        "12-graphite-on-paper": (
+            lambda: pencil.graphite_on_paper(layers, lines, paper=PAPER, color=GRAPHITE),),
+        "13-bold-pencil": (
+            lambda: pencil.bold_pencil(layers, lines, color=IVORY),
+            lambda: pencil.bold_pencil(layers, lines, color=GRAPHITE)),
+        "14-bold-kernel": (
+            lambda: flat.solid_kernel(layers, lines, color=TAN, **bold),
+            lambda: flat.solid_kernel(layers, lines, color=UMBER, **bold)),
+        "15-folded-kernel": (
+            lambda: flat.solid_kernel(layers, lines, color=TAN, **folded),
+            lambda: flat.solid_kernel(layers, lines, color=UMBER, **folded)),
+        "16-two-tones": (
+            lambda: flat.two_tones(layers, lines, base=KERNEL_BASE, fold=KERNEL_FOLD),),
+        "17-cast-shade": (
+            lambda: flat.cast_shade(layers, lines, base=KERNEL_BASE, shade=KERNEL_SHADE, fold=KERNEL_FOLD),),
+        "18-kraft": (
+            lambda: flat.flat_tones(layers, lines, base="#c4b196", shade="#a08c72", fold="#41362e"),),
+        "19-pencil-over-tones": (
+            lambda: pencil.pencil_over_tones(layers, lines, base=KERNEL_BASE, shade=KERNEL_SHADE, line=KERNEL_FOLD),),
+        "20-shaded-kernel": (
+            lambda: pencil.shaded_kernel(layers, lines, color=TAN),
+            lambda: pencil.shaded_kernel(layers, lines, color=UMBER)),
+    }
+
+
+def render(name: str, makers: tuple[Maker, ...], folder: Path) -> None:
+    suffixes = ("",) if len(makers) == 1 else ("-on-dark", "-on-light")
+    for maker, suffix in zip(makers, suffixes, strict=True):
+        target = folder / f"{name}{suffix}.png"
+        c.save_master(maker(), target)
+        c.save_ladder(target, folder / "ladders" / target.name)
+        c.save_reduced(target, folder / "tiles" / target.name, c.TILE_SIZE)
 
 
 def main() -> int:
@@ -81,7 +130,11 @@ def main() -> int:
     except MasterError as error:
         print(error, file=sys.stderr)
         return 1
-    table = candidates(layers, anatomy(layers))
+    lines = anatomy(layers)
+    folders = {name: arguments.out for name in first_round(layers, lines)}
+    folders |= {name: arguments.out / SECOND_ROUND_FOLDER for name in second_round(layers, lines)}
+    table = first_round(layers, lines) | second_round(layers, lines)
+    assert len(table) == len(folders), "a candidate name is used in both rounds"
     chosen = [name for name in table if not arguments.names or name.startswith(tuple(arguments.names))]
     if not chosen:
         print(f"NO_CANDIDATE: nothing matches {arguments.names}; candidates are {', '.join(table)}.", file=sys.stderr)
@@ -92,16 +145,12 @@ def main() -> int:
     except FileNotFoundError as error:
         print(error, file=sys.stderr)
         return 1
-    c.save_reference(arguments.master, arguments.out / "00-current.png")
+    c.save_reduced(arguments.master, arguments.out / "00-current.png", c.MASTER_SIZE // 2)
     c.save_ladder(arguments.master, arguments.out / "ladders" / "00-current.png")
+    c.save_reduced(arguments.master, arguments.out / "tiles" / "00-current.png", c.TILE_SIZE)
     for name in chosen:
         started = time.monotonic()
-        makers = table[name]
-        suffixes = ("",) if len(makers) == 1 else ("-on-dark", "-on-light")
-        for maker, suffix in zip(makers, suffixes, strict=True):
-            target = arguments.out / f"{name}{suffix}.png"
-            c.save_master(maker(), target)
-            c.save_ladder(target, arguments.out / "ladders" / target.name)
+        render(name, table[name], folders[name])
         print(f"{name}: {time.monotonic() - started:.1f}s")
     return 0
 
