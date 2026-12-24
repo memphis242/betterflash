@@ -54,9 +54,13 @@ bfs_die() {
 }
 
 # Name the command that failed when `set -e` ends the script, instead of
-# leaving only a bare exit status behind, and say what to do about it.
+# leaving only a bare exit status behind, and say what to do about it. Only
+# the script's own shell speaks: a failure inside $(...) or ( ... ) either
+# ends the script through the command that holds it, which is then the one
+# named, or was allowed for and ends nothing.
 _bfs_on_err() {
   local status=$? line=$1 cmd=$2
+  (( BASH_SUBSHELL == 0 )) || return 0
   if [[ -z $bfs_fail_reason ]]; then
     bfs_fail_reason="stopped at line $line, where this command failed with status $status: $cmd. That command's own message is the line before this one.${bfs_fail_hint:+ $bfs_fail_hint}"
     printf '%s: %s\n' "$BFS_JOB" "$bfs_fail_reason" >&2

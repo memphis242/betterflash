@@ -9,7 +9,8 @@ first; nothing here is meant to be run on its own.
 | `scripts/build-release.sh` | PC | Build the release tarball |
 | `cloud-init.yaml` | box, first boot | Join NetBird, close the firewall |
 | `scripts/bootstrap.sh` | box | Install packages, accounts, units and scripts |
-| `scripts/bfs-*` | box | Unlock, deploy, accounts, backups, health |
+| `scripts/bfs-*` | box | Unlock, deploy, accounts, backups, health; `bfs-check-jobs` proves the scheduled ones, `bfs-log` reads back what any of them printed |
+| `scripts/lib/` | both | `common.sh` for the box scripts, `workstation.sh` for the two PC scripts: messages, and the record of each run |
 | `systemd/`, `caddy/`, `env/` | box | Units, proxy configuration, configuration templates |
 
 This repository is public. Filled-in copies of `cloud-init.yaml` and the

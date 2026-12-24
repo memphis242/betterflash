@@ -16,6 +16,12 @@ used here are in [`server/deploy/vultr`](../server/deploy/vultr/README.md).
 | **[PC]** | A command on your workstation, in this repository |
 | **[BOX]** | A command on the VPS as root, over `ssh root@bfs-host.netbird.cloud` |
 | **Verify** | A check that must pass before you move on |
+| **If it fails** | What to look at when a step or its check does not go as written |
+
+Every script here ends a failed run by saying what failed, what state it
+left, and what to run next. Every run is also recorded, so a session can be
+read again after its terminal is gone. [Section 9](#9-records-checks-and-troubleshooting)
+lists where each record is and what the usual failures mean.
 
 Placeholders: `flashcards.example.com` is the sync hostname, `100.x.y.z` the
 box's NetBird address, `203.0.113.10` its public IPv4, `<id>` a release id.
@@ -31,7 +37,7 @@ This repository is public: never commit real values.
 6. [Deploying a new version](#6-deploying-a-new-version)
 7. [Backups and restore](#7-backups-and-restore)
 8. [Secrets, devices and configuration](#8-secrets-devices-and-configuration)
-9. [Observability](#9-observability)
+9. [Records, checks and troubleshooting](#9-records-checks-and-troubleshooting)
 10. [What will bite](#10-what-will-bite)
 
 ## 1. Keeping this runbook true
@@ -198,6 +204,12 @@ server/deploy/vultr/scripts/vultr-provision.sh plan --region <region>
 
 Read-only. **Verify:** it ends with "All pre-checks passed".
 
+**If it fails:** each `FAIL` line says what to change. An authorization error
+means the key's Access Control does not list the address you have today
+(`curl -4 ifconfig.me`). "Error Reading in file" means `~/.vultr-cli.yaml` does
+not exist: `(umask 077; : > ~/.vultr-cli.yaml)`. The last line of every run
+names the file that recorded it.
+
 ### Step 3. The firewall group
 
 Step 6 creates the group `bfs` with exactly one rule that can never match real
@@ -214,9 +226,18 @@ server/deploy/vultr/scripts/build-release.sh
 It packs the server from the current commit, the deployment files, the Pillow
 wheel that `server/deploy/vultr/requirements.txt` pins by SHA-256, and a Caddy
 binary with the Porkbun DNS module, built from the versions pinned at the top
-of the script. Uncommitted changes are not included. **Verify:** it prints the
-tarball path under `/workspace/build/betterflash-releases/`, its sha256, and
-the command that checks the copy on the box. Keep that output for step 8.
+of the script. Uncommitted changes are not included. Fetching the wheel and
+building Caddy take a few minutes and print nothing meanwhile. **Verify:** it
+prints the tarball path under `/workspace/build/betterflash-releases/`, its
+sha256, and the commands for the box with the release id and the sha256
+filled in. Step 8 uses them.
+
+**If it fails:** the message names the stage, and for the Caddy build it shows
+the end of `caddy-build-<id>.log`, which is beside the tarball. A build
+changes nothing outside its output directory, so run it again. The output is
+also in the run's record, should the terminal be gone
+(`ls -t ~/.local/state/bfs-deploy/build-release-* | head -1`), and
+`sha256sum <tarball>` prints the sha256 again.
 
 ### Step 5. NetBird setup key and user-data [YOU, PC]
 
@@ -244,14 +265,29 @@ server/deploy/vultr/scripts/vultr-provision.sh apply --region <region> \
 
 It repeats the checks and asks before each billable item: the instance
 (`bfs-host`, AlmaLinux 10, no auto backups, IPv6 or VPC) and the volume
-(`bfs-data`). It never deletes anything. If it is interrupted, its message
-says how to resume.
+(`bfs-data`). It never deletes anything. If it stops or is interrupted, its
+message says what exists and how to resume; running the same `apply` again
+also says so.
 
 **Verify:** it ends with "All verification checks passed". Note the public
-IPv4. Within five minutes `bfs-host` appears on NetBird's Peers page. If not,
-open the instance's View Console, log in as root with the password on its
-Overview page and read `/root/netbird-up.log`. The usual cause is a mistyped or
-expired key: create another and run `netbird up --setup-key <key>` there.
+IPv4. Within five minutes `bfs-host` appears on NetBird's Peers page.
+
+**If the peer does not appear:** open the instance's View Console and log in
+as root with the password on its Overview page (the console assumes a US
+keyboard). Then, in this order:
+
+1. `cloud-init status --long`. `status: running` means first boot is still at
+   work: wait. `error` names the step that failed, and
+   `/var/log/cloud-init-output.log` holds what it printed.
+2. `command -v netbird`. No answer means the package did not install, usually
+   because the box had no network yet:
+   `dnf -y install netbird; netbird service install; netbird service start`,
+   then the command of the next line.
+3. `cat /root/netbird-up.log`. The usual cause is a mistyped, expired or
+   already used key: create another and run `netbird up --setup-key <key>`.
+
+Whatever first boot managed, the Vultr firewall group keeps the public side
+closed, and step 8 rebuilds the host firewall and checks it.
 
 ### Step 7. Reach the box over NetBird, close the loop [YOU, PC]
 
@@ -270,6 +306,15 @@ expired key: create another and run `netbird up --setup-key <key>` there.
    firewall-cmd --get-active-zones      # public interface in drop, wt0 in trusted
    firewall-cmd --info-policy=bfs-vpn   # target REJECT, services https ssh
    ```
+
+   **If `ssh` does not connect:** `netbird status` on the PC must say
+   `Connected`, and `netbird status -d` must list `bfs-host`; a peer that
+   waits for approval is not reachable. Try the address in place of the name.
+   `Permission denied (publickey)` means ssh offers another key than the one
+   `apply` was given: `ssh -i ~/.ssh/id_ed25519 root@100.x.y.z`. **If a check
+   prints something else:** `cloud-init status --long` names a failed step
+   (step 6 has the remedies), and step 8 rebuilds the firewall and the SSH
+   settings and stops with the difference if they do not take.
 
 3. **[PC]** Probe the public address. Both must **time out**:
 
@@ -319,6 +364,15 @@ core dumps, has updates that carry a security advisory installed daily without
 automatic reboots, and installs the commands, units and Caddy. It warns that
 `host.env` and `healthchecks.env` need editing; steps 9 and 11 do that.
 
+**If it fails:** `sha256sum` answering `FAILED` means the copy is damaged or
+is another file: `scp` it again. `bootstrap.sh host` announces each stage, so
+when it stops it has said where; its last message names the command that
+failed and what to check. Fix that and run the same line again. After the
+`reboot`, reconnect in about a minute; nothing needs unlocking yet.
+
+From here on, whatever a `bfs-*` command or `bootstrap.sh` prints is kept in
+the journal, and `bfs-log` reads it back (section 9).
+
 **Verify:**
 
 ```bash
@@ -358,6 +412,11 @@ wipefs -n /dev/vdb      # must print nothing
 holds an existing collection, and formatting destroys it. Go to section 7,
 Restore C.
 
+**If `lsblk` shows no 20 GB disk,** the volume is not attached. Vultr's
+Block Storage page shows whether `bfs-data` is attached to `bfs-host`, and
+attaches it. With an API key at hand, `vultr-provision.sh verify` prints the
+command instead.
+
 ```bash
 cryptsetup luksFormat --type luks2 /dev/vdb      # type YES, then the passphrase twice
 uuid=$(cryptsetup luksUUID /dev/vdb); echo "$uuid"
@@ -393,6 +452,12 @@ the passphrase from it:
 bfs-lock && bfs-unlock --no-start
 ```
 
+**If it fails:** `bfs-unlock` and `bootstrap.sh volume` skip what is already
+done, so fix what the last message names and run the same command again.
+`bfs-unlock` refuses a `host.env` whose `BFS_LUKS_DEVICE` is still the
+example, and says how to find the UUID. `No key available with this
+passphrase` is a mistyped passphrase; nothing is lost by trying again.
+
 ### Step 10. Point the hostname at the box [YOU]
 
 Porkbun > Domain Management > Details > DNS Records: **type A**, host
@@ -402,6 +467,13 @@ serves nothing else, delete the parking records Porkbun added by default (the
 `ALIAS` and `*` `CNAME` to `pixie.porkbun.com`).
 
 **Verify [PC]:** `dig +short flashcards.example.com` prints exactly `100.x.y.z`.
+
+**If it prints nothing,** ask a public resolver:
+`dig +short flashcards.example.com @1.1.1.1`. An answer there means the record
+is right and your own resolver drops private addresses (section 10); the box
+asks public resolvers, so go on, and allow the domain in that resolver before
+step 14. No answer there either: check the host field and that the domain
+uses Porkbun's nameservers, and wait out the TTL.
 
 ### Step 11. Write the secrets [BOX]
 
@@ -421,6 +493,18 @@ cd /root; umask 022
 
 **Verify:** "created restic repository", and `ls -l /srv/bfs/secrets` shows
 every file as `-rw-------` root.
+
+**If it fails:** to correct a pasted Porkbun value, repeat both Porkbun lines:
+the first one starts `caddy.env` again. For `restic init`:
+
+| restic says | Meaning | Do |
+|---|---|---|
+| `config file already exists` | This bucket path already holds a repository | Nothing, if you are repeating this step. Otherwise choose another path in `RESTIC_REPOSITORY`. |
+| an access, signature or `InvalidAccessKeyId` error | The keyID, the applicationKey or the endpoint is not this bucket's | Compare `backup.env` with the bucket's details in the B2 console, where the endpoint is shown. |
+| `no such host`, a timeout | The endpoint is mistyped, or the box has no route out | `curl -sI https://api.backblazeb2.com` |
+
+The backup commands refuse a `backup.env` that still holds an example value,
+and every job warns while its line in `healthchecks.env` does.
 
 ### Step 12. Install the server and create the accounts [BOX]
 
@@ -449,9 +533,18 @@ costs nothing.
 curl https://flashcards.example.com/health      # {"ok":true}
 ```
 
-The certificate can take a minute on first start. If it does not arrive, read
-`journalctl -u caddy`. The usual causes are API Access left off for the
-domain, a mistyped key, or a typo in `BFS_HOSTNAME`.
+`bfs-release install` waits for the first certificate, which takes a minute
+or two, and ends with the health checks. **If it fails:**
+
+- Before it switches anything it says "Nothing was switched": fix what it
+  names and run the same line again.
+- If the checks at its end fail, the release is installed and each line says
+  what to look at. On a new box that is nearly always the proxy: read
+  `journalctl -u caddy -n 50`. The usual causes are API Access left off for
+  the domain, a mistyped key in `caddy.env`, or a typo in `BFS_HOSTNAME`.
+  Correct it, `systemctl restart caddy`, and `bfs-health` confirms.
+- If `curl` from the PC fails while `bfs-health` on the box passes, the fault
+  is between the two: section 9 lists what each `curl` error means.
 
 **Verify [PC]:** repeat the probe of step 7 now that Caddy is listening. Both
 `nc` commands against the public address must still time out.
@@ -459,16 +552,22 @@ domain, a mistyped key, or a typo in `BFS_HOSTNAME`.
 ### Step 13. Prove every scheduled job [BOX]
 
 ```bash
-for job in bfs-backup bfs-backup-verify bfs-restore-drill bfs-cert-check bfs-update-check; do
-  systemctl start $job && journalctl -u $job -n 4 --no-pager -o cat
-done
-bfs-health
+bfs-check-jobs
 ```
 
-**Verify:** the drill prints `restore OK: 2 account(s) verified and served`,
-the weekly check ends with `the storage key can only read and upload`, the
-update check prints `nothing overdue`, `bfs-health` prints
-`all checks passed`, and all six Healthchecks.io checks are green.
+It starts each job through its unit, as the timers do, and prints one line
+for each. The weekly check and the drill read from B2 and take a few minutes.
+
+**Verify:** it ends with `all 6 job(s) passed`. The drill's line reads
+`restore OK: 2 account(s) verified and served`, the weekly check's ends with
+`the storage key can only read and upload`, the update check's says
+`nothing overdue`, the health check's `all checks passed`, and all six
+Healthchecks.io checks are green.
+
+**If a job fails:** its whole output is printed under `FAILED`, and the last
+lines say why and what to do. Fix that and run the one job again:
+`bfs-check-jobs backup`. A job that passes while its Healthchecks.io check
+stays grey has a wrong ping URL in `/etc/bfs/healthchecks.env`.
 
 ### Step 14. Connect the devices [YOU, PC]
 
@@ -502,6 +601,11 @@ unset BETTERFLASH_SYNC_TOKEN
 one review per review. Syncing again changes nothing. It also works on mobile
 data with Wi-Fi off.
 
+**If a device does not sync:** the app's error carries a code and, when the
+server refused the request, a request ID. Section 9 lists what the usual ones
+mean, starting with the three checks that tell a device, VPN, DNS or server
+fault apart.
+
 **Then, the real collection.**
 
 1. Export a fresh backup of the PC collection.
@@ -527,6 +631,10 @@ Reconnect after about a minute and run `bfs-unlock`. **Verify:** it ends with
 `sync is up`. Also log in once through Vultr's View Console: it is the way in
 when NetBird is down.
 
+**If it fails:** section 5 covers every way `bfs-unlock` stops. If SSH does
+not come back within a few minutes, use the View Console and run
+`netbird status` there.
+
 ## 5. Unlock after a reboot
 
 After any reboot, including Vultr maintenance, sync is down until you unlock
@@ -544,6 +652,17 @@ backup. If the box was down on a Sunday or the 1st, also start
 If NetBird is down, use View Console, log in as root and run `bfs-unlock`
 there. Never store the passphrase on the box.
 
+**If it fails:** `bfs-unlock` skips what is already done, so after any of
+these, fix it and run `bfs-unlock` again.
+
+| It says | Meaning | Do |
+|---|---|---|
+| `No key available with this passphrase` | The passphrase was mistyped | Try again. In the View Console the keyboard is a US one, so a passphrase typed on another layout comes out different. |
+| `... does not exist` for the device | The volume is not attached, or `BFS_LUKS_DEVICE` is wrong | The Block Storage page in Vultr; `lsblk -o NAME,SIZE,FSTYPE,UUID` against `/etc/bfs/host.env` |
+| `mounting it at /srv/bfs failed` | The filesystem is damaged | Change nothing. The message gives the read-only checks; then section 7. |
+| `bfs-sync did not answer within 60s` | The server does not start | `journalctl -u bfs-sync -n 50`; after a deploy, `bfs-release rollback` |
+| `the checks above fail` | Unlocked and started, but a device could not sync | Each line names its own remedy; `bfs-health` shows them again |
+
 LUKS protects a detached volume, a leaked snapshot and a discarded disk. It
 does not protect a running, unlocked machine from its host.
 
@@ -556,8 +675,8 @@ server/deploy/vultr/scripts/build-release.sh
 scp /workspace/build/betterflash-releases/bfs-release-<id>.tar.gz root@bfs-host.netbird.cloud:/root/
 ```
 
-**[BOX]** Check the copy with the line `build-release.sh` printed; it must
-answer `OK` before anything is unpacked.
+**[BOX]** `build-release.sh` prints these four lines with the id and the
+sha256 filled in. The first must answer `OK` before anything is unpacked.
 
 ```bash
 echo '<sha256>  /root/bfs-release-<id>.tar.gz' | sha256sum -c -
@@ -574,8 +693,27 @@ for a few seconds, if the service account's home directory has to change. If
 it stops partway, fix what it names and run it again. `install`
 refuses a tarball that does not match the sha256, checks that the new code
 starts on this box, pauses sync, snapshots every account, switches and waits
-for health. **Verify:** `release <id> is live`, and `/health` answers from the
-PC.
+for health, then runs the health checks. **Verify:** `release <id> is live`,
+then `all checks passed`, and `/health` answers from the PC.
+
+**If it fails:**
+
+| Where it stops | State | Do |
+|---|---|---|
+| `sha256sum` answers `FAILED` | Nothing was unpacked | `scp` the tarball again |
+| `bootstrap.sh host` | The old release still serves | Fix what its last message names and run it again |
+| `install`, saying "Nothing was switched" | The old release still serves; sync was restarted if it had been paused | Fix what it names and run the same line again |
+| `install`, after `is now the live one` | The new release is live but does not answer | `bfs-release rollback` |
+| The health checks at the end | The new release is live and answers on the box | Lines about caddy, the certificate, DNS, NetBird or the firewall are not about the release: fix what they name. Lines about `bfs-sync`: `bfs-release rollback`. |
+| The SSH session drops | The command ended with the session, and sync was restarted | Reconnect. `bfs-log release -n 40` shows how far it came and the state it left; then run the same line again. If it answers `is already live`, the switch had happened: `bfs-health` confirms. |
+
+A failed `install` or `rollback` ends with a line that names the live release
+and says whether `bfs-sync` runs.
+
+When the new release has served for a few days, remove what the previous
+deploy left on the boot disk: `rm -rf /root/rel/<old id>
+/root/bfs-release-<old id>.tar.gz`. `rollback` does not need them; installing
+that release again would need the tarball, which the workstation still has.
 
 If the protocol version changed, sync every device first, then upgrade the
 server and all devices together. Older clients are refused, not corrupted.
@@ -677,6 +815,14 @@ accounts to `/srv/bfs/backup/replaced-<time>`. After the check above:
 `systemctl start bfs.target && bfs-health`. Delete the `replaced-` directory
 once you are sure; it takes space.
 
+**If it stops:** its last message says whether live data was touched. Until
+it prints `stopping sync and replacing the accounts`, nothing was, and sync
+still runs. After that line sync is stopped, and every copy it replaced is
+kept under `/srv/bfs/backup/replaced-<time>`: fix what it names and run
+`bfs-restore` again, with the same snapshot or another, and do not start sync
+in between. A failure of restic itself comes with its usual causes. The whole
+session is in `bfs-log restore`.
+
 **Only the registry is lost or damaged** (`accounts.json`): run
 `bfs-restore --registry-only`. It leaves account data alone and restarts sync.
 Tokens go back to how they were at the backup, so every token you revoked
@@ -723,6 +869,9 @@ affected.
 bfs-release install /root/bfs-release-<id>.tar.gz <sha256>    # Caddy cannot start yet
 bfs-restore                                          # brings back accounts, registry and caddy.env
 ```
+
+Here `install` ends with failed health checks that name caddy and its
+missing `caddy.env`. That is expected: the restore brings the file back.
 
 Device tokens are as they were at that backup: the ones still in use stay
 valid, and every token you revoked since then is valid again. While sync is
@@ -801,31 +950,116 @@ copy of it, and the paper copies of the passphrase. **Verify:**
 in `bootstrap.sh`, the `dns` block in the Caddyfile and the variables in
 `caddy.env`.
 
-## 9. Observability
+## 9. Records, checks and troubleshooting
+
+### What is recorded, and where
+
+| What | Where | Read it with |
+|---|---|---|
+| Each run of `vultr-provision.sh` and `build-release.sh` **[PC]** | One private file for each run under `~/.local/state/bfs-deploy/`, every line with its UTC time. The run's last line names the file. | `ls -lt ~/.local/state/bfs-deploy \| head` |
+| The Caddy build of a release **[PC]** | `caddy-build-<id>.log` beside the tarball | |
+| First boot **[BOX]** | `/var/log/cloud-init-output.log`, `/root/netbird-up.log` | `cloud-init status --long` |
+| Every `bfs-*` command and `bootstrap.sh`, typed or started by a timer **[BOX]** | The journal, under the command's name. A typed command has a line for who started it and one for how it ended. | `bfs-log` |
+| Account and token changes **[BOX]** | The journal: the names and the start of the token's digest, never the token | `bfs-log account` |
+| The server and the proxy **[BOX]** | The journal | `journalctl -u bfs-sync -u caddy` |
+| Each request **[BOX]** | `/srv/bfs/state/logs/sync.log` and its numbered archives, on the encrypted volume | `grep <request id> /srv/bfs/state/logs/sync.log*` |
+| Installed updates **[BOX]** | `dnf history`, `journalctl -u dnf-automatic` | |
+| Alerts | Healthchecks.io keeps every ping of a check, with the text the job sent | |
+
+`bfs-log` takes command names, then any `journalctl` option:
+
+```bash
+bfs-log                              # everything, oldest first
+bfs-log release unlock --since -2d   # two commands, the last two days
+bfs-log backup -n 200                # the end of the backup job's record
+bfs-log -f                           # follow what runs now
+```
+
+The journal is on the boot disk, readable by root, and keeps its newest
+500 MB, which is years of these lines. It does not survive the instance. To
+keep a session on the workstation **[PC]**:
+
+```bash
+(umask 077; ssh root@bfs-host.netbird.cloud bfs-log --since today --no-pager \
+  > ~/.local/state/bfs-deploy/box-$(date +%F).log)
+```
+
+Not recorded: what you type between the scripts, such as the `cryptsetup`
+lines of step 9 and the secrets of step 11. The shell history on the box
+holds those commands, and a value typed at `read -rs` is in neither. Do not
+record these steps with `script` or a terminal logger: it would keep the
+device tokens that `bfs-account` prints and every key an editor shows.
+
+### Scheduled checks
 
 | Check | Fails when |
 |---|---|
-| `bfs-health` (5 min) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, the server fails on loopback or through Caddy, a request without a device token is not refused, DNS or the NetBird address changed, or a disk is 85% full |
+| `bfs-health` (5 min) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, no release is installed, the server fails on loopback or through Caddy, a request without a device token is not refused, `host.env` holds an example value, DNS or the NetBird address changed, or a disk is 85% full |
 | `bfs-backup` | an account fails verification, or the upload fails |
 | `bfs-verify` | pruning or the repository check fails, or the B2 key on the box can do more than read and upload |
 | `bfs-drill` | a restored account fails verification, or the server cannot start on it |
 | `bfs-cert` | the certificate does not verify, or has under 21 days left |
 | `bfs-updates` | an update has stayed pending too long, a reboot or a service restart is due, or a newer Caddy or Pillow is released (section 6, Host updates) |
 
-A job that stops running looks like silence, and silence also alerts. The alert
-text says what failed. Then:
+A job that stops running looks like silence, and silence also alerts. The
+alert text says what failed and what to run, and ends with the `bfs-log`
+command that shows the whole run.
+
+### When something fails
+
+Start with the last lines the failing command printed: they name what
+failed, the state it left, and the next step. Then, on the box:
 
 ```bash
-bfs-health                                   # everything wrong right now
-journalctl -u bfs-sync -u caddy -n 50
-tail /srv/bfs/state/logs/sync.log            # find the request ID the app shows
+bfs-health                # every layer, each failure with what to look at
+bfs-log <command> -n 200  # the whole run, also one a timer started
+bfs-check-jobs            # start every scheduled job now; a failing one prints its output
 ```
+
+**A device or `curl` cannot reach the server.** Three checks on the PC tell
+the layers apart:
+
+```bash
+netbird status                                     # Connected, or the VPN is the fault
+dig +short flashcards.example.com                  # 100.x.y.z, or DNS is
+curl -sS https://flashcards.example.com/health     # {"ok":true}, or read the error below
+```
+
+| `curl` or the app says | Meaning | Do |
+|---|---|---|
+| `Could not resolve host` | No DNS answer on this network | `dig +short flashcards.example.com @1.1.1.1`. An answer there: your resolver drops private addresses (section 10). None: the record (step 10), or a lapsed domain. |
+| A timeout, `Connection refused`, `No route to host` | Nothing listens on the box's NetBird address, or the VPN does not reach it | On the box, `bfs-health`. Most often the volume is locked after a reboot (section 5). Otherwise Caddy is down, or `BFS_BIND_IP` no longer matches. |
+| `SSL certificate problem`, `tlsv1 alert internal error` | Caddy has no valid certificate for the name | `journalctl -u caddy -n 50`: API Access off for the domain, a wrong key in `caddy.env`, a wrong `BFS_HOSTNAME`. Then `systemctl restart caddy`. |
+| `502` | Caddy runs, the server does not. A backup or a deploy pauses it for a few seconds. | If it lasts: `journalctl -u bfs-sync -n 50`; after a deploy, `bfs-release rollback` |
+| `401`, `UNAUTHORIZED` | The token is not in the registry | `bfs-account list`; the token was mistyped, or the device revoked. Revoke the device and add it again for a new token. |
+| `CLIENT_UPGRADE_REQUIRED` | The app and the server are from versions that do not match | Section 6: upgrade the server and every device together |
+| `INVALID_CURSOR` | The device is ahead of the server, as after a restore | Section 7, "Read this before restoring". Never clear the device's data to get past it. |
+| `COLLECTION_MISMATCH` | This collection first synced with another account, for example `rehearsal` | Use the token of that account. A collection cannot change accounts (section 7, "Rebuild from a device"). |
+| `SERVER_BUSY`, `ACCOUNT_BUSY`, `429`, `503` | The server is busy with other requests of this account | Wait and retry. If it lasts minutes: `bfs-health`. |
+| `STORAGE_FULL`, a quota error | The volume or the account's limit is full | `bfs-health` shows the disks; the limits are in `/etc/bfs/limits.conf` ([sync-operations.md](sync-operations.md)) |
+| Any other error with a request ID | The server refused this one request | `grep <request id> /srv/bfs/state/logs/sync.log*`; the codes are in [sync-operations.md](sync-operations.md) |
 
 Each log record of a request names its `client`, the peer's NetBird address,
 and, once the token is accepted, `token`: the first 12 characters that
 `bfs-account list` prints after `sha256:`. A burst of rejected requests is
 therefore traceable to one peer or one device
 ([sync-operations.md](sync-operations.md)).
+
+**`ssh` cannot reach the box.**
+
+| It says | Do |
+|---|---|
+| `Could not resolve hostname`, or it hangs | `netbird status` on the PC. Try `ssh root@100.x.y.z`. If the box is off the VPN: View Console, `netbird status`, `systemctl restart netbird`. |
+| `Permission denied (publickey)` | Name the key: `ssh -i ~/.ssh/id_ed25519 root@...`. If the key is lost: View Console, and add a new public key to `/root/.ssh/authorized_keys`. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | Expected only after the box was rebuilt: `ssh-keygen -R bfs-host.netbird.cloud`. Otherwise stop and find out why. |
+
+**An alert arrived.** Its text is the job's last message. `bfs-health`
+alerts say everything that is wrong at once; the others name one failure and
+the command that retries the job. **A check went silent:** the box is down or
+was rebooted and waits for `bfs-unlock`, or the timer is off
+(`systemctl list-timers 'bfs-*'`; `bootstrap.sh host` enables them again), or
+the ping URL in `/etc/bfs/healthchecks.env` is wrong, which the job says in
+its record.
 
 To check the Caddy configuration by hand:
 

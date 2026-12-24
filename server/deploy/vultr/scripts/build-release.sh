@@ -84,6 +84,7 @@ cp -a "$work/src/server/deploy/vultr" "$stage/deploy"
 # installed. pip only fetches; it refuses a file whose hash is not in the pin.
 pin="$work/src/$PILLOW_PIN"
 [[ -f $pin ]] || die "commit $commit has no $PILLOW_PIN"
+log "fetching the pinned Pillow wheel"
 python3 -m pip download --isolated --disable-pip-version-check --no-cache-dir --quiet \
   --index-url https://pypi.org/simple --no-deps --require-hashes --only-binary=:all: \
   --implementation cp --python-version "$BOX_PYTHON" --abi "cp${BOX_PYTHON/./}" --platform "$BOX_PLATFORM" \
@@ -106,9 +107,9 @@ unpacked=$(find "$work/pillow" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C
   || die "$pillow_wheel unpacks to '$unpacked', not PIL, pillow.libs and its dist-info; look at the wheel before changing this check"
 cp -a "$work/pillow/PIL" "$work/pillow/pillow.libs" "$work/pillow/pillow-$pillow_version.dist-info" "$stage/server/"
 
-log "caddy $CADDY_VERSION with ${CADDY_MODULE##*/} (a few minutes; nothing is printed meanwhile)"
 # One log for each build, beside its tarball. Its end is shown on a failure.
 caddy_log="$out/caddy-build-$id.log"
+log "building caddy $CADDY_VERSION with ${CADDY_MODULE##*/}: a few minutes, longer on a slow link. Follow it with: tail -f $caddy_log"
 caddy_failed() {
   printf 'build-release: the end of %s:\n' "$caddy_log" >&2
   tail -n 15 "$caddy_log" | sed 's/^/    /' >&2
