@@ -8,11 +8,13 @@
 #                         start a catch-up backup
 #   bfs-unlock --no-start unlock and mount only (for restores and maintenance)
 #
-# Idempotent: each step is skipped when already done.
+# Idempotent: each step is skipped when already done, so after any failure the
+# remedy is to fix what the message names and run it again.
 set -Eeuo pipefail
 BFS_JOB=bfs-unlock
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 start=1
 case ${1:-} in
@@ -22,22 +24,28 @@ case ${1:-} in
 esac
 
 bfs_require_root
+bfs_fail_hint="Nothing is harmed by a stop here. Fix what that message names and run bfs-unlock again: it skips what is already done."
 bfs_source_env "$BFS_HOST_ENV"
-: "${BFS_LUKS_DEVICE:?$BFS_HOST_ENV must set BFS_LUKS_DEVICE (for example /dev/disk/by-uuid/<luks uuid>)}"
+# Checked on every run, also when the volume is already open, so that a
+# host.env nobody edited is found now and not after the next reboot.
+readonly FIND_VOLUME="lsblk -o NAME,SIZE,FSTYPE,UUID (the crypto_LUKS line of the 20 GB disk)"
+[[ -n ${BFS_LUKS_DEVICE:-} && $BFS_LUKS_DEVICE != */00000000-0000-0000-0000-000000000000 ]] \
+  || bfs_die "$BFS_HOST_ENV does not name the encrypted volume: BFS_LUKS_DEVICE is ${BFS_LUKS_DEVICE:-unset}. Set it to /dev/disk/by-uuid/<uuid>, with the UUID from: $FIND_VOLUME. See runbook step 9."
 
 if [[ -e /dev/mapper/$BFS_MAPPER ]]; then
   bfs_log "/dev/mapper/$BFS_MAPPER is already open"
 else
-  [[ -e $BFS_LUKS_DEVICE ]] || bfs_die "$BFS_LUKS_DEVICE does not exist. Is the Block Storage volume attached? Check the Vultr panel (Storage) and lsblk."
+  [[ -e $BFS_LUKS_DEVICE ]] || bfs_die "$BFS_LUKS_DEVICE does not exist. Either the Block Storage volume is not attached to this instance (Vultr panel > Storage; lsblk then shows no 20 GB disk), or BFS_LUKS_DEVICE in $BFS_HOST_ENV has the wrong UUID. Compare it with: $FIND_VOLUME"
   bfs_log "opening $BFS_LUKS_DEVICE (type the LUKS passphrase)"
   cryptsetup open "$BFS_LUKS_DEVICE" "$BFS_MAPPER" \
-    || bfs_die "cryptsetup open failed (wrong passphrase, or see the message above). Retry bfs-unlock."
+    || bfs_die "cryptsetup open failed (its message is above). \"No key available\" means the passphrase was wrong: run bfs-unlock again. Vultr's web console assumes a US keyboard, so a passphrase typed there on another layout comes out different; over SSH it does not."
 fi
 
 if bfs_is_unlocked; then
   bfs_log "$BFS_MOUNT is already mounted"
 else
-  mount -o nodev,nosuid,noexec "/dev/mapper/$BFS_MAPPER" "$BFS_MOUNT"
+  mount -o nodev,nosuid,noexec "/dev/mapper/$BFS_MAPPER" "$BFS_MOUNT" \
+    || bfs_die "the volume opened, but mounting it at $BFS_MOUNT failed (mount's message is above). On a new volume this means mkfs.ext4 has not run yet (runbook step 9). On one that holds data, change nothing: look at it read-only with e2fsck -n /dev/mapper/$BFS_MAPPER and at dmesg | tail, and restore from backup if it is damaged (runbook section 7)."
   bfs_log "mounted $BFS_MOUNT"
 fi
 
@@ -45,7 +53,8 @@ if [[ -f $BFS_SWAPFILE ]]; then
   if swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null; then
     bfs_log "swap already on"
   else
-    swapon "$BFS_SWAPFILE"
+    swapon "$BFS_SWAPFILE" \
+      || bfs_die "swapon $BFS_SWAPFILE failed (its message is above). \"Permission denied\" is a missing SELinux label: restorecon -v $BFS_SWAPFILE, then run bfs-unlock again. Anything else: run the live release's deploy/scripts/bootstrap.sh volume, which rebuilds the file's label and header."
     bfs_log "swap on"
   fi
 else
@@ -60,17 +69,16 @@ fi
 
 (( start )) || { bfs_log "unlocked; services not started (--no-start)"; exit 0; }
 
+[[ -e $BFS_CURRENT/server/main.py ]] \
+  || bfs_die "the volume is unlocked, but no release is installed, so there is nothing to start. Install one: bfs-release install <tarball> <sha256> (runbook step 12)"
 systemctl start bfs.target
 bfs_log "started bfs.target; waiting for the sync server"
-bfs_wait_sync || bfs_die "bfs-sync did not answer within 60s: journalctl -u bfs-sync -n 50"
+bfs_wait_sync || bfs_die "the volume is unlocked, but bfs-sync did not answer within 60s. Its reason: journalctl -u bfs-sync -n 50. Then: systemctl restart bfs-sync, and bfs-health"
 
-# Check health before the catch-up backup, which briefly stops sync. Caddy may
-# need a moment, so retry quietly and then run once with reporting.
-for _ in $(seq 1 12); do
-  BFS_NO_PING=1 bfs-health >/dev/null 2>&1 && break
-  sleep 5
-done
-bfs-health || bfs_die "unlocked and started, but bfs-health reports problems (above)"
+# Check health before the catch-up backup, which briefly stops sync.
+bfs_log "checking the whole path; a proxy that just started can take a minute or two"
+bfs_settled_health \
+  || bfs_die "the volume is unlocked and the services were started, but the checks above fail, so devices may not be able to sync. Each line says what to look at; when it is fixed, bfs-health confirms it. No catch-up backup was started: systemctl start bfs-backup"
 
 # A backup whose time fell inside the locked window failed and reported it.
 systemctl start --no-block bfs-backup.service

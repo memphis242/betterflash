@@ -4,11 +4,10 @@
 # /usr/local/lib/bfs/common.sh and every bfs-* script sources it. It defines
 # the host layout in one place, so a path changed here changes everywhere.
 #
-# Callers set BFS_JOB (the name used in messages) and, for timer jobs,
-# BFS_UNIT (the systemd unit whose journal holds the full log) before
+# Callers set BFS_JOB (the name used in messages and in the journal) before
 # sourcing this file, and run under `set -Eeuo pipefail`.
 
-# ---- Layout (docs/sync-deploy-vultr.md, "The layout on the box") ---------
+# ---- Layout (docs/sync-deploy-vultr.md, section 2) -----------------------
 # Constants used by the scripts that source this file, not by it.
 # shellcheck disable=SC2034
 readonly BFS_MOUNT=/srv/bfs                  # LUKS volume mount point
@@ -37,6 +36,9 @@ export RESTIC_CACHE_DIR=/srv/bfs/restic-cache
 : "${BFS_JOB:?set BFS_JOB before sourcing common.sh}"
 bfs_fail_reason=""
 bfs_ok_summary=""
+# What to do after a failure that no message anticipated. A script sets it as
+# it goes, to say what state it would leave behind if it stopped right there.
+bfs_fail_hint=""
 _bfs_hc_url=""
 
 bfs_log() { printf '%s: %s\n' "$BFS_JOB" "$*"; }
@@ -52,15 +54,60 @@ bfs_die() {
 }
 
 # Name the command that failed when `set -e` ends the script, instead of
-# leaving only a bare exit status behind.
+# leaving only a bare exit status behind, and say what to do about it.
 _bfs_on_err() {
   local status=$? line=$1 cmd=$2
   if [[ -z $bfs_fail_reason ]]; then
-    bfs_fail_reason="command failed with status $status at line $line: $cmd"
+    bfs_fail_reason="stopped at line $line, where this command failed with status $status: $cmd. That command's own message is the line before this one.${bfs_fail_hint:+ $bfs_fail_hint}"
     printf '%s: %s\n' "$BFS_JOB" "$bfs_fail_reason" >&2
   fi
 }
 trap '_bfs_on_err "$LINENO" "$BASH_COMMAND"' ERR
+
+# Keep what a run at a terminal prints in the journal as well, under the job's
+# name, so the session can be read again later: bfs-log. Call it right after
+# sourcing this file, with the script's arguments.
+#
+# The script runs once more as a child whose two output streams pass, merged
+# and in order, through tee: one copy to this terminal, one to the journal.
+# Input still comes from the terminal, so prompts work. A passphrase is never
+# typed into the recorded stream, and no recorded script prints a secret.
+#
+# Nothing is done for a run that systemd started, which is in the journal
+# already, or for a bfs command started by another, which is part of that
+# one's record.
+bfs_record_session() {
+  [[ -z ${BFS_RECORDED:-} && -z ${JOURNAL_STREAM:-} ]] || return 0
+  if [[ ! -S /run/systemd/journal/stdout ]] || ! command -v systemd-cat >/dev/null; then
+    bfs_warn "the journal is not available, so this run is not recorded"
+    return 0
+  fi
+  local since status who
+  since=$(date '+%F %T')
+  who="${SUDO_USER:-$(id -un)}${SSH_CONNECTION:+ from ${SSH_CONNECTION%% *}}"
+  # The script decides its own exit status; the trap and errexit of this
+  # outer shell must not turn it into a second message. On Ctrl-C this shell
+  # waits for the script to end and then closes the record.
+  trap - ERR
+  trap : INT
+  set +e
+  printf 'started by %s: %s\n' "$who" "$0${*:+ $*}" | systemd-cat -t "$BFS_JOB"
+  BFS_RECORDED=$BFS_JOB "$0" "$@" 2>&1 | {
+    # Ctrl-C and a dropped connection end the script, not its record.
+    trap '' INT HUP QUIT TERM
+    # tee writes to the terminal through the descriptor it inherits, and to
+    # the journal through a pipe. -p: a journal that stops reading never
+    # stops what the terminal shows.
+    tee -p /dev/fd/4 4>&1 >&3 | systemd-cat -t "$BFS_JOB"
+  } 3>&1
+  status=${PIPESTATUS[0]}
+  printf 'finished with status %s\n' "$status" | systemd-cat -t "$BFS_JOB"
+  if (( status != 0 )); then
+    printf '%s: this run is recorded. Read it again with: bfs-log %s --since "%s"\n' \
+      "$BFS_JOB" "${BFS_JOB#bfs-}" "$since" >&2
+  fi
+  exit "$status"
+}
 
 bfs_require_root() {
   [[ $EUID -eq 0 ]] || bfs_die "must run as root; reconnect as root over NetBird and rerun $0"
@@ -82,8 +129,13 @@ bfs_require_unlocked() {
 # Source KEY=value lines and export every key. A missing or unreadable file
 # is an error that names the file.
 bfs_source_env() {
-  local file=$1
-  [[ -r $file ]] || bfs_die "cannot read $file (missing, or wrong permissions). Create it as described in docs/sync-deploy-vultr.md section 'Secrets and configuration' (owner root, mode 600)."
+  local file=$1 remedy
+  case $file in
+    "$BFS_HOST_ENV") remedy="bootstrap.sh host creates it from an example; set its three values as in runbook step 9" ;;
+    "$BFS_SECRETS_DIR"/*) remedy="Write it as in runbook step 11 (owner root, mode 600). After the volume was lost, bfs-restore brings it back (runbook section 7, Restore C)" ;;
+    *) remedy="bootstrap.sh host installs it; run that again" ;;
+  esac
+  [[ -r $file ]] || bfs_die "cannot read $file (missing, or wrong permissions). $remedy."
   set -a
   # shellcheck source=/dev/null
   . "$file"
@@ -104,9 +156,50 @@ bfs_load_restic_env() {
   local key
   for key in RESTIC_REPOSITORY RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
     [[ -n ${!key:-} ]] || bfs_die "$BFS_SECRETS_DIR/backup.env does not set $key; add it (see server/deploy/vultr/env/backup.env.example)"
+    # What env/backup.env.example holds until it is edited.
+    [[ ${!key} != *replace-me* && ${!key} != *example-betterflash-backup* ]] \
+      || bfs_die "$BFS_SECRETS_DIR/backup.env still holds the example value for $key; put in the bucket's address and the B2 key (runbook step 11)"
   done
   [[ -r $RESTIC_PASSWORD_FILE ]] || bfs_die "RESTIC_PASSWORD_FILE $RESTIC_PASSWORD_FILE is not readable; restore it from the password manager"
+  [[ -s $RESTIC_PASSWORD_FILE ]] || bfs_die "RESTIC_PASSWORD_FILE $RESTIC_PASSWORD_FILE is empty; write the restic password from the password manager into it (runbook step 11)"
   install -d -m 700 "$RESTIC_CACHE_DIR"
+}
+
+# What usually stops restic, for the message of a job whose restic call failed.
+readonly BFS_RESTIC_CAUSES="Usual causes: no route to the storage (curl -sI https://api.backblazeb2.com), a storage key that was deleted or replaced (backup.env), a wrong restic password, or a lock left by an interrupted run. For a lock, once systemctl list-units 'bfs-*' shows no other job running: ( set -a; . $BFS_SECRETS_DIR/backup.env; restic unlock )"
+
+# Print the name of each host.env setting that is unset or still holds the
+# value of env/host.env.example, one per line. The example BFS_BIND_IP is a
+# valid NetBird address, so it is not judged here: bfs-health compares it with
+# the interface.
+bfs_host_env_gaps() {
+  local key
+  for key in BFS_HOSTNAME BFS_BIND_IP BFS_LUKS_DEVICE; do
+    [[ -n ${!key:-} ]] || printf '%s\n' "$key"
+  done
+  [[ ${BFS_HOSTNAME:-} != flashcards.example.com ]] || printf 'BFS_HOSTNAME\n'
+  [[ ${BFS_LUKS_DEVICE:-} != */00000000-0000-0000-0000-000000000000 ]] || printf 'BFS_LUKS_DEVICE\n'
+}
+
+# Print one line for each reason Caddy cannot find its DNS credentials: the
+# variables its Caddyfile reads from the environment must each have a value in
+# caddy.env. The file is read in a subshell, so the credentials never enter
+# this script's environment.
+bfs_caddy_env_problems() {
+  local file="$BFS_SECRETS_DIR/caddy.env" name names
+  if [[ ! -r $file ]]; then
+    printf '%s is missing\n' "$file"
+    return 0
+  fi
+  names=$(grep -o '{env\.[A-Za-z0-9_]*}' /etc/caddy/Caddyfile 2>/dev/null | tr -d '{}' | cut -d. -f2 | sort -u) || true
+  for name in $names; do
+    (
+      set +a
+      # shellcheck source=/dev/null
+      . "$file" 2>/dev/null
+      [[ -n ${!name:-} && ${!name} != replace-me ]]
+    ) || printf '%s gives %s no value\n' "$file" "$name"
+  done
 }
 
 # Report this run to a Healthchecks.io check: /start now, then /<exit status>
@@ -125,7 +218,11 @@ bfs_ping_on_exit() {
   # BFS_NO_PING=1 runs a job without reporting, for retries whose
   # intermediate failures should not page anyone.
   [[ ${BFS_NO_PING:-0} == 1 ]] && _bfs_hc_url=""
-  if [[ -z $_bfs_hc_url ]]; then
+  if [[ $_bfs_hc_url == *replace-me* ]]; then
+    # What env/healthchecks.env.example holds until it is edited.
+    bfs_warn "$var in $BFS_HC_ENV is still the example URL, so this run reports to no dead-man switch. Paste the check's ping URL (runbook step 11)."
+    _bfs_hc_url=""
+  elif [[ -z $_bfs_hc_url ]]; then
     [[ ${BFS_NO_PING:-0} == 1 ]] \
       || bfs_warn "$var is not set in $BFS_HC_ENV, so this run reports to no dead-man switch"
   else
@@ -147,7 +244,7 @@ _bfs_ping_exit() {
     if (( status == 0 )); then
       body=${bfs_ok_summary:-ok}
     else
-      body="${bfs_fail_reason:-exited with status $status}. Full log: journalctl -u ${BFS_UNIT:-$BFS_JOB} -n 200"
+      body="${bfs_fail_reason:-exited with status $status}. Full log, on the box: bfs-log ${BFS_JOB#bfs-} -n 200"
     fi
     printf '%s\n' "$body" | curl -fsS -m 10 --retry 2 -o /dev/null --data-binary @- \
       "$_bfs_hc_url/$status" \
@@ -161,9 +258,13 @@ _bfs_ping_exit() {
 # Whoever can open the file can hold the lock, so only root may open it.
 bfs_lock_maintenance() {
   local lock="$BFS_BACKUP_DIR/.maintenance.lock"
+  [[ -d $BFS_BACKUP_DIR ]] \
+    || bfs_die "$BFS_BACKUP_DIR does not exist, so the volume was never prepared. Run the release's deploy/scripts/bootstrap.sh volume (runbook step 9), then rerun."
   exec {_bfs_lock_fd}>>"$lock"
   chown root:root "$lock"
   chmod 600 "$lock"
+  flock -n "$_bfs_lock_fd" && return 0
+  bfs_log "another bfs job (backup, deploy or account change) is running; waiting up to 10 minutes for it. See which: systemctl list-units 'bfs-*'"
   flock -w 600 "$_bfs_lock_fd" \
     || bfs_die "another bfs job (backup, deploy or account change) has held $BFS_BACKUP_DIR/.maintenance.lock for 10 minutes. See what is running: systemctl list-units 'bfs-*'; then rerun."
 }
@@ -175,6 +276,19 @@ bfs_wait_sync() {
     sleep 1
   done
   return 1
+}
+
+# Run every health check once the services have had time to settle, and print
+# its report. A proxy that has just started may still be fetching its
+# certificate, so the checks are first repeated quietly, without reporting to
+# the dead-man switch, for up to about two minutes.
+bfs_settled_health() {
+  local _
+  for _ in $(seq 1 12); do
+    BFS_NO_PING=1 bfs-health >/dev/null 2>&1 && break
+    sleep 5
+  done
+  bfs-health
 }
 
 # Read one `firewall-cmd --info-zone` or `--info-policy` listing on stdin and

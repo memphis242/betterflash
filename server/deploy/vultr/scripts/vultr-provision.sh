@@ -30,6 +30,11 @@
 # manual decision: `vultr-cli instance delete` / `vultr-cli block-storage delete`,
 # or the web console.
 #
+# Every run is recorded, with the time of each line, in a private file under
+# ${XDG_STATE_HOME:-~/.local/state}/bfs-deploy (or $BFS_DEPLOY_LOG_DIR); the
+# last line of a run names the file. The record holds what the terminal
+# showed, so never the API key or the user-data.
+#
 # Authentication: VULTR_API_KEY in the environment, or, when it is unset and
 # stdin is a terminal, a hidden prompt (the key then lives only in this
 # script's environment). vultr-cli reads it from the environment, so it never
@@ -52,6 +57,8 @@
 set -Eeuo pipefail
 set +x
 PS4=''
+# shellcheck source=lib/workstation.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/workstation.sh"
 
 # ---- Constants (nothing secret) ------------------------------------------
 readonly PLAN_ID=vhp-1c-2gb-amd
@@ -111,16 +118,34 @@ jqerrfile=$(mktemp "${TMPDIR:-/tmp}/vultr-provision.XXXXXX")
 trap 'rm -f -- "$errfile" "$jqerrfile"' EXIT
 
 # Reports an unexpected failure once, from the top-level shell only (not from
-# command substitutions, and not again as the failure propagates upward).
+# command substitutions, and not again as the failure propagates upward). The
+# command is named as it is written in this file, before any value is filled
+# in, so it never shows the user-data or the API key.
 ERR_REPORTED=0
 on_err() {
-  local line=$1 status=$2
+  local line=$1 status=$2 command=$3
   (( BASH_SUBSHELL == 0 )) || return 0
   (( ERR_REPORTED == 0 )) || return 0
   ERR_REPORTED=1
-  printf 'vultr-provision: unexpected failure at line %s (status %s)\n' "$line" "$status" >&2
+  printf 'vultr-provision: unexpected failure at line %s (status %s) in: %s\n  %s\n' "$line" "$status" "$command" "$(what_now)" >&2
 }
-trap 'on_err "$LINENO" "$?"' ERR
+trap 'on_err "$LINENO" "$?" "$BASH_COMMAND"' ERR
+
+# what_now: what a run that stopped without a message of its own leaves behind.
+what_now() {
+  case ${CMD:-} in
+    apply) printf 'Nothing is ever deleted, and whatever was created is kept and billed: see it with %s inventory. Run the same apply again: it stops at what already exists and names the option that resumes from there (--allow-existing-instance, --reuse-volume).' "$0" ;;
+    *) printf 'This subcommand only reads, so nothing was created or changed. Run it again.' ;;
+  esac
+}
+
+# Ctrl-C would otherwise end an apply between two creates without a word.
+on_interrupt() {
+  ERR_REPORTED=1
+  printf '\nvultr-provision: interrupted. %s\n' "$(what_now)" >&2
+  exit 130
+}
+trap on_interrupt INT
 
 usage() { awk 'NR >= 3 { if (/^#/) { sub(/^# ?/, ""); print } else exit }' "${BASH_SOURCE[0]}"; }
 
@@ -265,6 +290,8 @@ confirm() {
   [[ -t 0 ]] || die "a confirmation is needed for: $1. stdin is not a terminal; rerun interactively or pass --yes."
   local answer
   read -r -p "$1 [y/N] " answer
+  # The terminal echoed the answer; the record of the run needs it written.
+  [[ -z ${BFS_RUN_LOG:-} ]] || log "(answered: ${answer:-nothing})"
   [[ $answer == y || $answer == Y ]] || die "declined at: $1. Resources created so far are kept; list them with: $0 inventory"
 }
 
@@ -300,7 +327,9 @@ check_tools() {
   fi
 
   if [[ -z ${VULTR_API_KEY:-} ]]; then
-    if [[ -t 0 && -t 2 ]]; then
+    # A recorded run prints through a pipe; BFS_RUN_TTY says whether a person
+    # sees the other end of it.
+    if [[ -t 0 && (-t 2 || ${BFS_RUN_TTY:-0} == 1) ]]; then
       read -rs -p "Vultr API key (input hidden): " VULTR_API_KEY
       printf '\n' >&2
     fi
@@ -833,6 +862,7 @@ do_inventory() {
 }
 
 # ---- Argument parsing ----------------------------------------------------
+readonly ARGS=("$@")
 CMD=${1:-}
 case $CMD in
   -h|--help|help) usage; exit 0 ;;
@@ -875,9 +905,12 @@ if [[ $CMD != apply ]] && (( ASSUME_YES || ALLOW_EXISTING || REUSE_VOLUME )); th
   usage_die "--yes, --allow-existing-instance and --reuse-volume apply only to the apply subcommand"
 fi
 
-check_tools
+record_run "vultr-provision-$CMD" "${ARGS[@]}"
+# The files are judged before the API key is asked for, so a wrong path costs
+# no typing.
 [[ -z $USERDATA_FILE ]] || validate_userdata "$USERDATA_FILE"
 [[ -z $PUBKEY_FILE ]] || validate_pubkey "$PUBKEY_FILE"
+check_tools
 
 case $CMD in
   plan)

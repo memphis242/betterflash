@@ -21,16 +21,21 @@
 # holds a position in the event log that the restored server has not reached.
 # Letting it reconnect can hide changes from it, so read runbook section 7
 # before starting sync again.
+#
+# Whatever stops it, the last message says whether live data was touched and
+# whether sync runs.
 set -Eeuo pipefail
 BFS_JOB=bfs-restore
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 registry_only=0
 if [[ ${1:-} == --registry-only ]]; then registry_only=1; shift; fi
 (( $# <= 1 )) || bfs_die "usage: bfs-restore [--registry-only] [SNAPSHOT]"
 snapshot=${1:-latest}
-[[ $snapshot =~ ^(latest|[0-9a-f]{8,64})$ ]] || bfs_die "'$snapshot' is not a restic snapshot id; list them with: restic snapshots --tag bfs"
+readonly LIST_SNAPSHOTS="( set -a; . $BFS_SECRETS_DIR/backup.env; restic snapshots --tag bfs )"
+[[ $snapshot =~ ^(latest|[0-9a-f]{8,64})$ ]] || bfs_die "'$snapshot' is not a restic snapshot id; list them with: $LIST_SNAPSHOTS"
 work=""
 cleanup() { [[ -z $work ]] || rm -rf -- "$work"; }
 trap cleanup EXIT
@@ -38,25 +43,32 @@ trap cleanup EXIT
 bfs_require_root
 bfs_require_unlocked
 bfs_load_restic_env
-[[ -f $BFS_CURRENT/server/backup.py ]] || bfs_die "no release is installed; run bfs-release install first"
+[[ -f $BFS_CURRENT/server/backup.py ]] || bfs_die "no release is installed, and its backup.py does the verifying; run bfs-release install first (runbook section 7, Restore C)"
 bfs_lock_maintenance
+readonly UNTOUCHED="Live data and the registry were not touched, and sync was not stopped."
+bfs_fail_hint=$UNTOUCHED
 
 work=$(mktemp -d -p "$BFS_RESTORE_DIR" restore.XXXXXX)
 chmod 711 "$work" # lets the service account reach its own data below
-restic restore "$snapshot" --tag bfs --target "$work"
+bfs_log "fetching snapshot $snapshot into $work; a large collection takes a while"
+# A restore at a terminal would otherwise say nothing until it ends: one
+# progress line every 30 seconds.
+RESTIC_PROGRESS_FPS=0.033 restic restore "$snapshot" --tag bfs --target "$work" \
+  || bfs_die "restic could not fetch snapshot $snapshot (its message is above). $UNTOUCHED $BFS_RESTIC_CAUSES. To pick another snapshot: $LIST_SNAPSHOTS"
 source_registry="$work$BFS_REGISTRY"
-[[ -f $source_registry ]] || bfs_die "snapshot $snapshot has no $BFS_REGISTRY"
+[[ -f $source_registry ]] || bfs_die "snapshot $snapshot has no $BFS_REGISTRY, so it is not a backup this box made; choose another: $LIST_SNAPSHOTS. $UNTOUCHED"
 ids=$(bfs_account_ids "$source_registry")
-[[ -n $ids ]] || bfs_die "the registry in snapshot $snapshot lists no accounts"
+[[ -n $ids ]] || bfs_die "the registry in snapshot $snapshot lists no accounts, so there is nothing to restore from it; choose another: $LIST_SNAPSHOTS. $UNTOUCHED"
 
 if (( registry_only )); then
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  bfs_fail_hint="Account data was not touched. The registry files that were replaced are beside the new ones, named *.replaced-$stamp; see which are in place with: ls -l $BFS_SECRETS_DIR"
   for f in "$BFS_REGISTRY" "$BFS_SECRETS_DIR/account-names.json"; do
     [[ ! -e $f ]] || mv "$f" "$f.replaced-$stamp"
     [[ ! -f $work$f ]] || install -m 600 -o root -g root "$work$f" "$f"
   done
   systemctl restart bfs-sync.service
-  bfs_wait_sync || bfs_die "the registry is restored but sync does not answer: journalctl -u bfs-sync -n 50"
+  bfs_wait_sync || bfs_die "the registry is restored but sync does not answer: journalctl -u bfs-sync -n 50. The registry it replaced is $BFS_REGISTRY.replaced-$stamp"
   bfs_log "registry restored from snapshot $snapshot; account data was not touched."
   bfs_warn "every token revoked after that snapshot is valid again, and sync is running. Now: bfs-account list, then revoke those devices again and add any that are missing."
   exit 0
@@ -77,11 +89,14 @@ data="$work$BFS_BACKUP_DIR/nightly"
 chown "$BFS_USER:$BFS_USER" "$data"
 chmod 711 "$work/srv" "$work/srv/bfs" "$work$BFS_BACKUP_DIR"
 while IFS= read -r id; do
-  [[ -d $data/$id ]] || bfs_die "account $id is registered but absent from snapshot $snapshot; choose another snapshot"
+  [[ -d $data/$id ]] || bfs_die "account $id is registered but absent from snapshot $snapshot; choose another snapshot: $LIST_SNAPSHOTS. $UNTOUCHED"
   chown -R "$BFS_USER:$BFS_USER" "$data/$id"
-  bfs_python backup.py verify "$data/$id" || bfs_die "account $id in snapshot $snapshot fails verification (message above); choose another snapshot. Live data was not touched."
+  bfs_python backup.py verify "$data/$id" || bfs_die "account $id in snapshot $snapshot fails verification (message above); choose another snapshot: $LIST_SNAPSHOTS. $UNTOUCHED"
 done <<<"$ids"
+bfs_log "snapshot $snapshot verifies; stopping sync and replacing the accounts"
 
+readonly HALFWAY="Sync is STOPPED, and some accounts may hold the snapshot's copy while others are missing or unchanged. Every copy this run replaced is kept under $BFS_BACKUP_DIR/replaced-*. Fix what that message names and run bfs-restore again, with this snapshot or another; do not start sync before a run ends well."
+bfs_fail_hint=$HALFWAY
 systemctl stop bfs-sync.service
 if [[ -z $current ]]; then
   cp -an "$work$BFS_SECRETS_DIR/." "$BFS_SECRETS_DIR/"
@@ -100,8 +115,9 @@ while IFS= read -r id; do
     bfs_log "moved the current copy of $id to $aside"
   fi
   bfs_python backup.py restore "$data/$id" "$BFS_STATE/$id" \
-    || bfs_die "restoring account $id failed (message above). The previous copy, if any, is in $aside. Sync is stopped."
+    || bfs_die "restoring account $id failed (message above), and $BFS_STATE/$id does not exist now. $HALFWAY"
 done <<<"$ids"
+bfs_fail_hint="Every account holds the snapshot's copy and sync is STOPPED; only the step that message names is left."
 restorecon -RF "$BFS_STATE" 2>/dev/null || bfs_warn "restorecon failed; check SELinux labels if the server cannot start"
 
 bfs_log "restored snapshot $snapshot. Sync is STOPPED. Before starting it, check every device's Last sync against the snapshot time (runbook section 7). Then: systemctl start bfs.target"

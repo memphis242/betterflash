@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#
+# Start every scheduled job once, through its systemd unit, and say for each
+# whether it passed. A job that fails has its whole output printed, so the
+# reason is on the screen and not a journal query away.
+#
+#   bfs-check-jobs            all six, backup first because the others read it
+#   bfs-check-jobs backup     only these; "bfs-" may be left out
+#
+# Run it after provisioning (runbook step 13) and after any deploy that
+# changes a job or its unit. The jobs run as their timers run them, in the
+# same sandbox, so a pass here is a pass at 03:30. Each one reports to its
+# Healthchecks.io check as usual, and the backup pauses sync for a few seconds.
+set -Eeuo pipefail
+BFS_JOB=bfs-check-jobs
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
+
+# In the order they depend on each other.
+readonly ALL=(bfs-backup bfs-backup-verify bfs-restore-drill bfs-cert-check bfs-update-check bfs-health)
+
+bfs_require_root
+bfs_require_unlocked
+
+jobs=()
+for name in "$@"; do
+  [[ $name == bfs-* ]] || name="bfs-$name"
+  [[ " ${ALL[*]} " == *" $name "* ]] || bfs_die "'$name' is not a scheduled job. They are: ${ALL[*]#bfs-}"
+  jobs+=("$name")
+done
+(( ${#jobs[@]} > 0 )) || jobs=("${ALL[@]}")
+
+failed=()
+for job in "${jobs[@]}"; do
+  bfs_log "starting $job; it can take minutes (follow it from another terminal: journalctl -fu $job)"
+  if said=$(systemctl start "$job.service" 2>&1); then
+    # The journal is written a moment after the job ends; wait for it.
+    journalctl --sync
+    # The job's last line is its summary.
+    printf '  passed  %s: %s\n' "$job" "$(journalctl -I -u "$job.service" -t "$job" -o cat --no-pager -n 1)"
+  else
+    failed+=("$job")
+    journalctl --sync
+    printf '  FAILED  %s. Its output:\n' "$job"
+    journalctl -I -u "$job.service" -t "$job" -o cat --no-pager | sed 's/^/    /'
+    # systemd's own words matter only when the job never ran.
+    [[ $said == *'control process exited'* ]] || printf '    systemctl: %s\n' "${said//$'\n'/ }"
+  fi
+done
+
+if (( ${#failed[@]} > 0 )); then
+  bfs_die "${#failed[@]} of ${#jobs[@]} job(s) failed: ${failed[*]}. Each one's last lines above say why and what to do. Rerun one alone with: bfs-check-jobs ${failed[0]#bfs-}"
+fi
+bfs_log "all ${#jobs[@]} job(s) passed. Their Healthchecks.io checks should now be green; one that is not has a wrong ping URL in $BFS_HC_ENV"

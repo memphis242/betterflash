@@ -16,18 +16,29 @@
 # as delivered, so that is a deliberate manual step (runbook section 7).
 #
 # Both refuse a release that does not start on this box, and leave the live
-# release serving.
+# release serving. Both end with the health checks, because a release that
+# answers on loopback is not yet one that a device can reach.
+#
+# A run that fails ends by saying which release is live and whether sync runs.
 set -Eeuo pipefail
 BFS_JOB=bfs-release
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 readonly PRE_DEPLOY="$BFS_BACKUP_DIR/pre-deploy"
 readonly KEEP_RELEASES=4
 incoming=""
+changing=0   # 1 while install or rollback is at work, so a failure reports the state
 cleanup() {
+  local status=$? live
   [[ -z $incoming ]] || rm -rf -- "$incoming"
-  bfs_resume_sync
+  bfs_resume_sync || true
+  if (( status != 0 && changing )); then
+    live=$(readlink -e "$BFS_CURRENT" 2>/dev/null) || live=""
+    live=${live##*/}
+    bfs_log "state after this failure: the live release is ${live:-none}, and bfs-sync is $(systemctl is-active bfs-sync.service || true). bfs-release list shows what is installed."
+  fi
 }
 trap cleanup EXIT
 
@@ -49,18 +60,28 @@ start_and_check() { # <release id>
   systemctl start bfs.target
   systemctl restart bfs-sync.service
   _bfs_paused=0
-  bfs_wait_sync || bfs_die "release $1 did not answer /health in 60s: journalctl -u bfs-sync -n 50. Go back with: bfs-release rollback"
+  bfs_wait_sync || bfs_die "release $1 is now the live one, but it did not answer /health in 60s. Its reason: journalctl -u bfs-sync -n 50. Go back with: bfs-release rollback"
+}
+
+# The server answers on loopback; now ask what a device asks. A failure here
+# is rarely the release's doing, so it says how to tell.
+check_reachable() { # <release id>
+  bfs_log "checking the whole path; a proxy that just started can take a minute or two"
+  bfs_settled_health \
+    || bfs_die "release $1 is live and answers on this box, but the checks above fail, so devices may not be able to sync. Lines about caddy, the certificate, DNS, NetBird or the firewall are not about the release, and a rollback does not cure them: fix what they name, then bfs-health confirms it. If instead they name bfs-sync or an unexpected answer from the server, go back with: bfs-release rollback"
 }
 
 cmd_list() {
-  local current dir mark
+  local current dir mark count=0
   current=$(readlink -e "$BFS_CURRENT" 2>/dev/null || true)
   for dir in "$BFS_RELEASES"/*/; do
     dir=${dir%/}
     [[ -f $dir/RELEASE ]] || continue
     mark=' '; [[ $dir != "$current" ]] || mark='*'
     printf '%s %s  %s\n' "$mark" "${dir##*/}" "$(grep -m1 '^commit=' "$dir/RELEASE" || true)"
+    count=$((count + 1))
   done
+  (( count > 0 )) || bfs_log "no release is installed. Install one: bfs-release install <tarball> <sha256> (runbook step 12)"
 }
 
 cmd_install() {
@@ -73,8 +94,11 @@ cmd_install() {
     || bfs_die "$tarball has SHA-256 $actual, not $expected, so it is not the file build-release.sh wrote. Nothing was unpacked. Copy it again and compare."
   bfs_require_unlocked
   bfs_lock_maintenance
+  changing=1
+  bfs_fail_hint="Nothing was switched: the release that was live still is, and sync is started again if this run stopped it. Fix what that message names and run the same command again."
   incoming=$(mktemp -d -p "$BFS_RELEASES" .incoming.XXXXXX)
-  tar -xzf "$tarball" -C "$incoming" --no-same-owner
+  tar -xzf "$tarball" -C "$incoming" --no-same-owner \
+    || bfs_die "could not unpack $tarball into $BFS_RELEASES (tar's message is above; df -h / shows whether the boot disk is full). Nothing was switched."
   [[ -f $incoming/RELEASE && -f $incoming/server/main.py && -f $incoming/server/backup.py ]] \
     || bfs_die "$tarball lacks RELEASE, server/main.py or server/backup.py; build it with build-release.sh"
   id=$(sed -n 's/^id=//p' "$incoming/RELEASE")
@@ -104,28 +128,37 @@ cmd_install() {
   mv -T "$incoming" "$dir"
   incoming=""
   activate "$dir"
+  bfs_fail_hint="Release $id is already the live one. If it does not serve, go back with: bfs-release rollback"
   start_and_check "$id"
 
+  bfs_fail_hint="Release $id is live and serving; only the removal of old releases under $BFS_RELEASES stopped. Nothing else needs repeating."
   while IFS= read -r old; do
     [[ $old == "$dir" || $old == "$previous" ]] && continue
     kept=$((kept + 1))
     (( kept <= KEEP_RELEASES - 2 )) || rm -rf -- "$old"
   done < <(find "$BFS_RELEASES" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2-)
   bfs_log "release $id is live"
+  bfs_fail_hint=""
+  check_reachable "$id"
 }
 
 cmd_rollback() {
   local current previous
   bfs_require_unlocked
   bfs_lock_maintenance
-  current=$(readlink -e "$BFS_CURRENT" 2>/dev/null) || bfs_die "no live release at $BFS_CURRENT"
-  [[ -f $current/PREVIOUS ]] || bfs_die "$current has no previous release recorded; install the wanted tarball instead"
+  changing=1
+  bfs_fail_hint="Nothing was switched: the live release is unchanged."
+  current=$(readlink -e "$BFS_CURRENT" 2>/dev/null) || bfs_die "no live release at $BFS_CURRENT, so there is nothing to roll back from. Install one: bfs-release install <tarball> <sha256>"
+  [[ -f $current/PREVIOUS ]] || bfs_die "${current##*/} has no previous release recorded (it was the first one installed); install the wanted tarball instead: bfs-release install <tarball> <sha256>"
   previous=$(<"$current/PREVIOUS")
-  [[ -f $previous/server/main.py ]] || bfs_die "previous release $previous is gone; install its tarball instead"
+  [[ -f $previous/server/main.py ]] || bfs_die "the previous release ${previous##*/} is no longer on this box (bfs-release list); copy its tarball over and install it instead: bfs-release install <tarball> <sha256>"
   require_starts "$previous" "${previous##*/}"
   activate "$previous"
+  bfs_fail_hint="Release ${previous##*/} is already the live one again. If it does not serve: journalctl -u bfs-sync -n 50"
   start_and_check "${previous##*/}"
   bfs_log "rolled back to ${previous##*/} (code only; account data is unchanged)"
+  bfs_fail_hint=""
+  check_reachable "${previous##*/}"
 }
 
 bfs_require_root

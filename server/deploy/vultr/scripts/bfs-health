@@ -19,11 +19,13 @@
 #   - / and /srv/bfs are below 85% full
 #
 # Run it by hand for a one-shot status report: bfs-health
+# Every failure names what to look at or run next. bfs-unlock and bfs-release
+# end with this report, so its wording is what the operator reads first.
 set -Eeuo pipefail
 BFS_JOB=bfs-health
-BFS_UNIT=bfs-health.service
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 readonly DISK_LIMIT_PCT=85
 
@@ -34,13 +36,16 @@ bfs_source_env "$BFS_HOST_ENV"
 failures=()
 fail() { failures+=("$*"); bfs_warn "$*"; }
 
+# The live release carries the setup script that built the firewall.
+rebuild="$BFS_CURRENT/deploy/scripts/bootstrap.sh host"
+[[ -x ${rebuild% host} ]] || rebuild="unpack a release tarball and run its deploy/scripts/bootstrap.sh host"
 firewall=$(bfs_firewall_problems)
 [[ -z $firewall ]] \
-  || fail "the firewall is not as set up: ${firewall//$'\n'/; }. Set it up again: unpack the live release's tarball and run deploy/scripts/bootstrap.sh host"
+  || fail "the firewall is not as set up: ${firewall//$'\n'/; }. Set it up again: $rebuild"
 
 if ! bfs_is_unlocked; then
   # Nothing else can work while locked; say that, not ten consequences.
-  locked="encrypted volume is locked ($BFS_MOUNT not mounted), so sync is down. Unlock it: ssh root@<host> then bfs-unlock."
+  locked="encrypted volume is locked ($BFS_MOUNT not mounted), so sync is down. Unlock it: ssh root@bfs-host.netbird.cloud, then bfs-unlock (runbook section 5; on a new box, step 9)."
   (( ${#failures[@]} == 0 )) || locked+=" Also: $(printf '%s; ' "${failures[@]}")"
   bfs_die "${locked%; }"
 fi
@@ -53,20 +58,34 @@ for _ in $(seq 1 45); do
   curl -fsS -m 1 -o /dev/null "$BFS_SYNC_URL/health" 2>/dev/null && break
   sleep 1
 done
+if [[ ! -e $BFS_CURRENT/server/main.py ]]; then
+  fail "no release is installed, so there is no server to run: bfs-release install <tarball> <sha256> (runbook step 12)"
+fi
+# A proxy that cannot start, or cannot get a certificate, is most often one
+# that lacks its DNS credentials; say so beside the symptom.
+proxy_cause=$(bfs_caddy_env_problems)
+proxy_cause=${proxy_cause:+ Likely cause: ${proxy_cause//$'\n'/; } (runbook step 11).}
 for unit in caddy bfs-sync; do
-  systemctl is-active --quiet "$unit" \
-    || fail "$unit is $(systemctl is-active "$unit" || true) (journalctl -u $unit -n 50)"
+  systemctl is-active --quiet "$unit" && continue
+  cause=""
+  [[ $unit != caddy ]] || cause=$proxy_cause
+  fail "$unit is $(systemctl is-active "$unit" || true) (journalctl -u $unit -n 50).$cause"
 done
 
 curl -fsS -m 5 -o /dev/null "$BFS_SYNC_URL/health" \
-  || fail "bfs-sync does not answer $BFS_SYNC_URL/health"
+  || fail "bfs-sync does not answer $BFS_SYNC_URL/health (journalctl -u bfs-sync -n 50; tail $BFS_STATE/logs/sync.log)"
 
+gaps=$(bfs_host_env_gaps)
 wt0_ip=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)
-if [[ -z $wt0_ip ]]; then
-  fail "wt0 has no IPv4 address: NetBird is down (netbird status)"
+if [[ -n $gaps ]]; then
+  # With an example hostname nothing below can pass, and each line would
+  # point somewhere else.
+  fail "$BFS_HOST_ENV leaves $(tr '\n' ' ' <<<"$gaps")unset or at its example value, so Caddy has no name to serve and the proxy, certificate and DNS were not checked. Set the values (runbook step 9), then: systemctl restart caddy"
+elif [[ -z $wt0_ip ]]; then
+  fail "wt0 has no IPv4 address: NetBird is down (netbird status; systemctl restart netbird). Until it is back the VPN reaches neither SSH nor sync on this box."
 else
   [[ $wt0_ip == "$BFS_BIND_IP" ]] \
-    || fail "NetBird address is $wt0_ip but $BFS_HOST_ENV says BFS_BIND_IP=$BFS_BIND_IP; the peer was re-enrolled. Update BFS_BIND_IP and the DNS A record, then systemctl restart caddy"
+    || fail "NetBird address is $wt0_ip but $BFS_HOST_ENV says BFS_BIND_IP=$BFS_BIND_IP: the file was not updated for this peer, or the peer was re-enrolled. Set BFS_BIND_IP=$wt0_ip, point the DNS A record at it, then systemctl restart caddy"
   if curl -fsS -m 10 -o /dev/null --resolve "$BFS_HOSTNAME:443:$BFS_BIND_IP" "https://$BFS_HOSTNAME/health"; then
     # /health needs no token, so it says nothing about the path a device
     # takes. A request without a token must come back refused, not served and
@@ -76,16 +95,16 @@ else
     [[ $refused == 401 ]] \
       || fail "https://$BFS_HOSTNAME/v1/info answered a request without a device token with '$refused' instead of 401, so devices cannot sync or the token check is not in force (journalctl -u caddy -n 50; journalctl -u bfs-sync -n 50)"
   else
-    fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (journalctl -u caddy -n 50)"
+    fail "https://$BFS_HOSTNAME/health fails through Caddy on $BFS_BIND_IP (curl's reason is the line before this one; journalctl -u caddy -n 50). A first certificate takes a few minutes; after that, look for 'obtain' or 'error' in Caddy's journal.$proxy_cause"
   fi
   dns_ip=$(getent ahostsv4 "$BFS_HOSTNAME" | awk 'NR==1{print $1}' || true)
   [[ $dns_ip == "$wt0_ip" ]] \
-    || fail "DNS A record for $BFS_HOSTNAME resolves to '${dns_ip:-nothing}', not this box's NetBird address $wt0_ip; fix the record at the DNS provider"
+    || fail "DNS A record for $BFS_HOSTNAME resolves to '${dns_ip:-nothing}', not this box's NetBird address $wt0_ip; fix the record at the DNS provider (runbook step 10), and allow its TTL to pass"
 fi
 
 for mount in / "$BFS_MOUNT"; do
   pct=$(df --output=pcent "$mount" | tail -1 | tr -dc 0-9)
-  (( pct < DISK_LIMIT_PCT )) || fail "$mount is ${pct}% full (limit ${DISK_LIMIT_PCT}%)"
+  (( pct < DISK_LIMIT_PCT )) || fail "$mount is ${pct}% full (limit ${DISK_LIMIT_PCT}%). See what takes the space: du -xh --max-depth=2 $mount | sort -h | tail -15. Usual finds: old tarballs and unpacked releases under /root, and replaced-* directories under $BFS_BACKUP_DIR"
 done
 
 if (( ${#failures[@]} > 0 )); then

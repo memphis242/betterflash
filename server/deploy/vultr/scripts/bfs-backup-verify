@@ -20,9 +20,9 @@
 # over this box cannot remove the off-site copies before that rule does.
 set -Eeuo pipefail
 BFS_JOB=bfs-backup-verify
-BFS_UNIT=bfs-backup-verify.service
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 # Every night for two weeks, weekly for two months, monthly for a year. A
 # snapshot kept by any one rule is kept.
@@ -59,11 +59,13 @@ bfs_load_restic_env
 # A replacement box must keep the hostname bfs-host or its snapshots form a
 # second group (RUNBOOK "Restore after a total loss").
 restic forget --retry-lock 30m --prune --tag bfs --group-by host,tags \
-  --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --keep-monthly "$KEEP_MONTHLY"
+  --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --keep-monthly "$KEEP_MONTHLY" \
+  || bfs_die "restic could not apply retention and prune. The backups themselves are not harmed by an interrupted prune, and the nightly job keeps adding to them. $BFS_RESTIC_CAUSES. Then: systemctl start bfs-backup-verify"
 
 week=$((10#$(date -u +%V)))
 subset="$(( week % 4 + 1 ))/4"
-restic check --retry-lock 30m --read-data-subset="$subset"
+restic check --retry-lock 30m --read-data-subset="$subset" \
+  || bfs_die "restic check failed on subset $subset. If its message names damaged or missing packs rather than the network or a lock, the off-site copy cannot be trusted as it is: start a fresh backup now (systemctl start bfs-backup), keep every device's data, and follow the repair steps that restic's message names. $BFS_RESTIC_CAUSES"
 
 key_note="storage is not Backblaze B2, so the key was not examined"
 if [[ $RESTIC_REPOSITORY == s3:*backblazeb2.com* ]]; then

@@ -9,8 +9,10 @@ set -Eeuo pipefail
 BFS_JOB=bfs-lock
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 bfs_require_root
+bfs_fail_hint="Sync may be stopped and the volume still open. Start it again with bfs-unlock, or fix what that message names and run bfs-lock again."
 
 # Timers fire into a locked volume harmlessly (they refuse and report), but a
 # job already running holds files open; wait for it rather than kill it.
@@ -28,16 +30,19 @@ fi
 systemctl stop bfs.target caddy.service bfs-sync.service
 bfs_log "services stopped"
 
+readonly RESUME="Sync is stopped; bfs-unlock starts it again."
 if swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null; then
-  swapoff "$BFS_SWAPFILE"
+  swapoff "$BFS_SWAPFILE" \
+    || bfs_die "swapoff $BFS_SWAPFILE failed (its message is above): what was swapped out does not fit in free memory (free -m). $RESUME A plain reboot is also safe: systemd stops everything in order."
   bfs_log "swap off"
 fi
 if bfs_is_unlocked; then
-  umount "$BFS_MOUNT" || bfs_die "umount $BFS_MOUNT failed; something still has files open: fuser -vm $BFS_MOUNT"
+  umount "$BFS_MOUNT" || bfs_die "umount $BFS_MOUNT failed; something still has files open: fuser -vm $BFS_MOUNT. Stop what it lists, then run bfs-lock again. $RESUME"
   bfs_log "unmounted $BFS_MOUNT"
 fi
 if [[ -e /dev/mapper/$BFS_MAPPER ]]; then
-  cryptsetup close "$BFS_MAPPER"
+  cryptsetup close "$BFS_MAPPER" \
+    || bfs_die "the volume is unmounted, but cryptsetup close failed (its message is above), so it is still unlocked. See what holds it: dmsetup info $BFS_MAPPER; lsblk. Then run bfs-lock again. $RESUME"
   bfs_log "closed /dev/mapper/$BFS_MAPPER"
 fi
 bfs_log "locked; reboot when ready"

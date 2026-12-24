@@ -9,6 +9,9 @@
 The registry holds only SHA-256 digests. Names live beside it in
 account-names.json, which the server never reads. Registry changes restart
 bfs-sync, because the server loads the registry at startup.
+
+Every change, and every failure, is written to the journal with the names and
+the first 12 characters of a token's digest, never the token: bfs-log account
 """
 import argparse
 import fcntl
@@ -21,6 +24,7 @@ import re
 import secrets
 import subprocess  # nosec B404
 import sys
+import syslog
 import tempfile
 import time
 import urllib.error
@@ -42,6 +46,11 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
 class Failure(Exception):
     """An actionable message for the operator."""
+
+
+def record(message):
+    """Keep a line in the journal. A token never goes in one."""
+    syslog.syslog(syslog.LOG_INFO, message)
 
 
 def read_json(path, missing=None):
@@ -95,6 +104,9 @@ def restart_server():
 
 def initialize_storage(account_id):
     """Create the account's storage as the service user, before registering it."""
+    if not Path(SERVER).is_file():
+        raise Failure("No release is installed, and its server creates an account's storage. "
+                      "Run bfs-release install first (runbook step 12).")
     owner = pwd.getpwnam(USER)
     descriptor, temporary = tempfile.mkstemp(prefix="bfs-init-", dir="/run")
     try:
@@ -109,7 +121,9 @@ def initialize_storage(account_id):
     finally:
         Path(temporary).unlink(missing_ok=True)
     if result.returncode != 0:
-        raise Failure(f"Storage initialization for the new account failed (message above). It was not registered; inspect {STATE / account_id}.")
+        raise Failure(f"Storage initialization for the new account failed (message above). It was not registered, "
+                      f"so no device can reach it. If {STATE / account_id} exists it is an unfinished, empty account: "
+                      f"look at it, remove it, then run the same command again.")
 
 
 def find_account(registry, names, label):
@@ -132,6 +146,7 @@ def create(registry, names, label):
     write_json(NAMES, names)
     registry["accounts"].append({"id": account_id, "tokenSha256": []})
     write_json(REGISTRY, registry)
+    record(f"created account {label} ({account_id})")
     restart_server()
     print(f"Account {label} created: {account_id}\nNext: bfs-account add-device {label} DEVICE")
 
@@ -149,6 +164,7 @@ def add_device(registry, names, label, device):
     write_json(NAMES, names)
     account["tokenSha256"].append(digest)
     write_json(REGISTRY, registry)
+    record(f"added device {device} to account {label} (sha256:{digest[:12]})")
     # The token cannot be recovered later, so show it even if the restart fails.
     print(f"Token for {device} on account {label}, shown only now. Store it in the password manager:\n\n{token}\n", flush=True)
     restart_server()
@@ -162,6 +178,7 @@ def revoke_device(registry, names, label, device):
         raise Failure(f"Account {label} has no device named {device}. See: bfs-account list")
     account["tokenSha256"] = [item for item in account["tokenSha256"] if item not in digests]
     write_json(REGISTRY, registry)
+    record(f"revoked device {device} on account {label} ({', '.join(f'sha256:{item[:12]}' for item in sorted(digests))})")
     restart_server()
     for digest in digests:
         del devices[digest]
@@ -200,6 +217,9 @@ def main():
     if not os.path.ismount("/srv/bfs"):
         raise Failure("/srv/bfs is not mounted, so the encrypted volume is locked. Run bfs-unlock first.")
     os.umask(0o077)
+    if not LOCK.parent.is_dir():
+        raise Failure(f"{LOCK.parent} does not exist, so the volume was never prepared. "
+                      "Run the release's deploy/scripts/bootstrap.sh volume (runbook step 9).")
     # Whoever can open the lock file can hold the lock, so only root may open it.
     descriptor = os.open(LOCK, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "a") as lock:
@@ -208,7 +228,8 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Failure("A backup, deploy or other account change is running. Retry when it finishes.") from None
+            raise Failure("A backup, deploy or other account change is running (systemctl list-units 'bfs-*' shows which). "
+                          "Nothing was changed. Retry when it finishes.") from None
         registry, names = read_json(REGISTRY), read_json(NAMES, missing={})
         match arguments.command:
             case "create":
@@ -222,7 +243,10 @@ def main():
 
 
 if __name__ == "__main__":
+    syslog.openlog("bfs-account")
     try:
         main()
     except (Failure, OSError, subprocess.CalledProcessError) as failure:
+        # Failure messages name accounts and paths; none carries a token.
+        record(f"failed: {' '.join(sys.argv[1:])}: {failure}")
         raise SystemExit(f"bfs-account: {failure}") from None

@@ -14,8 +14,15 @@
 # another session are never shipped. Output: $BFS_RELEASE_OUT (default
 # /workspace/build/betterflash-releases, or ~/.cache/betterflash-releases).
 #
+# Every run is recorded (lib/workstation.sh), so the tarball's SHA-256 and the
+# commands for the box can be read again after the terminal is gone. A build
+# changes nothing outside its output directory: after any failure, fix what
+# the message names and run it again.
+#
 # Requires: git, podman, tar, python3 with pip.
 set -Eeuo pipefail
+# shellcheck source=lib/workstation.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/workstation.sh"
 
 # What Caddy is built from. All three are pinned, so the proxy changes only
 # when this file does, and RELEASE records them. Go checks every module it
@@ -34,13 +41,23 @@ readonly PILLOW_PIN=server/deploy/vultr/requirements.txt
 readonly BOX_PYTHON=3.12
 readonly BOX_PLATFORM=manylinux_2_28_x86_64
 
-die() { printf 'build-release: %s\n' "$*" >&2; exit 1; }
+die() { DIED=1; printf 'build-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'build-release: %s\n' "$*"; }
+# Name the command behind a failure that no message anticipated.
+DIED=0
+on_err() {
+  (( DIED == 0 && BASH_SUBSHELL == 0 )) || return 0
+  DIED=1
+  printf 'build-release: stopped at line %s, where this command failed with status %s: %s. Its own message is above. No tarball was written; fix that and run the build again.\n' "$1" "$2" "$3" >&2
+}
+trap 'on_err "$LINENO" "$?" "$BASH_COMMAND"' ERR
 
 (( $# <= 1 )) || die "usage: build-release.sh [REF]"
-repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel) || die "not inside the git repository"
+record_run build-release "$@"
+command -v git >/dev/null || die "git is not on PATH; install it"
+repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel) || die "$(dirname "${BASH_SOURCE[0]}") is not inside a git repository; run the script from a clone, where it can read the commit to build"
 cd "$repo"
-command -v podman >/dev/null || die "podman is not on PATH; install it"
+command -v podman >/dev/null || die "podman is not on PATH; install it (it builds Caddy in a container)"
 python3 -m pip --version >/dev/null 2>&1 || die "python3 -m pip does not run; install python3-pip"
 commit=$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}") || die "'${1:-HEAD}' is not a commit in $repo"
 [[ -z $(git status --porcelain -- server) ]] || log "warning: server/ has uncommitted changes; they are NOT in this release"
@@ -50,7 +67,7 @@ if [[ -n ${BFS_RELEASE_OUT:-} ]]; then out=$BFS_RELEASE_OUT
 elif [[ -d /workspace/build ]]; then out=/workspace/build/betterflash-releases
 else out=${XDG_CACHE_HOME:-$HOME/.cache}/betterflash-releases
 fi
-mkdir -p "$out"
+mkdir -p "$out" || die "cannot create the output directory $out; set BFS_RELEASE_OUT to a directory you can write to"
 work=$(mktemp -d -p "$out" .work.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 stage="$work/stage"
@@ -71,7 +88,7 @@ python3 -m pip download --isolated --disable-pip-version-check --no-cache-dir --
   --index-url https://pypi.org/simple --no-deps --require-hashes --only-binary=:all: \
   --implementation cp --python-version "$BOX_PYTHON" --abi "cp${BOX_PYTHON/./}" --platform "$BOX_PLATFORM" \
   --dest "$work/wheel" --requirement "$pin" \
-  || die "pip could not fetch the wheel that $PILLOW_PIN pins for CPython $BOX_PYTHON on $BOX_PLATFORM (message above)"
+  || die "pip could not fetch the wheel that $PILLOW_PIN pins for CPython $BOX_PYTHON on $BOX_PLATFORM (message above). A hash mismatch means the pin's version and --hash disagree: set both as the file's comment describes. Anything else is usually the network: curl -sI https://pypi.org/simple/pillow/"
 wheels=("$work"/wheel/*)
 [[ ${#wheels[@]} -eq 1 && ${wheels[0]##*/} == pillow-*.whl ]] \
   || die "$PILLOW_PIN must pin exactly one Pillow wheel; pip fetched: ${wheels[*]##*/}"
@@ -89,16 +106,22 @@ unpacked=$(find "$work/pillow" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C
   || die "$pillow_wheel unpacks to '$unpacked', not PIL, pillow.libs and its dist-info; look at the wheel before changing this check"
 cp -a "$work/pillow/PIL" "$work/pillow/pillow.libs" "$work/pillow/pillow-$pillow_version.dist-info" "$stage/server/"
 
-log "caddy $CADDY_VERSION with ${CADDY_MODULE##*/}"
-caddy_log="$out/caddy-build.log"
+log "caddy $CADDY_VERSION with ${CADDY_MODULE##*/} (a few minutes; nothing is printed meanwhile)"
+# One log for each build, beside its tarball. Its end is shown on a failure.
+caddy_log="$out/caddy-build-$id.log"
+caddy_failed() {
+  printf 'build-release: the end of %s:\n' "$caddy_log" >&2
+  tail -n 15 "$caddy_log" | sed 's/^/    /' >&2
+  die "$1 (the lines above; all of it in $caddy_log). Usual causes: the registry or a Go module could not be reached (podman pull $CADDY_BUILDER), rootless podman is not set up for this user (podman info), or CADDY_VERSION, CADDY_BUILDER and CADDY_MODULE at the top of this script no longer fit each other."
+}
 podman run --rm -v "$stage/caddy:/out:Z" "$CADDY_BUILDER" \
   xcaddy build "$CADDY_VERSION" --with "$CADDY_MODULE" --output /out/caddy \
-  >"$caddy_log" 2>&1 || die "xcaddy build failed; see $caddy_log"
+  >"$caddy_log" 2>&1 || caddy_failed "xcaddy could not build Caddy"
 # The new binary is asked what it is inside the container, without a network,
 # and never runs on the workstation.
 built=$(podman run --rm --network=none -v "$stage/caddy:/out:ro,Z" "$CADDY_BUILDER" \
-  sh -c '/out/caddy version && /out/caddy list-modules --versions') \
-  || die "the built Caddy does not run; see $caddy_log"
+  sh -c '/out/caddy version && /out/caddy list-modules --versions' 2>>"$caddy_log") \
+  || caddy_failed "the built Caddy does not run in its builder image"
 [[ $(head -n 1 <<<"$built" | cut -d' ' -f1) == "$CADDY_VERSION" ]] \
   || die "the built Caddy reports '$(head -n 1 <<<"$built")', not $CADDY_VERSION"
 grep -x "dns.providers.porkbun ${CADDY_MODULE##*@}" <<<"$built" >/dev/null \
@@ -123,5 +146,9 @@ digest=$(sha256sum "$tarball" | cut -d' ' -f1)
 log "wrote $tarball ($(du -h "$tarball" | cut -f1))"
 log "sha256 $digest"
 log "next: scp $tarball root@bfs-host.netbird.cloud:/root/"
-log "then, on the box, check the copy before unpacking it (runbook section 6):"
+log "then, on the box, for a new version (runbook section 6). The first line must answer OK:"
 log "  echo '$digest  /root/${tarball##*/}' | sha256sum -c -"
+log "  mkdir -p /root/rel/$id && tar -xzf /root/${tarball##*/} -C /root/rel/$id"
+log "  /root/rel/$id/deploy/scripts/bootstrap.sh host"
+log "  bfs-release install /root/${tarball##*/} $digest"
+log "a new box takes the same values through runbook steps 8 to 12 instead"

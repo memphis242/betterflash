@@ -19,21 +19,22 @@
 # failing for over a week, with three weeks left to fix it.
 set -Eeuo pipefail
 BFS_JOB=bfs-cert-check
-BFS_UNIT=bfs-cert-check.service
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 readonly MIN_DAYS=21
 
 bfs_ping_on_exit HC_CERT_URL
 bfs_source_env "$BFS_HOST_ENV"
-: "${BFS_HOSTNAME:?$BFS_HOST_ENV must set BFS_HOSTNAME}"
+[[ -n ${BFS_HOSTNAME:-} && $BFS_HOSTNAME != flashcards.example.com ]] \
+  || bfs_die "$BFS_HOST_ENV does not name the sync hostname: BFS_HOSTNAME is ${BFS_HOSTNAME:-unset}. Set it (runbook step 9), then: systemctl restart caddy"
 
 # Connect by name, so the public A record is exercised too: a record that no
 # longer points at this box fails here rather than only on the phone.
 handshake=$(timeout 20 openssl s_client -connect "$BFS_HOSTNAME:443" \
   -servername "$BFS_HOSTNAME" -verify_hostname "$BFS_HOSTNAME" </dev/null 2>/dev/null) \
-  || bfs_die "no TLS handshake with $BFS_HOSTNAME:443. Either the name no longer resolves to this box (getent hosts $BFS_HOSTNAME vs ip -4 addr show wt0) or Caddy is down (systemctl status caddy)."
+  || bfs_die "no TLS handshake with $BFS_HOSTNAME:443. Either the volume is locked or Caddy is down, or the name no longer resolves to this box. bfs-health tells which, and what to do."
 
 if ! grep -q 'Verify return code: 0 (ok)' <<<"$handshake"; then
   code=$(grep -m1 'Verify return code:' <<<"$handshake" || echo 'no verify result')

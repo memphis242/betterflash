@@ -13,9 +13,9 @@
 # Caddy's state (reissued from the DNS token), swap, caches, logs, releases.
 set -Eeuo pipefail
 BFS_JOB=bfs-backup
-BFS_UNIT=bfs-backup.service
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 # shellcheck disable=SC2034 # read by common.sh on exit
 BFS_CLEANUP=bfs_resume_sync
@@ -35,7 +35,8 @@ rm -rf -- "$STAGE"
 mv -T "$STAGE.new" "$STAGE"
 
 # --retry-lock waits for a weekly verify that is still running.
-restic backup --retry-lock 30m --tag bfs "$STAGE" "$BFS_SECRETS_DIR" /etc/bfs
+restic backup --retry-lock 30m --tag bfs "$STAGE" "$BFS_SECRETS_DIR" /etc/bfs \
+  || bfs_die "the accounts were snapshotted and verified in $STAGE and sync is running again, but restic could not upload them, so the off-site copy is a day older than it should be. $BFS_RESTIC_CAUSES. Then: systemctl start bfs-backup"
 
 bfs_ok_summary="backed up $bfs_snapshot_summary"
 bfs_log "$bfs_ok_summary"

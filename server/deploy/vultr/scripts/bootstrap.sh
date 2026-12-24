@@ -17,6 +17,10 @@
 # and units always match the release. It never formats a disk, never touches
 # secrets, and never overwrites host.env,
 # healthchecks.env or limits.conf once they exist.
+#
+# Each stage is announced before it starts, so a run that stops says where,
+# and the remedy is always the same: fix what the message names and run the
+# same command again.
 set -Eeuo pipefail
 BFS_JOB=bootstrap
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,6 +28,7 @@ readonly DEPLOY_DIR=${here%/scripts}
 readonly BUNDLE_DIR=${DEPLOY_DIR%/deploy}
 # shellcheck source=lib/common.sh
 . "$here/lib/common.sh"
+bfs_record_session "$@"
 
 readonly HOSTNAME_WANTED=bfs-host
 readonly SWAP_MB=2048
@@ -38,6 +43,12 @@ readonly CADDY_RESTART=/run/bfs-caddy-restart
 # started again however this script ends.
 trap bfs_resume_sync EXIT
 
+# Announce a stage and remember it for the message of an unexpected failure.
+stage() {
+  bfs_log "$1"
+  bfs_fail_hint="It stopped while it was at: $1. Every stage is safe to repeat: fix what that message names and run $0 ${command_name} again."
+}
+
 check_os() {
   # shellcheck source=/dev/null
   . /etc/os-release
@@ -48,13 +59,14 @@ check_os() {
 }
 
 install_packages() {
-  dnf -y -q install epel-release
+  local why="dnf could not install packages (its message is above). Usual causes: no route out of the box (curl -sI https://repo.almalinux.org), a mirror that is briefly out of step (dnf clean metadata, then retry), or another dnf at work (dnf-automatic runs each morning; wait for it). Then run this again."
+  dnf -y -q install epel-release || bfs_die "$why"
   # The server runs on the system Python. Its Pillow comes inside the release,
   # not from a repository: EPEL, which is here for restic, does not update its
   # Pillow package.
   # curl is deliberately absent: the image ships curl-minimal, which conflicts.
   dnf -y -q install firewalld cryptsetup sqlite restic python3 openssl tar \
-    policycoreutils-python-utils dnf-automatic dnf-plugins-core util-linux
+    policycoreutils-python-utils dnf-automatic dnf-plugins-core util-linux || bfs_die "$why"
 }
 
 setup_hostname() {
@@ -98,7 +110,7 @@ setup_firewall() {
   firewall-cmd -q --reload
   local problems active
   problems=$(bfs_firewall_problems)
-  [[ -z $problems ]] || bfs_die "the firewall is not as intended after setup: ${problems//$'\n'/; }"
+  [[ -z $problems ]] || bfs_die "the firewall is not as intended after setup: ${problems//$'\n'/; }. Undo any firewalld change made by hand (firewall-cmd --list-all-zones; firewall-cmd --list-all-policies), then run this again: it rebuilds the policy from nothing."
   active=$(firewall-cmd --get-active-zones)
   grep '^trusted' <<<"$active" >/dev/null || bfs_warn "wt0 is not active in zone trusted yet (is NetBird up? netbird status)"
   bfs_log "firewalld active zones: $(tr '\n' ' ' <<<"$active")"
@@ -220,12 +232,21 @@ install_files() {
   fi
   if [[ ! -f $BFS_HOST_ENV ]]; then
     install -m 644 "$DEPLOY_DIR/env/host.env.example" "$BFS_HOST_ENV"
-    bfs_warn "created $BFS_HOST_ENV from the example; edit BFS_HOSTNAME, BFS_BIND_IP and BFS_LUKS_DEVICE"
+    bfs_warn "created $BFS_HOST_ENV from the example; edit BFS_HOSTNAME, BFS_BIND_IP and BFS_LUKS_DEVICE (runbook step 9)"
+  else
+    # Read in a subshell: nothing here needs the values.
+    local gaps
+    gaps=$(bfs_source_env "$BFS_HOST_ENV" && bfs_host_env_gaps) || true
+    [[ -z $gaps ]] || bfs_warn "$BFS_HOST_ENV leaves $(tr '\n' ' ' <<<"$gaps")unset or at its example value, so the volume cannot be unlocked or the proxy started; set it (runbook step 9)"
   fi
   if [[ ! -f $BFS_HC_ENV ]]; then
     install -m 600 "$DEPLOY_DIR/env/healthchecks.env.example" "$BFS_HC_ENV"
-    bfs_warn "created $BFS_HC_ENV from the example; paste the six Healthchecks.io ping URLs"
+    bfs_warn "created $BFS_HC_ENV from the example; paste the six Healthchecks.io ping URLs (runbook step 11)"
   else
+    # A URL left as the example reports nowhere, like a missing one.
+    local examples
+    examples=$(sed -n 's/^\(HC_[A-Z_]*\)=.*replace-me.*/\1/p' "$BFS_HC_ENV" | tr '\n' ' ')
+    [[ -z $examples ]] || bfs_warn "$BFS_HC_ENV still holds the example URL for ${examples}so those jobs report to no dead-man switch. Paste each check's ping URL (runbook step 11)."
     # A job whose ping URL is missing still runs, but alerts nobody.
     local key
     while IFS='=' read -r key _; do
@@ -265,12 +286,19 @@ enable_units() {
   systemctl disable caddy.service bfs-sync.service >/dev/null 2>&1 || true
   if [[ -e $CADDY_RESTART ]]; then
     if systemctl is-active --quiet caddy; then
-      (
+      # Caddy's verdict is kept, and shown only when it is a refusal: it
+      # names the line at fault, and holds no credential.
+      local verdict
+      verdict=$(
         bfs_source_env "$BFS_HOST_ENV"
         bfs_source_env "$BFS_SECRETS_DIR/caddy.env"
-        /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
-      ) || bfs_die "the new Caddy configuration does not validate, so the running Caddy was left alone. It would fail at the next restart. Check it as shown in runbook section 9, then rerun this script."
-      systemctl restart caddy
+        /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1
+      ) || {
+        tail -n 15 <<<"$verdict" >&2
+        bfs_die "the new Caddy configuration does not validate (Caddy's reason is above), so the running Caddy was left alone and keeps serving. It would fail at the next restart. If the reason names a value from $BFS_HOST_ENV or caddy.env, correct that file; then run this again."
+      }
+      systemctl restart caddy \
+        || bfs_die "Caddy did not restart on the new binary or configuration, so sync is unreachable: journalctl -u caddy -n 50. When it is fixed, run this again."
       bfs_log "restarted caddy on the new binary or configuration"
     fi
     # A Caddy that is not running starts on the new files.
@@ -280,23 +308,33 @@ enable_units() {
 
 cmd_host() {
   bfs_require_root
+  stage "checking the operating system"
   check_os
+  stage "installing packages (a few silent minutes on a new box)"
   install_packages
   setup_hostname
+  stage "building the firewall"
   setup_firewall
+  stage "restricting SSH to keys"
   setup_sshd
+  stage "hardening the host and scheduling security updates"
   harden_host
+  stage "creating the service accounts and directories"
   setup_users_and_dirs
+  stage "installing the commands, units and Caddy from this release"
   install_files
+  stage "setting SELinux labels"
   setup_selinux
+  stage "enabling the timers and restarting Caddy if its files changed"
   enable_units
   rpm -q netbird >/dev/null 2>&1 || bfs_warn "netbird is not installed; cloud-init should have installed it (runbook step 6)"
-  bfs_log "host ready"
+  bfs_log "host ready. Sessions of every bfs command are kept in the journal: bfs-log"
 }
 
 cmd_volume() {
   bfs_require_root
   bfs_require_unlocked
+  stage "preparing the directories on the volume"
   install -d -m 755 -o root -g root "$BFS_MOUNT"
   install -d -m 700 -o "$BFS_USER" -g "$BFS_USER" "$BFS_STATE"
   install -d -m 700 -o root -g root "$BFS_SECRETS_DIR" "$RESTIC_CACHE_DIR"
@@ -305,6 +343,7 @@ cmd_volume() {
   install -d -m 711 -o root -g root "$BFS_RESTORE_DIR"
 
   if [[ ! -f $BFS_SWAPFILE ]]; then
+    stage "writing the $SWAP_MB MiB swap file (about a minute)"
     # dd, not fallocate: swapon rejects a file with unwritten extents. On the
     # encrypted volume because swapped pages are process memory verbatim.
     dd if=/dev/zero of="$BFS_SWAPFILE.partial" bs=1M count="$SWAP_MB" status=none
@@ -322,8 +361,10 @@ cmd_volume() {
       install -m 600 /dev/stdin "$BFS_REGISTRY" <<<'{"accounts": []}'
     fi
   fi
+  stage "setting SELinux labels and turning swap on"
   restorecon -RF "$BFS_MOUNT"
-  swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null || swapon "$BFS_SWAPFILE"
+  swapon --show=NAME --noheadings | grep -x "$BFS_SWAPFILE" >/dev/null || swapon "$BFS_SWAPFILE" \
+    || bfs_die "swapon $BFS_SWAPFILE failed (its message is above). \"Permission denied\" is SELinux: see the denial with ausearch -m AVC -ts recent, and the label with ls -Z $BFS_SWAPFILE (it must be swapfile_t). A damaged file is rebuilt by removing it and running this again."
 
   local f missing=()
   for f in caddy.env backup.env restic-password; do
@@ -333,7 +374,8 @@ cmd_volume() {
   bfs_log "volume ready: $(df -h --output=size,avail "$BFS_MOUNT" | tail -1 | tr -s ' ')"
 }
 
-case ${1:-} in
+readonly command_name=${1:-}
+case $command_name in
   host) cmd_host ;;
   volume) cmd_volume ;;
   *) bfs_die "usage: bootstrap.sh host|volume" ;;

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# Read again what the bfs commands and the scheduled jobs printed. Every run
+# is in the journal under the command's name: a job started by its timer, and,
+# through bfs_record_session, a command typed at a terminal, with a line for
+# who started it and one for how it ended.
+#
+#   bfs-log                       everything, oldest first, in a pager
+#   bfs-log release unlock        only these commands; "bfs-" may be left out
+#   bfs-log backup --since -2d    journalctl options may follow the names:
+#   bfs-log -f                    --since, --until, -n, -r, -f, -o short-iso
+#
+# The journal keeps the newest 500 MB (bootstrap.sh sets that), on the boot
+# disk, readable by root. It holds no token, passphrase or card: bfs-account
+# records what it changed, never the token it printed.
+#
+# The server's own log is elsewhere: journalctl -u bfs-sync -u caddy, and
+# /srv/bfs/state/logs/sync.log for requests.
+set -Eeuo pipefail
+BFS_JOB=bfs-log
+# shellcheck source=lib/common.sh
+. /usr/local/lib/bfs/common.sh
+
+bfs_require_root
+
+# Every installed command, and the setup script, which is not installed.
+known=(bootstrap)
+for path in /usr/local/sbin/bfs-*; do
+  [[ ${path##*/} == "$BFS_JOB" ]] || known+=("${path##*/}")
+done
+
+wanted=()
+while (( $# > 0 )) && [[ $1 != -* ]]; do
+  name=$1
+  [[ $name == bootstrap || $name == bfs-* ]] || name="bfs-$name"
+  [[ " ${known[*]} " == *" $name "* ]] \
+    || bfs_die "'$1' is not a bfs command. Known: ${known[*]#bfs-}. journalctl options go after the names, for example: bfs-log release --since yesterday"
+  wanted+=("$name")
+  shift
+done
+(( ${#wanted[@]} > 0 )) || wanted=("${known[@]}")
+
+matches=()
+for name in "${wanted[@]}"; do matches+=(-t "$name"); done
+exec journalctl "${matches[@]}" "$@"

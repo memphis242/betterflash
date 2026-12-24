@@ -29,9 +29,9 @@
 # a new release (runbook section 6)
 set -Eeuo pipefail
 BFS_JOB=bfs-update-check
-BFS_UNIT=bfs-update-check.service
 # shellcheck source=lib/common.sh
 . /usr/local/lib/bfs/common.sh
+bfs_record_session "$@"
 
 readonly SECURITY_DAYS=3
 readonly GRACE_DAYS=14
