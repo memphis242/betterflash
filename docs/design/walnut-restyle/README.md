@@ -16,6 +16,13 @@ on the dark and the light theme canvas, at the real display sizes (96 to
 take further, add notes, and hand the shortlist back with the button at the
 top right.
 
+For chosen marks side by side in one PNG, on both canvases and at the real
+sizes, name them by file name prefix, each with an optional note:
+
+```sh
+python3 docs/design/walnut-restyle/generate/sheet.py /tmp/sheet.png 11 "13:from 01" 01
+```
+
 ## Round 1
 
 Ten treatments in four families. 01, 04 and 07 went forward.
