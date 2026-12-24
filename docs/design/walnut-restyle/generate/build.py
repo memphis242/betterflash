@@ -25,7 +25,8 @@ from shapes import MasterError, load_layers
 
 STUDY_DIR = Path(__file__).resolve().parent.parent
 REPOSITORY = STUDY_DIR.parents[2]
-DEFAULT_MASTER = REPOSITORY / "packaging" / "branding" / "walnut.png"
+# The illustration every candidate is traced from: the mark that shipped when the study began.
+DEFAULT_MASTER = Path(__file__).resolve().parent / "traced-walnut.png"
 FONTS_DIR = REPOSITORY / "packaging" / "fonts"
 
 # Inks for the one-color marks, by theme canvas.

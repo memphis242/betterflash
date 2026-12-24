@@ -1,8 +1,12 @@
 # BetterFlash walnut marks
 
-The colored sole walnut is the primary app identity. The blueberry and spinach
-pairings are bundled for selective future use. Keep their original colors in both
-themes; these are brand illustrations, not state indicators or action glyphs.
+The sole walnut is the primary app identity: a flat drawing in two tones, the
+kernel (`#d3b285`) and its folds (`#4a3526`), with no outline, rim, shading or
+highlights. Keep its colors in both themes; it is a brand mark, not a state
+indicator or action glyph.
+
+The blueberry and spinach pairings are bundled for selective future use. They
+are in the illustrated style the walnut had before and do not match it.
 
 ## Reserved tea studies
 
@@ -28,9 +32,17 @@ display size at the screen's pixel ratio. For example:
 BrandMark { variant: "walnut-blueberry" }
 ```
 
-Original approved presentation boards remain under `docs/design/food-logos/`.
-Transparent production assets were prepared with the built-in image generation
-tool. Exact extraction prompts and reference paths are recorded in `prompts.json`.
+`walnut.png` is drawn by script, with no image model. It is candidate 16 of
+the restyle study, `docs/design/walnut-restyle/round-2/16-two-tones.png`: the
+study's generator traces the illustrated walnut and redraws its silhouette and
+folds. To change the mark, change the generator, rebuild the candidate, copy it
+here and export the icons again. See `docs/design/walnut-restyle/README.md`.
+
+The two pairings and the illustrated walnut were extracted from the approved
+presentation boards under `docs/design/food-logos/` with the built-in image
+generation tool; `prompts.json` records the prompts and reference paths. The
+illustrated walnut is kept as
+`docs/design/walnut-restyle/generate/traced-walnut.png`.
 
 Run `scripts/export-brand-icons.sh` with ImageMagick installed to reproduce the
 committed desktop sizes (16, 24, 32, 48, 64, 128, 256, 512px) and Android density

@@ -52,6 +52,9 @@ at once. Feature details and priorities remain to be agreed as work resumes.
   scrolling for each side. Review statistics stay visible above a collapsible,
   initially expanded recall trace with room for its full graph and readout.
   See [card details](card-timeline-studies.md).
+- **Logo:** the walnut is a flat two-tone drawing of the kernel and its folds.
+  It is redrawn by script from the outlines of the earlier illustration, which
+  looked too AI-generated. See [the restyle study](design/walnut-restyle/README.md).
 
 ## Deferred desktop work
 
@@ -89,9 +92,6 @@ at once. Feature details and priorities remain to be agreed as work resumes.
   available for generated drafts. Review model quality and the two-request
   answer check during use, then add behavioral coverage when testing resumes.
   Quantity controls remain a follow-up. See [study support notes](study-support-ideas.md).
-- **Logo:** replace the current walnut mark with a deliberately drawn design.
-  The user may draw it digitally or commission an artist; the current mark
-  looks too AI-generated.
 - **Learning statistics:** refine the provisional library/deck learning score,
   coverage, and consistency measures; account for unreviewed material rather
   than scoring only the cards already reviewed. See

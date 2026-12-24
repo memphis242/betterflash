@@ -1,12 +1,16 @@
 # Walnut restyle study
 
-Candidate treatments of the BetterFlash walnut. The shipped mark reads as
-machine-generated: an ivory sticker rim, airbrushed highlights and a saturated
-gold. Each candidate keeps the same walnut drawing and changes only how it is
-rendered.
+Candidate treatments of the BetterFlash walnut. The illustrated mark the app
+shipped with read as machine-generated: an ivory sticker rim, airbrushed
+highlights and a saturated gold. Each candidate keeps the same walnut drawing
+and changes only how it is rendered.
 
-These are candidates awaiting a choice. None is wired into the app; the assets
-under `packaging/branding/` and the exported launcher icons are unchanged.
+## Outcome
+
+16 Two tones was adopted on 2026-12-24. `packaging/branding/walnut.png` is a
+copy of `round-2/16-two-tones.png`, and the launcher icons are exported from
+it. Where this study says "current mark" it means the illustrated one it
+started from, kept as `generate/traced-walnut.png` and shown as `00-current`.
 
 ## Viewing
 
@@ -62,8 +66,8 @@ Ten variations on the three marks picked in round 1, in `round-2/`.
 One-color marks come in two files, tinted for the dark and for the light theme
 canvas. For 09, 10 and 11 the two files are different drawings: on the dark
 canvas the marks carry the light instead of the shadow. Full-color marks are a
-single file. All masters are square 1254 px PNGs with alpha transparency and
-the same padding as `packaging/branding/walnut.png`.
+single file. All masters are square 1254 px PNGs with alpha transparency, the
+kernel placed where it sits in the illustrated walnut.
 
 Beside the masters of each round:
 
@@ -73,7 +77,7 @@ Beside the masters of each round:
   every full-size master at once is heavy enough to fail on a machine that is
   short of memory.
 
-`00-current.png` is a reduced copy of the shipped mark for comparison.
+`00-current.png` is a reduced copy of the illustrated walnut for comparison.
 `fonts.css` carries the two IBM Plex Mono weights from `packaging/fonts/` as
 inline data, so the board renders in the app's typeface even when a review
 tool serves it from a sandboxed origin; the license is
@@ -81,8 +85,8 @@ tool serves it from a sandboxed origin; the license is
 
 ## How they are made
 
-No image model is involved. `generate/` reads `packaging/branding/walnut.png`
-and separates it by tone into the silhouette, the outline, the folds, the form
+No image model is involved. `generate/` reads the illustrated walnut,
+`generate/traced-walnut.png`, and separates it by tone into the silhouette, the outline, the folds, the form
 shading and the highlights, then finds the centerlines of the folds. Each
 candidate is drawn from those shapes:
 
