@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en" data-lavish-annotate="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walnut restyle candidates</title>
+<script>
+  // Apply the stored or system theme before the first paint.
+  (function () {
+    var stored = null;
+    try { stored = localStorage.getItem("walnut-restyle:theme"); } catch (error) { stored = null; }
+    var system = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    document.documentElement.dataset.theme = stored === "light" || stored === "dark" ? stored : system;
+  })();
+</script>
+<link rel="stylesheet" href="fonts.css">
+<style>
+  /* Tokens mirror qml/Theme.qml. The two fixed canvases let a mark be judged
+     on both themes at once, whichever theme the board itself is in. */
+  :root {
+    --dark-canvas: #211722;
+    --dark-rule: #594454;
+    --dark-ink: #f7eee8;
+    --dark-ink-muted: #c9b7c0;
+    --light-canvas: #eee9e0;
+    --light-rule: #b8a69a;
+    --light-ink: #322832;
+    --light-ink-muted: #685a63;
+    --top-bar: 56px;
+  }
+  :root[data-theme="dark"] {
+    --canvas: var(--dark-canvas);
+    --surface: #2c202c;
+    --field: #241c28;
+    --rule: var(--dark-rule);
+    --ink: var(--dark-ink);
+    --ink-muted: var(--dark-ink-muted);
+    --accent: #e7a17d;
+    --accent-soft: #563b3f;
+    --action-fill: #e7a17d;
+    --action-ink: #211722;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --canvas: var(--light-canvas);
+    --surface: #f8f3ea;
+    --field: #fffdf8;
+    --rule: var(--light-rule);
+    --ink: var(--light-ink);
+    --ink-muted: var(--light-ink-muted);
+    --accent: #176f7b;
+    --accent-soft: #d7eef0;
+    --action-fill: #bde4e8;
+    --action-ink: #153d43;
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid;
+    grid-template-rows: var(--top-bar) minmax(0, 1fr);
+    background: var(--canvas);
+    color: var(--ink);
+    font: 14px/1.45 "Board Mono", "IBM Plex Mono", ui-monospace, "Adwaita Mono", "DejaVu Sans Mono", monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  button, textarea, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  :root[data-theme="dark"] .for-light, :root[data-theme="light"] .for-dark { display: none; }
+
+  /* Top bar */
+  .bar {
+    position: sticky;
+    top: env(safe-area-inset-top, 0px);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+    padding: 0 16px 0 20px;
+    background: var(--canvas);
+    border-bottom: 1px solid var(--rule);
+    overflow-anchor: none;
+  }
+  .bar h1 { margin: 0; font-size: 18px; font-weight: 700; white-space: nowrap; }
+  .bar-note { margin: 0; min-width: 0; flex: 1 1 auto; color: var(--ink-muted); font-size: 12px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status { color: var(--ink-muted); font-size: 12px; white-space: nowrap; }
+  .action {
+    padding: 8px 12px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .action:hover { background: var(--accent-soft); }
+  .action.primary { background: var(--action-fill); border-color: var(--action-fill); color: var(--action-ink); }
+  .round {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 1px solid var(--rule);
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+  }
+  .round:hover { background: var(--accent-soft); }
+  .glyph { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Work area */
+  main { display: flex; min-width: 0; min-height: 0; }
+  .board { flex: 1 1 0; min-width: 0; overflow: auto; overflow-anchor: none; padding: 16px 20px 20px; }
+  .board.with-reopen { padding-right: 60px; }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+    border-top: 1px solid var(--rule);
+    border-left: 1px solid var(--rule);
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-right: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+  }
+  .tile.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .tile-open {
+    display: block;
+    width: 100%;
+    padding: 10px 12px 6px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .tile-open:hover { background: var(--surface); }
+  .tile-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .number { color: var(--ink-muted); }
+  .name { min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .family {
+    margin-left: auto;
+    padding: 0 6px;
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    color: var(--ink-muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .tile-art { display: block; width: 100%; max-width: 250px; margin: 6px auto 0; aspect-ratio: 1; }
+  .tile-art img { display: block; width: 100%; height: 100%; }
+  .mini { display: block; width: 156px; height: 48px; margin: 4px auto 0; overflow: hidden; }
+  .mini img { display: block; width: 340px; height: 96px; max-width: none; margin: -24px 0 0 -184px; }
+  .tile-foot { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px 8px;
+    color: var(--ink-muted); font-size: 12px; }
+  .keep { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); white-space: nowrap; cursor: pointer; }
+  .tile-foot > span:first-child { white-space: nowrap; }
+  .keep input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+
+  /* Detail pane */
+  .grip {
+    flex: none;
+    width: 7px;
+    border-left: 1px solid var(--rule);
+    background: var(--canvas);
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .grip:hover, .grip:focus-visible { background: var(--accent-soft); }
+  .pane {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    width: var(--pane-width, 520px);
+    min-width: 0;
+    background: var(--surface);
+    overflow: auto;
+    overflow-anchor: none;
+  }
+  .pane-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 10px 18px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--rule);
+  }
+  .pane-head h2 { margin: 0; min-width: 0; flex: 1 1 auto; font-size: 16px; font-weight: 700;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pane-body { padding: 14px 18px 20px; }
+  .caption { margin: 16px 0 6px; color: var(--ink-muted); font-size: 12px; }
+  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1px; background: var(--rule);
+    border: 1px solid var(--rule); }
+  .on-dark-canvas { background: var(--dark-canvas); color: var(--dark-ink); }
+  .on-light-canvas { background: var(--light-canvas); color: var(--light-ink); }
+  .large { display: block; width: 100%; aspect-ratio: 1; padding: 8%; }
+  .large img { display: block; width: 100%; height: 100%; }
+  .sizes { border: 1px solid var(--rule); }
+  .sizes > div { padding: 10px 14px 6px; overflow-x: auto; }
+  .sizes > div + div { border-top: 1px solid var(--rule); }
+  .ladder { position: relative; width: 340px; height: 116px; }
+  .ladder img { display: block; width: 340px; height: 96px; max-width: none; }
+  .ladder span { position: absolute; top: 98px; font-size: 11px; opacity: 0.72; transform: translateX(-50%); }
+  .mock { display: flex; align-items: center; height: 64px; overflow: hidden; }
+  .mock + .mock { border-top: 1px solid var(--rule); }
+  .on-dark-canvas.mock { border-bottom: 1px solid var(--dark-rule); }
+  .on-light-canvas.mock { border-bottom: 1px solid var(--light-rule); }
+  .mock-cell { position: relative; display: grid; place-items: center; flex: none; width: 96px; height: 100%; }
+  .mock-cell::after { content: ""; position: absolute; right: 0; top: 12px; width: 1px; height: 40px; }
+  .on-dark-canvas .mock-cell::after { background: var(--dark-rule); }
+  .on-light-canvas .mock-cell::after { background: var(--light-rule); }
+  .mock-mark { width: 48px; height: 48px; background-repeat: no-repeat; background-size: 340px 96px;
+    background-position: -184px -24px; }
+  .mock-title { margin-left: 14px; font-size: 24px; font-weight: 700; }
+  .mocks { border: 1px solid var(--rule); }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 16px 0 0; }
+  dt { color: var(--ink-muted); }
+  dd { margin: 0; }
+  .field label { display: block; margin: 14px 0 4px; color: var(--ink-muted); font-size: 12px; }
+  .field textarea {
+    display: block;
+    width: 100%;
+    min-height: 64px;
+    padding: 8px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--field);
+    resize: vertical;
+    cursor: text;
+  }
+  .field textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+  .reopen { position: fixed; right: 14px; top: calc(var(--top-bar) + 14px); z-index: 2; background: var(--canvas); }
+
+  /* Manual-copy dialog */
+  dialog { width: min(560px, calc(100vw - 32px)); padding: 18px; border: 1px solid var(--rule); border-radius: 4px;
+    background: var(--surface); color: var(--ink); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+  dialog h2 { margin: 0 0 8px; font-size: 16px; }
+  dialog p { margin: 0 0 10px; color: var(--ink-muted); }
+  dialog textarea { display: block; width: 100%; height: 180px; padding: 8px 10px; border: 1px solid var(--rule);
+    border-radius: 4px; background: var(--field); }
+  dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Walnut restyle</h1>
+  <p class="bar-note" title="Each candidate is redrawn by script from the outlines of the current mark. No image model is involved.">10 candidates, redrawn by script from the current mark's own outlines</p>
+  <span class="status" id="status" role="status" aria-live="polite"></span>
+  <button class="action primary" id="send" type="button" title="Hand the ticked candidates and your notes back for the next round">Copy shortlist</button>
+  <button class="round" id="theme" type="button">
+    <svg class="glyph for-dark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>
+    <svg class="glyph for-light" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z"/></svg>
+  </button>
+</header>
+
+<main>
+  <section class="board" id="board" aria-label="Candidates">
+    <div class="tiles" id="tiles"></div>
+  </section>
+  <div class="grip" id="grip" role="separator" aria-orientation="vertical" aria-label="Resize the detail pane"
+       tabindex="0" title="Drag, or use the left and right arrow keys, to resize the detail pane" hidden></div>
+  <aside class="pane" id="pane" aria-label="Candidate details" hidden>
+    <div class="pane-head">
+      <h2 id="pane-title"></h2>
+      <button class="round" id="reset-width" type="button" title="Reset the pane to its default width" aria-label="Reset the pane to its default width" hidden>
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M20 6v12M7.5 12h9M10 9.5 7.5 12l2.5 2.5M14 9.5l2.5 2.5-2.5 2.5"/></svg>
+      </button>
+      <button class="round" id="collapse" type="button" title="Collapse the detail pane" aria-label="Collapse the detail pane">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5"/></svg>
+      </button>
+    </div>
+    <div class="pane-body" id="pane-body"></div>
+  </aside>
+</main>
+
+<button class="round reopen" id="reopen" type="button" title="Reopen the detail pane" aria-label="Reopen the detail pane" hidden>
+  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6M11 6.5 5.5 12l5.5 5.5"/></svg>
+</button>
+
+<dialog id="manual-copy" aria-labelledby="manual-copy-title">
+  <h2 id="manual-copy-title">Copy the shortlist</h2>
+  <p>The clipboard is not available here (CLIPBOARD_UNAVAILABLE). Select the text below, copy it, and paste it into the chat.</p>
+  <textarea id="manual-copy-text" readonly aria-label="Shortlist text"></textarea>
+  <div class="row"><button class="action" id="manual-copy-close" type="button">Close</button></div>
+</dialog>
+
+<script>
+"use strict";
+
+const CANDIDATES = Object.freeze([
+  { id: "00", slug: "00-current", name: "Current mark", family: "reference", themed: false, reference: true,
+    treatment: "The shipped mark: ivory sticker rim, dark outline, airbrushed highlights, saturated gold.",
+    small: "Strong at every size.",
+    asset: "Full color, raster." },
+  { id: "01", slug: "01-graphite-study", name: "Graphite study", family: "pencil", themed: true,
+    treatment: "Searched contour, folds worked dark, diagonal hatching over the shaded areas.",
+    small: "Hatching thins to a haze below 48 px; contour and folds carry it to 32 px.",
+    asset: "One pigment, tinted per theme (ivory on dark, graphite on light). Raster." },
+  { id: "02", slug: "02-contour-sketch", name: "Contour sketch", family: "pencil", themed: true,
+    treatment: "Contour gone over twice, each fold pressed in as one stroke, two faint upper curves. No shading.",
+    small: "The clearest pencil cut at 48 px; light at 16 to 24 px.",
+    asset: "One pigment, tinted per theme. Raster." },
+  { id: "03", slug: "03-colored-pencil", name: "Colored pencil", family: "pencil", themed: false,
+    treatment: "Ochre ground worked in three directions, sienna shading, umber folds and contour.",
+    small: "Holds as a solid shape at every size; the stroke texture is gone by 32 px.",
+    asset: "Full color, one file for both themes. Raster." },
+  { id: "04", slug: "04-solid-kernel", name: "Solid kernel", family: "simple", themed: true,
+    treatment: "One flat tone. The seam, two creases and two upper curves are cut out of the silhouette.",
+    small: "Seam and creases hold to 24 px; at 16 px only the split reads.",
+    asset: "One color, any tint. Vector-ready." },
+  { id: "05", slug: "05-monoline", name: "Monoline", family: "simple", themed: true,
+    treatment: "One even line weight: silhouette, seam, two creases, two upper curves. Sits with the app's line glyphs.",
+    small: "About 1.3 px of line at 48 px; needs a heavier cut for 16 to 24 px.",
+    asset: "One color, any tint. Vector-ready." },
+  { id: "06", slug: "06-two-halves", name: "Two halves", family: "simple", themed: true,
+    treatment: "Only the silhouette and the seam: two lobes facing each other.",
+    small: "Reads at every size down to 16 px.",
+    asset: "One color, any tint. Vector-ready." },
+  { id: "07", slug: "07-flat-tones", name: "Flat tones", family: "flat", themed: false,
+    treatment: "The present drawing with the rim, outline and highlights removed: kernel, one shading tone, folds, in a muted palette.",
+    small: "On a par with the current mark at every size.",
+    asset: "Three flat colors, one file for both themes. Vector-ready." },
+  { id: "08", slug: "08-linocut", name: "Linocut", family: "print", themed: true,
+    treatment: "A one-block relief print: inked kernel, folds and lit ridges cut away, hand-cut edge, uneven ink.",
+    small: "Holds like the solid kernel; the gouge marks are gone below 48 px.",
+    asset: "One ink, tinted per theme. Raster." },
+  { id: "09", slug: "09-engraving", name: "Engraving", family: "print", themed: true,
+    treatment: "Parallel lines that swell with the shading and bend over each lobe, inside an incised contour. On dark the lines carry the light instead of the shadow.",
+    small: "Lines merge into an even grey below 64 px; the folds still show at 32 px.",
+    asset: "One ink, a separate drawing per theme. Raster." },
+  { id: "10", slug: "10-stipple", name: "Stipple", family: "print", themed: true,
+    treatment: "Pen dots spaced by tone, as in a specimen plate, inside a thin contour. On dark the dots carry the light.",
+    small: "Dots merge below 64 px into a soft grey shape; the weakest of the ten when small.",
+    asset: "One ink, a separate drawing per theme. Raster." },
+]);
+
+const LADDER = Object.freeze({ sizes: [96, 64, 48, 32, 24, 16], gap: 12 });
+const PANE = Object.freeze({ fallback: 520, min: 380, max: 760, step: 16 });
+const STORE = "walnut-restyle:";
+
+const byId = (id) => document.getElementById(id);
+const candidateById = new Map(CANDIDATES.map((candidate) => [candidate.id, candidate]));
+
+function recall(key, fallback) {
+  try {
+    const raw = localStorage.getItem(STORE + key);
+    return raw === null ? fallback : JSON.parse(raw);
+  } catch (error) {
+    return fallback;
+  }
+}
+
+function remember(key, value) {
+  try { localStorage.setItem(STORE + key, JSON.stringify(value)); } catch (error) { /* storage is a convenience only */ }
+}
+
+const state = {
+  selected: recall("selected", null),
+  paneOpen: recall("pane-open", false),
+  paneWidth: recall("pane-width", PANE.fallback),
+  keep: new Set(recall("keep", [])),
+  notes: recall("notes", {}),
+  queued: null,
+};
+
+function file(candidate, theme) {
+  return candidate.slug + (candidate.themed ? "-on-" + theme : "") + ".png";
+}
+
+function element(tag, attributes, children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (key === "text") node.textContent = value;
+    else if (key === "class") node.className = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children || []) node.append(child);
+  return node;
+}
+
+function themedImages(candidate, folder, extra) {
+  return ["dark", "light"].map((theme) => element("img", Object.assign({
+    class: "for-" + theme, src: folder + file(candidate, theme), alt: "", loading: "lazy", decoding: "async",
+  }, extra || {})));
+}
+
+function buildTiles() {
+  const tiles = byId("tiles");
+  for (const candidate of CANDIDATES) {
+    const open = element("button", {
+      class: "tile-open", type: "button",
+      "aria-label": "Open details for " + candidate.id + " " + candidate.name,
+      title: candidate.treatment,
+    }, [
+      element("span", { class: "tile-head" }, [
+        element("span", { class: "number", text: candidate.id }),
+        element("span", { class: "name", text: candidate.name }),
+      ]),
+      element("span", { class: "tile-art" }, themedImages(candidate, "")),
+      element("span", { class: "mini", title: "Real sizes: 48, 32, 24 and 16 px" },
+        themedImages(candidate, "ladders/", { width: "340", height: "96" })),
+    ]);
+    open.addEventListener("click", () => select(candidate.id));
+
+    const foot = element("div", { class: "tile-foot" });
+    if (candidate.reference) {
+      foot.append(element("span", { text: "for comparison" }));
+    } else {
+      const box = element("input", { type: "checkbox", "data-keep": candidate.id });
+      box.checked = state.keep.has(candidate.id);
+      box.addEventListener("change", () => setKeep(candidate.id, box.checked));
+      foot.append(element("label", { class: "keep", title: "Shortlist this candidate for the next round" },
+        [box, document.createTextNode("Take further")]));
+    }
+    foot.append(element("span", { class: "family", text: candidate.family, title: "Family of treatment" }));
+    tiles.append(element("article", { class: "tile", "data-tile": candidate.id }, [open, foot]));
+  }
+}
+
+function ladderOffsets() {
+  const offsets = [];
+  let x = 0;
+  for (const size of LADDER.sizes) {
+    offsets.push(x);
+    x += size + LADDER.gap;
+  }
+  return offsets;
+}
+
+function buildPane(candidate) {
+  byId("pane-title").textContent = candidate.id + " " + candidate.name;
+  const body = byId("pane-body");
+  body.replaceChildren();
+
+  if (!candidate.reference) {
+    const box = element("input", { type: "checkbox", "data-keep": candidate.id });
+    box.checked = state.keep.has(candidate.id);
+    box.addEventListener("change", () => setKeep(candidate.id, box.checked));
+    body.append(element("label", { class: "keep" }, [box, document.createTextNode("Take further")]));
+
+    const note = element("textarea", { id: "note", rows: "3", placeholder: "What to keep, change or drop" });
+    note.value = state.notes[candidate.id] || "";
+    note.addEventListener("input", () => {
+      if (note.value.trim()) state.notes[candidate.id] = note.value;
+      else delete state.notes[candidate.id];
+      remember("notes", state.notes);
+      refreshStatus();
+    });
+    body.append(element("div", { class: "field" }, [
+      element("label", { for: "note", text: "Note on " + candidate.id + " (sent with the shortlist)" }), note,
+    ]));
+  }
+
+  body.append(element("p", { class: "caption", text: "On the dark and the light canvas" }));
+  body.append(element("div", { class: "pair" }, ["dark", "light"].map((theme) =>
+    element("span", { class: "large on-" + theme + "-canvas" },
+      [element("img", { src: file(candidate, theme), alt: candidate.name + " on the " + theme + " canvas" })]))));
+
+  body.append(element("p", { class: "caption", text: "Real sizes, in px" }));
+  const offsets = ladderOffsets();
+  body.append(element("div", { class: "sizes" }, ["dark", "light"].map((theme) => {
+    const ladder = element("div", { class: "ladder" },
+      [element("img", { src: "ladders/" + file(candidate, theme), width: "340", height: "96", alt: "" })]);
+    LADDER.sizes.forEach((size, index) => {
+      const label = element("span", { text: String(size) });
+      label.style.left = (offsets[index] + size / 2) + "px";
+      ladder.append(label);
+    });
+    return element("div", { class: "on-" + theme + "-canvas" }, [ladder]);
+  })));
+
+  body.append(element("p", { class: "caption", text: "In the app header, at 48 px" }));
+  body.append(element("div", { class: "mocks" }, ["dark", "light"].map((theme) => {
+    const mark = element("span", { class: "mock-mark" });
+    mark.style.backgroundImage = "url('ladders/" + file(candidate, theme) + "')";
+    return element("div", { class: "mock on-" + theme + "-canvas" }, [
+      element("span", { class: "mock-cell" }, [mark]),
+      element("span", { class: "mock-title", text: "Review" }),
+    ]);
+  })));
+
+  body.append(element("dl", {}, [
+    element("dt", { text: "Treatment" }), element("dd", { text: candidate.treatment }),
+    element("dt", { text: "Small sizes" }), element("dd", { text: candidate.small }),
+    element("dt", { text: "Asset" }), element("dd", { text: candidate.asset }),
+  ]));
+}
+
+function applyPane() {
+  const candidate = candidateById.get(state.selected) || null;
+  const open = Boolean(candidate) && state.paneOpen;
+  byId("pane").hidden = !open;
+  byId("grip").hidden = !open;
+  byId("reopen").hidden = open || !candidate;
+  byId("board").classList.toggle("with-reopen", !open && Boolean(candidate));
+  for (const tile of document.querySelectorAll("[data-tile]")) {
+    tile.classList.toggle("selected", open && tile.dataset.tile === state.selected);
+  }
+  if (!open) return;
+  const width = Math.min(PANE.max, Math.max(PANE.min, Number(state.paneWidth) || PANE.fallback));
+  document.documentElement.style.setProperty("--pane-width", width + "px");
+  byId("grip").setAttribute("aria-valuenow", String(width));
+  byId("grip").setAttribute("aria-valuemin", String(PANE.min));
+  byId("grip").setAttribute("aria-valuemax", String(PANE.max));
+  byId("reset-width").hidden = width === PANE.fallback;
+  buildPane(candidate);
+  revealTile(state.selected);
+}
+
+// Keep the picked tile in view by moving the board's own scroll position only.
+function revealTile(id) {
+  const board = byId("board");
+  const tile = document.querySelector('[data-tile="' + id + '"]');
+  if (!tile || board.scrollHeight <= board.clientHeight) return;
+  const top = tile.offsetTop - board.offsetTop;
+  if (top < board.scrollTop) board.scrollTop = top - 8;
+  else if (top + tile.offsetHeight > board.scrollTop + board.clientHeight) {
+    board.scrollTop = top + tile.offsetHeight - board.clientHeight + 8;
+  }
+}
+
+function select(id) {
+  state.selected = id;
+  state.paneOpen = true;
+  remember("selected", id);
+  remember("pane-open", true);
+  applyPane();
+}
+
+function setPaneOpen(open) {
+  state.paneOpen = open;
+  remember("pane-open", open);
+  applyPane();
+}
+
+function setPaneWidth(width) {
+  state.paneWidth = Math.round(Math.min(PANE.max, Math.max(PANE.min, width)));
+  remember("pane-width", state.paneWidth);
+  document.documentElement.style.setProperty("--pane-width", state.paneWidth + "px");
+  byId("grip").setAttribute("aria-valuenow", String(state.paneWidth));
+  byId("reset-width").hidden = state.paneWidth === PANE.fallback;
+}
+
+function setKeep(id, keep) {
+  if (keep) state.keep.add(id); else state.keep.delete(id);
+  remember("keep", [...state.keep].sort());
+  for (const box of document.querySelectorAll('[data-keep="' + id + '"]')) box.checked = keep;
+  refreshStatus();
+}
+
+function shortlist() {
+  return CANDIDATES.filter((candidate) => !candidate.reference).map((candidate) => ({
+    id: candidate.id,
+    label: candidate.name,
+    disposition: state.keep.has(candidate.id) ? "take-further" : "not-selected",
+    note: (state.notes[candidate.id] || "").trim(),
+  }));
+}
+
+function shortlistText(items) {
+  const kept = items.filter((item) => item.disposition === "take-further");
+  const lines = ["Walnut restyle shortlist: take further " +
+    (kept.length ? kept.map((item) => item.id + " " + item.label).join(", ") : "none") + "."];
+  for (const item of items) {
+    if (item.note) lines.push("- " + item.id + " " + item.label + " (" + item.disposition + "): " + item.note);
+  }
+  return lines.join("\n");
+}
+
+function signature(items) {
+  return JSON.stringify(items.map((item) => [item.id, item.disposition, item.note]));
+}
+
+function refreshStatus(message) {
+  const items = shortlist();
+  const kept = items.filter((item) => item.disposition === "take-further").length;
+  let text = kept + " of " + items.length + " shortlisted";
+  if (state.queued !== null) {
+    text += state.queued === signature(items) ? ", handed over" : ", changed since it was handed over";
+  }
+  byId("status").textContent = message || text;
+}
+
+async function sendShortlist() {
+  const items = shortlist();
+  const kept = items.filter((item) => item.disposition === "take-further");
+  if (!kept.length && !items.some((item) => item.note)) {
+    refreshStatus("Nothing to hand over yet: tick Take further on a candidate, or leave a note.");
+    return;
+  }
+  const text = shortlistText(items);
+  if (window.lavish && typeof window.lavish.queuePrompt === "function") {
+    window.lavish.queuePrompt(
+      text + "\nAccount for every candidate ID below before reporting back.",
+      { tag: "tracked-batch", text: "Shortlist: " + (kept.map((item) => item.id).join(", ") || "none"),
+        queueKey: "walnut-shortlist", data: { items } });
+    state.queued = signature(items);
+    refreshStatus("Queued. Press Send to Agent in the review bar to hand it over.");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    state.queued = signature(items);
+    refreshStatus("Copied. Paste it into the chat.");
+  } catch (error) {
+    byId("manual-copy-text").value = text;
+    byId("manual-copy").showModal();
+    byId("manual-copy-text").select();
+  }
+}
+
+function applyThemeControl() {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  const label = "Switch to the " + next + " theme";
+  byId("theme").title = label;
+  byId("theme").setAttribute("aria-label", label);
+}
+
+function wire() {
+  byId("theme").addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem(STORE + "theme", next); } catch (error) { /* storage is a convenience only */ }
+    applyThemeControl();
+  });
+  byId("send").addEventListener("click", sendShortlist);
+  byId("collapse").addEventListener("click", () => setPaneOpen(false));
+  byId("reopen").addEventListener("click", () => setPaneOpen(true));
+  byId("reset-width").addEventListener("click", () => setPaneWidth(PANE.fallback));
+  byId("manual-copy-close").addEventListener("click", () => byId("manual-copy").close());
+
+  const grip = byId("grip");
+  grip.addEventListener("pointerdown", (event) => {
+    grip.setPointerCapture(event.pointerId);
+    const move = (moveEvent) => setPaneWidth(window.innerWidth - moveEvent.clientX);
+    const stop = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", stop);
+      grip.removeEventListener("pointercancel", stop);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", stop);
+    grip.addEventListener("pointercancel", stop);
+    event.preventDefault();
+  });
+  grip.addEventListener("keydown", (event) => {
+    const steps = { ArrowLeft: PANE.step, ArrowRight: -PANE.step };
+    if (!(event.key in steps)) return;
+    setPaneWidth((Number(state.paneWidth) || PANE.fallback) + steps[event.key]);
+    event.preventDefault();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || byId("pane").hidden || byId("manual-copy").open) return;
+    if (document.activeElement && document.activeElement.tagName === "TEXTAREA") {
+      document.activeElement.blur();
+      return;
+    }
+    setPaneOpen(false);
+  });
+}
+
+buildTiles();
+wire();
+applyThemeControl();
+// A review host may attach its hand-over channel after this script runs.
+function nameHandOver() {
+  const hosted = Boolean(window.lavish && typeof window.lavish.queuePrompt === "function");
+  byId("send").textContent = hosted ? "Queue shortlist" : "Copy shortlist";
+}
+nameHandOver();
+window.addEventListener("load", nameHandOver);
+setTimeout(nameHandOver, 1500);
+applyPane();
+refreshStatus();
+</script>
+</body>
+</html>
