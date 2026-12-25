@@ -1,10 +1,11 @@
-# Every 5 minutes, also while the volume is locked (it then reports "locked").
+# Daily 09:15 UTC, and 10 minutes after every boot: a reboot locks the volume,
+# and the check then reports "locked" unless it was unlocked in time.
 [Unit]
 Description=BetterFlash sync health check timer
 
 [Timer]
-OnCalendar=*:0/5
-Persistent=true
+OnCalendar=*-*-* 09:15:00 UTC
+OnBootSec=10min
 RandomizedDelaySec=30s
 
 [Install]

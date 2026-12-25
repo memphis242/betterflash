@@ -70,7 +70,7 @@ dials out, so no inbound port is open.
 On the VPN side the box admits SSH and HTTPS and rejects everything else,
 pings included (firewalld's `bfs-vpn` policy), and Caddy asks the server about
 the device token before it reads a request. `bfs-health` checks the host
-firewall every five minutes.
+firewall daily and after every boot.
 
 | Path | On | Holds |
 |---|---|---|
@@ -155,7 +155,7 @@ Put every credential in your password manager as you create it.
 
    | Check | Period | Grace |
    |---|---|---|
-   | `bfs-health` | 5 minutes | 10 minutes |
+   | `bfs-health` | 1 day | 2 hours |
    | `bfs-backup` | 1 day | 2 hours |
    | `bfs-cert` | 1 day | 1 day |
    | `bfs-verify` | 7 days | 6 hours |
@@ -660,7 +660,8 @@ not come back within a few minutes, use the View Console and run
 ## 5. Unlock after a reboot
 
 After any reboot, including Vultr maintenance, sync is down until you unlock
-the volume. `bfs-health` alerts until then. Devices keep working offline.
+the volume. `bfs-health` alerts 10 minutes after the boot if it is still
+locked, and daily until you unlock it. Devices keep working offline.
 
 ```bash
 ssh root@bfs-host.netbird.cloud      # or root@100.x.y.z
@@ -1016,7 +1017,7 @@ device tokens that `bfs-account` prints and every key an editor shows.
 
 | Check | Fails when |
 |---|---|
-| `bfs-health` (5 min) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, no release is installed, the server fails on loopback or through Caddy, a request without a device token is not refused, `host.env` holds an example value, DNS or the NetBird address changed, or a disk is 85% full |
+| `bfs-health` (daily, and 10 minutes after a boot) | the firewall is not as `bootstrap.sh` set it up, the volume is locked, swap or a service is down, no release is installed, the server fails on loopback or through Caddy, a request without a device token is not refused, `host.env` holds an example value, DNS or the NetBird address changed, or a disk is 85% full |
 | `bfs-backup` | an account fails verification, or the upload fails |
 | `bfs-verify` | pruning or the repository check fails, or the B2 key on the box can do more than read and upload |
 | `bfs-drill` | a restored account fails verification, or the server cannot start on it |

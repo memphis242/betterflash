@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Health dead-man switch (bfs-health.timer, every 5 minutes). Runs every check,
-# then pings HC_HEALTH_URL with /0 when all pass or /1 with the list of
+# Health dead-man switch (bfs-health.timer, daily and 10 minutes after boot).
+# Runs every check, then pings HC_HEALTH_URL with /0 when all pass or /1 with the list of
 # failures, so one alert names everything that is wrong at once.
 #
 # Checks:
