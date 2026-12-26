@@ -22,7 +22,14 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-git -c safe.directory="$PWD" -c safe.directory="$PWD/.git" clone --quiet --bare --no-local "file://$PWD" "$work/origin.git"
+# A repository with one commit, which holds what HEAD holds: the checkout in CI
+# has no history, and git does not push between such repositories freely.
+mkdir "$work/seed"
+git -c safe.directory="$PWD" archive HEAD | tar -x -C "$work/seed"
+git -C "$work/seed" init --quiet --initial-branch=main
+git -C "$work/seed" add --all --force
+git -C "$work/seed" -c user.name=rehearsal -c user.email=rehearsal@example.invalid commit --quiet -m "Rehearsal"
+git clone --quiet --bare --no-local "$work/seed" "$work/origin.git"
 podman build --quiet --tag bfs-rehearsal - >/dev/null <<'IMAGE'
 FROM docker.io/library/almalinux:10
 RUN dnf -y -q install systemd openssh-server openssh-clients iproute hostname procps-ng cryptsetup e2fsprogs firewalld dnf-plugins-core \

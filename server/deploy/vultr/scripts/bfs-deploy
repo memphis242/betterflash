@@ -86,7 +86,8 @@ fetch_tags() {
   install -d -m 755 /opt/bfs
   install -d -m 700 "$SOURCE" "$BUILDS" "${HANDLED%/*}"
   [[ -d $SOURCE/.git ]] || git init --quiet "$SOURCE"
-  repo_git fetch --quiet --force --prune --no-tags --depth=1 "$ORIGIN" '+refs/tags/deploy-*:refs/tags/deploy-*' \
+  # Not --depth=1: with that, git fails without a word when no tag matches.
+  repo_git fetch --quiet --force --prune --no-tags "$ORIGIN" '+refs/tags/deploy-*:refs/tags/deploy-*' \
     || bfs_die "could not fetch the deploy tags from $ORIGIN (git's message is above). Usually the network: curl -sI https://github.com"
 }
 

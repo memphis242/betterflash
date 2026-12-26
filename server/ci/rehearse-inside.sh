@@ -49,7 +49,7 @@ ssh-keygen -q -t ed25519 -N '' -f /root/stranger
 install -d /etc/bfs
 BFS_DEPLOY_KEY=/root/operator.pub /root/bfs-setup/deploy-tag.sh signer >/etc/bfs/deploy-signers
 bfs_deploy=(/root/bfs-setup/bfs-deploy)
-dnf -y -q install git-core >/dev/null 2>&1
+dnf -y -q install git-core >"$LOG" 2>&1
 git config --global user.name rehearsal
 git config --global user.email rehearsal@example.invalid
 git config --global --add safe.directory '*'
