@@ -132,6 +132,7 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
     connect(m_app, &AppController::syncBatchReady, this, &SyncController::handleBatch);
     connect(m_app, &AppController::syncResponseApplied, this, &SyncController::finishApply);
     connect(m_app, &AppController::syncNoticesChanged, this, &SyncController::setSyncNotices);
+    setSyncNotices(m_app->syncNotices());
     connect(m_app, &AppController::syncBatchFailedForRequest, this, [this](const QString &requestId, const QString &code, const QString &message) {
         if (active(requestId, Phase::Preparing)) fail(code, message);
     });
@@ -641,7 +642,7 @@ void SyncController::setSyncNotices(const QVariantMap &notices) {
     Q_ASSERT(m_conflictedRecords.size() <= 10);
     m_notice.clear();
     if (m_contentConflicts > 0) {
-        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflicting change(s) were resolved. Resolutions can include preserving an established daily schedule after conflicting offline reviews or postponements, or deleting cards written into a deleted deck. Review history is retained, and the master ledger retains the submitted content and resolution. Inspect the affected cards and their history; recover earlier content from the master ledger if needed.").arg(m_contentConflicts);
+        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflicting change(s) were resolved. Concurrent edits, schedule changes or deck deletions may have affected these records. Check the cards and review history. Your server administrator can recover earlier versions from the master ledger.").arg(m_contentConflicts);
         if (!m_conflictedRecords.isEmpty()) m_notice += QStringLiteral(" Affected records (up to 10): ") + m_conflictedRecords.join(QStringLiteral(", "));
     }
     if (m_hierarchyResolutions > 0) {

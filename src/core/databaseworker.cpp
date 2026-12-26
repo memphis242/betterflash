@@ -290,7 +290,15 @@ void DatabaseWorker::initialize()
         ||m_cursor<0||m_cursor>9007199254740991LL) {
         fail("STORAGE_METADATA","Device metadata is invalid. Preserve the database and inspect the details.");shutdown();return;
     }
-    if (publishSnapshot()) done("Ready");
+    const QVariantMap notices=syncNotices();
+    const QString noticeError=m_sqlDetail;
+    if (!notices.isEmpty()) emit syncNoticesChanged(notices);
+    if (!publishSnapshot()) return;
+    if (!noticeError.isEmpty()) {
+        fail("SYNC_NOTICES","Could not load sync notices. Preserve the collection and inspect the storage details.",noticeError);
+        return;
+    }
+    done("Ready");
 }
 bool DatabaseWorker::migrate()
 {
@@ -327,6 +335,7 @@ bool DatabaseWorker::migrate()
             "CREATE TABLE IF NOT EXISTS seen_events(id TEXT PRIMARY KEY,seq INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE IF NOT EXISTS local_events(id TEXT PRIMARY KEY,target_type TEXT NOT NULL,target_id TEXT NOT NULL,event TEXT NOT NULL,echoed INTEGER NOT NULL DEFAULT 0)",
             "CREATE INDEX IF NOT EXISTS local_events_target ON local_events(target_type,target_id)",
+            "CREATE TABLE IF NOT EXISTS change_origins(id TEXT PRIMARY KEY,base_cursor INTEGER NOT NULL,previous_id TEXT)",
             "CREATE TABLE IF NOT EXISTS remote_pending(seq INTEGER PRIMARY KEY,event_id TEXT UNIQUE NOT NULL,event TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS remote_deletion_scopes(seq INTEGER PRIMARY KEY,scopes TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS entity_sequences(entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(entity_type,entity_id))",
@@ -441,6 +450,8 @@ bool DatabaseWorker::migrate()
             const QVariantMap event{{"id",pending.value(0)},{"deviceId",pending.value(1)},{"type",pending.value(2)},{"payload",payload.object().toVariantMap()},{"createdAt",pending.value(4)}};
             if (!execute("INSERT OR IGNORE INTO local_events(id,target_type,target_id,event) VALUES(?,?,?,?)",{pending.value(0),pending.value(5),pending.value(6),json(event)})) return false;
         }
+        // Pin pending changes at upgrade so subsequent download pages cannot move their base.
+        if (!execute("INSERT OR IGNORE INTO change_origins(id,base_cursor) SELECT id,CAST(value AS INTEGER) FROM sync_outbox CROSS JOIN metadata WHERE key='sync_cursor'")) return false;
         return execute("PRAGMA user_version=10");
     });
     const QString migrationError=m_sqlDetail;
@@ -660,6 +671,9 @@ bool DatabaseWorker::appendLocalChange(const QString &type, const QVariantMap &s
     if (!valid) {m_sqlDetail=valid.error();return false;}
     return execute("INSERT INTO sync_outbox(id,device_id,event_type,payload,created_at,target_type,target_id) VALUES(?,?,?,?,?,?,?)",{id,m_deviceId,type,json(payload),createdAt,targetType,targetId})
         && execute("INSERT INTO seen_events(id,seq) VALUES(?,0)",{id})
+        && execute("INSERT INTO change_origins(id,base_cursor,previous_id) VALUES(?,?,"
+                   "(SELECT id FROM local_events WHERE target_type=? AND target_id=? AND echoed=0 ORDER BY rowid DESC LIMIT 1))",
+                   {id,m_cursor,targetType,targetId})
         && execute("INSERT INTO local_events(id,target_type,target_id,event) VALUES(?,?,?,?)",{id,targetType,targetId,encoded});
 }
 bool DatabaseWorker::validateMedia(const struct model::Card &record)
@@ -3174,7 +3188,19 @@ QVariantMap DatabaseWorker::syncNotices()
     QJsonParseError error;
     const QJsonDocument document=QJsonDocument::fromJson(query.value(0).toString().toUtf8(),&error);
     if (error.error!=QJsonParseError::NoError || !document.isObject()) { m_sqlDetail="Stored sync notices are invalid. Preserve the database and inspect its metadata."; return {}; }
-    return document.object().toVariantMap();
+    const QVariantMap notices=document.object().toVariantMap();
+    for (const QString &key:{QStringLiteral("contentConflictCount"),QStringLiteral("hierarchyResolutionCount")}) {
+        const qint64 count=document.object().value(key).toInteger(-1);
+        if (count<0||count>9007199254740991LL) {
+            m_sqlDetail="Stored sync notice count is invalid: "+key;
+            return {};
+        }
+    }
+    if (notices.value("records").toList().size()>10) {
+        m_sqlDetail="Stored sync notice records exceed the display limit.";
+        return {};
+    }
+    return notices;
 }
 void DatabaseWorker::acknowledgeSyncNotices(const QString &revision)
 {
@@ -3202,17 +3228,27 @@ void DatabaseWorker::requestSyncBatch(const QString &requestId)
     if (!ready()) {emit syncBatchFailed("STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");emit syncBatchFailedForRequest(requestId,"STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");return;}
     const auto reject=[&](const QString &code,const QString &message,const QString &detail={}) {fail(code,message,detail);emit syncBatchFailed(code,message);emit syncBatchFailedForRequest(requestId,code,message);};
     if (requestId.size()>128||requestId.contains(QChar::Null)) {reject("INVALID_SYNC_REQUEST","Choose a sync request identifier of at most 128 characters.");return;}
-    QVariantList events;QSqlQuery q(m_db);qint64 bytes=512,mediaBytes=0;bool hasMoreLocal=false;
+    QVariantList events;QVariantMap origins;QSqlQuery q(m_db);qint64 bytes=512,mediaBytes=0;bool hasMoreLocal=false;
     QSet<QString> mediaNames;
     const QString mediaDirectory=QDir(QFileInfo(m_path).absolutePath()).filePath("media");
-    if (!q.exec("SELECT id,device_id,event_type,payload,created_at FROM sync_outbox ORDER BY position LIMIT 101")) {reject("SYNC_READ","Could not load pending sync changes. Try syncing again.",q.lastError().text());return;}
+    if (!q.exec("SELECT id,device_id,event_type,payload,created_at,base_cursor,previous_id FROM sync_outbox LEFT JOIN change_origins USING(id) ORDER BY position LIMIT 101")) {reject("SYNC_READ","Could not load pending sync changes. Try syncing again.",q.lastError().text());return;}
     while (q.next()) {
         const QJsonDocument payload=QJsonDocument::fromJson(q.value(3).toString().toUtf8());
         if (!payload.isObject()) {reject("SYNC_STORAGE","A stored sync payload is invalid. Preserve the database and repair the pending event before syncing.",QStringLiteral("sync_outbox event %1 has a payload that is not a JSON object.").arg(q.value(0).toString().left(128)));return;}
         const QVariantMap event{{"id",q.value(0)},{"deviceId",q.value(1)},{"type",q.value(2)},{"payload",payload.object().toVariantMap()},{"createdAt",q.value(4)}};
+        bool validBase=false;
+        const qint64 base=q.value(5).toLongLong(&validBase);
+        const QString previous=q.value(6).toString();
+        if (!validBase||base<0||base>m_cursor||(!previous.isEmpty()&&!model::validUuid(previous))) {
+            reject("SYNC_STORAGE","A pending change has an invalid ledger position. Preserve the database and inspect the change.",q.value(0).toString());
+            return;
+        }
+        QVariantMap origin{{"cursor",base}};
+        if (!previous.isEmpty()) origin.insert("previousId",previous);
         const qsizetype size=json(event).toUtf8().size();
         if (size>model::maxSyncEventBytes) {reject("SYNC_EVENT_LIMIT","A stored change exceeds the sync limit. Shorten the affected card content before syncing.");return;}
-        if (events.size()>=100||bytes+size+1>model::maxSyncBatchBytes) {hasMoreLocal=true;break;}
+        const qsizetype entryBytes=size+json(origin).toUtf8().size()+q.value(0).toString().size()+6;
+        if (events.size()>=100||bytes+entryBytes>model::maxSyncBatchBytes) {hasMoreLocal=true;break;}
         const auto valid=betterflash::protocol::validateEvent(event);
         if (!valid) {reject("SYNC_STORAGE","A stored sync change is invalid. Preserve the database and inspect details.",valid.error());return;}
         if (event.value("type")==QStringLiteral("card.upsert") || event.value("type")==QStringLiteral("history.apply")) {
@@ -3244,7 +3280,8 @@ void DatabaseWorker::requestSyncBatch(const QString &requestId)
             if (mediaBytes+additionalBytes>model::maxMediaBytes) {hasMoreLocal=true;break;}
             mediaNames=std::move(combined);mediaBytes+=additionalBytes;
         }
-        bytes+=size+1;events.append(event);
+        origins.insert(q.value(0).toString(),origin);
+        bytes+=entryBytes;events.append(event);
     }
     QSet<QString> submitted;
     for (const QVariant &event:events) submitted.insert(event.toMap().value("id").toString());
@@ -3253,7 +3290,7 @@ void DatabaseWorker::requestSyncBatch(const QString &requestId)
     while (m_requestOrder.size()>64) m_requests.remove(m_requestOrder.takeFirst());
     const QVariantMap notices=syncNotices();
     if (!m_sqlDetail.isEmpty()) {reject("SYNC_STORAGE","Could not read retained sync notices. Preserve the database and inspect details.",m_sqlDetail);return;}
-    emit syncBatchReady({{"syncNotices",notices},{"deviceId",m_deviceId},{"cursor",m_cursor},{"events",events},{"hasMoreLocal",hasMoreLocal},
+    emit syncBatchReady({{"syncNotices",notices},{"deviceId",m_deviceId},{"cursor",m_cursor},{"events",events},{"changeOrigins",origins},{"hasMoreLocal",hasMoreLocal},
                          {"requestId",requestId},{"collectionId",m_collectionId}});
     done("Sync changes prepared");
 }

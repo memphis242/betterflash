@@ -88,7 +88,10 @@ AppController::AppController(const QString &storageDir,QObject *parent)
     connect(m_worker,&DatabaseWorker::actionRecorded,this,[this](const QString &id,const QString &label) {
         emit actionRecorded(id,label,m_completedOperationContext,historyContext());
     });
-    connect(m_worker,&DatabaseWorker::syncNoticesChanged,this,&AppController::syncNoticesChanged);
+    connect(m_worker,&DatabaseWorker::syncNoticesChanged,this,[this](const QVariantMap &notices) {
+        m_syncNotices=notices;
+        emit syncNoticesChanged(notices);
+    });
     connect(m_worker,&DatabaseWorker::historyApplied,this,&AppController::historyApplied);
     connect(m_worker,&DatabaseWorker::historyError,this,[this](const QString &code,const QString &message,const QString &detail) {
         emit historyInvalidated();

@@ -61,6 +61,7 @@ public:
     QString mediaPath() const;
     QString statusMessage() const { return m_statusMessage; }
     QVariantMap currentCard() const { return m_currentCard; }
+    QVariantMap syncNotices() const { return m_syncNotices; }
     QVariantMap lastError() const { return m_lastError; }
     bool busy() const { return m_busy; }
     bool developmentToolsEnabled() const;
@@ -220,6 +221,7 @@ private:
     QVariantList m_decks,m_cards,m_history,m_reviewSessions,m_pendingCards,m_reviewCards;
     QVariantList m_collectionIssues;
     bool m_collectionLoaded = false;
+    QVariantMap m_syncNotices;
     QVariantMap m_currentCard,m_lastError,m_pendingGradeCorrection;
     QSet<QString> m_leftReviewedVariants;
     bool m_busy = true;

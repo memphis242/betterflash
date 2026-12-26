@@ -222,7 +222,7 @@ clients could overwrite review schedules with stale card snapshots.
 Media uploads require `X-BetterFlash-Collection` to match the identity obtained
 from `/v1/info`; the server checks it before accepting attachment bytes. Clients
 also send this binding when downloading media.
-Existing prototype logs remain readable, but legacy resets encoded only as card
+Existing prototype ledgers remain readable, but legacy resets encoded only as card
 snapshots cannot be distinguished from content edits during fresh replay. If
 such resets matter, back up the current collection and explicitly reset or
 postpone the affected schedules again using upgraded clients before adding a
@@ -235,6 +235,19 @@ The request envelope is:
 ```json
 {"deviceId":"11111111-1111-4111-8111-111111111111","cursor":0,"events":[]}
 ```
+
+An optional `changeOrigins` map associates submitted change IDs with the
+master-ledger `cursor` known when each change was saved. A `previousId` can
+identify a pending local predecessor for the same record. Desktop and Android
+persist these values alongside the local change in one transaction. Retries
+and uploads split by size, attachment limits or count keep the original base.
+The request cursor still determines which changes to download. On upgrade,
+pending changes without an origin use the position known at upgrade. An
+earlier position that was never saved cannot be reconstructed.
+
+Upgrade the server first. Protocol 5 servers without this extension ignore
+the map, and clients that omit it receive request-cursor conflict detection.
+Neither side rewrites the original change JSON.
 
 Each event contains exactly `id`, `deviceId`, `type`, `payload`, and an ISO
 `createdAt` timestamp with a UTC offset. The server rejects an event with any
@@ -382,6 +395,12 @@ does not replace any existing forward, reverse, or cloze schedule, including a
 schedule advanced by offline phone reviews. New variant keys get initial
 schedules; removing a key removes its active schedule and retains past history.
 Explicit resets and postponements emit `variant.upsert` schedule mutations.
+A postponement with `reset: false` changes only the due date within the same
+learning phase. If a competing change moved the direction into a different
+phase, the current master-ledger schedule wins in full. When the submitted
+snapshot would overwrite progress, the server appends an authoritative
+schedule repair and a conflict notice in the same transaction. This applies
+to new uploads. Historical changes are preserved as recorded.
 
 The client retains each review in history. Rating corrections update the same
 history entry; correction events remain in the master ledger. Concurrent
@@ -418,24 +437,25 @@ no further page is requested. Endpoint and credential changes are unavailable
 until the local application finishes. Sync again to continue any remaining work.
 
 Concurrent edits of the same card or deck use server arrival order, independent
-of device wall clocks. This is whole-record resolution; different text fields
-are not automatically merged. The server retains both original events, records
-detected stale-cursor content conflicts, and returns conflict metadata with the
-affected sync page. The client reports a completed sync with content conflicts
+of device wall clocks. The later change replaces the whole record, even when
+the edits affect different fields. The server retains both change objects,
+checks for conflicts against the original ledger position and returns the
+conflict details with the affected page. The client reports a completed sync with content conflicts
 and up to ten affected record IDs so the user can inspect the result. The total
 count covers all conflicts even when the metadata list is truncated to 1,000
 records per page. Notice counts and up to ten record IDs are committed with the
 download cursor and retained in local collection metadata across canceled or
-failed later pages, app restarts, and clean subsequent syncs. Notices remain
-visible until marked read. Acknowledgment compares the displayed notice revision
+failed later pages, app restarts, and clean subsequent syncs. Settings loads
+retained notices at startup, even offline. They remain visible until marked
+read. Acknowledgment compares the displayed notice revision
 inside the database transaction, so a new notice cannot be erased by an older
 acknowledgment. Marking notices read changes only local metadata and emits no
-sync event. Detection is conservative for long backlogs: a device's own
-earlier upload can also be reported if its event has not yet reached that
-device's download cursor. Copied device IDs do not suppress conflict notices.
+sync event. A matching predecessor ID and device ID distinguish consecutive
+local edits across batches. A device ID alone cannot suppress a conflict.
+Missing predecessor information can produce a conservative notice.
 Content edits and reviews of the same card
 are independent and do not create content conflicts. Recovery currently requires
-the master ledger, rather than a graphical conflict editor. In an account database,
+access to the master ledger. In an account database,
 `content_conflicts` identifies the incoming and previous event sequences; select
 the corresponding `event_json` from `events` to recover either version, then
 save the desired content through the app. Do not edit the master ledger or rewind cursors.
@@ -453,7 +473,11 @@ whole subtree. Each deletion response wrapper carries authoritative
 `deletionScopes`, keyed by deleted root ID, with `decks` mapping deck IDs to
 parents and `cards` mapping card IDs to their decks. The server captures this
 scope at the deletion's sequence and persists it in the event transaction;
-client submissions cannot supply it. Clients store scopes with pending events
+client submissions cannot supply it. The server checks each affected card
+and deck for changes after the deletion's original ledger position, including
+new or moved descendants the deleting device never saw. Deletion still wins.
+The notice identifies the affected records and the master ledger retains
+the competing versions for recovery. Clients store scopes with pending events
 and apply them to local echoes as well as remote replay. Moving a deleted
 member out afterward cannot evade its tombstone, and downloading the same ledger
 in one page or many pages produces the same membership. Canonical event bytes
@@ -463,7 +487,7 @@ Clients apply this correction even on the device that authored the losing move
 and report `SYNC_HIERARCHY_RESOLVED`. The repair and its source event are committed
 in the same server transaction; retries cannot duplicate repairs. A cyclic move
 received before its repair is held durably while the download cursor advances,
-so a page boundary cannot strand an offline device. Prototype logs receive
+so a page boundary cannot strand an offline device. Prototype ledgers receive
 needed final-state hierarchy repairs when the projection is first initialized.
 
 Child decks received before their parent are retained and retried when the parent
