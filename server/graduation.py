@@ -4,6 +4,12 @@ import json
 from uuid import uuid4
 
 
+if __package__:
+    from .storage import append_master_change
+else:
+    from storage import append_master_change
+
+
 class GraduationProjection:
     def __init__(self, database, collection_id, validate_event, instant, protocol_error, replay=False):
         self.database = database
@@ -188,7 +194,7 @@ class GraduationProjection:
                                          (source_event["id"],)).fetchone()
         if existing is not None:
             raise self.protocol_error("STORAGE_ERROR", f"Graduation resolution for event {source_event['id']} "
-                                      f"already references sequence {existing[0]}. Preserve the account database and inspect its event log.", 500)
+                                      f"already references sequence {existing[0]}. Preserve the account database and inspect its master ledger.", 500)
         identifier = str(uuid4())
         variant = dict(conflict["variant"])
         variant["due"] = self.instant(variant["due"]).isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -196,9 +202,7 @@ class GraduationProjection:
         event = {"id": identifier, "deviceId": self.collection_id, "type": "variant.upsert",
                  "createdAt": created_at, "payload": {"variant": variant}}
         canonical = self.validate_event(event, self.collection_id)
-        cursor = self.database.execute("INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
-                                       (identifier, self.collection_id, canonical, event["createdAt"]))
-        seq = cursor.lastrowid
+        seq = append_master_change(self.database, event, canonical)
         self.database.execute("INSERT INTO graduation_resolutions VALUES(?,?)", (source_event["id"], seq))
         self.database.execute("INSERT INTO content_conflicts(seq,entity,entity_id,previous_seq,previous_event_id,event_id) "
                               "VALUES(?,'card',?,?,?,?)",

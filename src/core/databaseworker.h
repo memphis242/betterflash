@@ -252,7 +252,7 @@ private:
     bool ready();
     bool execute(const QString &sql, const QVariantList &parameters = {});
     bool mutate(const std::function<bool()> &work);
-    bool enqueue(const QString &type, const QVariantMap &payload);
+    bool appendLocalChange(const QString &type, const QVariantMap &payload);
     bool validateMedia(const struct betterflash::model::Card &record);
     void fail(const QString &code, const QString &message, const QString &detail = {});
     void done(const QString &message = {});

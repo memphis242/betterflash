@@ -732,7 +732,7 @@ void DatabaseWorker::restoreDeckCheckpoint(const QString &deckId, const QString 
         if (!execute("INSERT INTO deck_checkpoints(id,deck_id,created_at,note,summary,snapshot,changes) VALUES(?,?,?,?,?,?,?)",
                      {recoveryId, deckId, now, QStringLiteral("Before restoring checkpoint %1").arg(checkpointId), QStringLiteral("Automatic recovery checkpoint preserving the deck before restoration."), QString::fromUtf8(encoded(checkpoints::snapshotMap(*current))), QString::fromUtf8(encoded(recoveryChanges))})) return false;
         for (const struct model::Deck &record : *ancestors)
-            if (!enqueue("deck.upsert", {{"deck", model::toMap(record)}, {"restore", true}, {"restoreDependency", true}})) return false;
+            if (!appendLocalChange("deck.upsert", {{"deck", model::toMap(record)}, {"restore", true}, {"restoreDependency", true}})) return false;
         for (const struct model::Deck &record : deckOrder) {
             const auto existing = deck(record.id);
             if (!m_sqlDetail.isEmpty()) return false;
@@ -741,7 +741,7 @@ void DatabaseWorker::restoreDeckCheckpoint(const QString &deckId, const QString 
             }
             if (!execute("DELETE FROM tombstones WHERE entity_type='deck' AND entity_id=?", {record.id})) return false;
             const QVariantMap payload{{"deck", model::toMap(record)}, {"restore", true}};
-            if (!upsertDeck(record) || !enqueue("deck.upsert", payload)) return false;
+            if (!upsertDeck(record) || !appendLocalChange("deck.upsert", payload)) return false;
         }
         for (struct model::Card record : restored.cards) {
             const auto existing = card(record.id);
@@ -771,11 +771,11 @@ void DatabaseWorker::restoreDeckCheckpoint(const QString &deckId, const QString 
             QVariantMap payload = cardPayload(record);
             payload.insert("restore", true);
             payload.insert("freshVariantIds", freshVariantIds);
-            if (!enqueue("card.upsert", payload)) return false;
+            if (!appendLocalChange("card.upsert", payload)) return false;
         }
         for (const struct model::Card &record : current->cards)
             if (!restoredCardIds.contains(record.id)
-                && (!eraseCard(record.id) || !enqueue("card.delete", {{"id", record.id}}))) return false;
+                && (!eraseCard(record.id) || !appendLocalChange("card.delete", {{"id", record.id}}))) return false;
         const QHash<QString, int> currentDepths = hierarchyDepths(current->decks);
         QStringList removedDecks;
         for (const struct model::Deck &record : current->decks)
@@ -783,7 +783,7 @@ void DatabaseWorker::restoreDeckCheckpoint(const QString &deckId, const QString 
         std::sort(removedDecks.begin(), removedDecks.end(), [&](const QString &a, const QString &b) { const int left = currentDepths.value(a); const int right = currentDepths.value(b); return left == right ? a < b : left > right; });
         for (const QString &id : removedDecks)
             if (!tombstone("deck", id) || !execute("DELETE FROM decks WHERE id=?", {id})
-                || !enqueue("deck.delete", {{"id", id}})) return false;
+                || !appendLocalChange("deck.delete", {{"id", id}})) return false;
         return true;
     })) { reject("CHECKPOINT_RESTORE", "Could not restore the checkpoint. Deck records, review state, and pending sync changes were preserved. Check storage and try again.", m_sqlDetail); return; }
     m_queueDirty = true;

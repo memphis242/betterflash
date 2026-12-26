@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private account event and attachment transport for BetterFlash."""
+"""Private master ledger and attachment transport for BetterFlash."""
 
 import argparse
 from collections import OrderedDict
@@ -970,9 +970,7 @@ class Store:
                 raise ProtocolError("STORAGE_ERROR", "A generated card deletion conflicts with its source. Preserve the server database for inspection.", 500)
             self.record_card_deletion_notices(database, source_event["id"])
             return
-        result = database.execute("INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
-                                  (generated["id"], generated["deviceId"], canonical, generated["createdAt"]))
-        seq = result.lastrowid
+        seq = storage.append_master_change(database, generated, canonical)
         database.execute("INSERT INTO card_resolutions(original_event_id,resolution_seq) VALUES(?,?)", (source_event["id"], seq))
         self.record_card_deletion_notices(database, source_event["id"])
         database.execute("INSERT OR REPLACE INTO content_heads(entity,entity_id,seq,event_id,device_id,content_json) VALUES('card',?,?,?,?,NULL)",
@@ -992,10 +990,7 @@ class Store:
                 generated["payload"]["restore"] = True
                 generated["payload"]["restoreContainerOnly"] = True
             generated_canonical = validate_event(generated, self.collection_id)
-            generated_result = database.execute(
-                "INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
-                (generated["id"], generated["deviceId"], generated_canonical, generated["createdAt"]))
-            generated_seq = generated_result.lastrowid
+            generated_seq = storage.append_master_change(database, generated, generated_canonical)
             database.execute("INSERT INTO hierarchy_resolutions(original_event_id,resolution_seq) VALUES(?,?)",
                              (source_event["id"], generated_seq))
             database.execute("INSERT OR REPLACE INTO content_heads(entity,entity_id,seq,event_id,device_id,content_json) VALUES(?,?,?,?,?,?)",
@@ -1133,13 +1128,13 @@ class Store:
             raise ProtocolError("INVALID_REQUEST", "This device identifier is reserved for the server's own events.")
         if len(events) > EVENT_LIMIT:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
-        canonical_events = [(event, validate_event(event, body["deviceId"])) for event in events]
-        if any("resolvedEventId" in event["payload"] for event, _ in canonical_events):
+        validated_changes = [(event, validate_event(event, body["deviceId"])) for event in events]
+        if any("resolvedEventId" in event["payload"] for event, _ in validated_changes):
             raise ProtocolError("INVALID_EVENT", "Hierarchy repairs are created only by the server.")
         # Attachments are decoded before the write lock is taken, so the
         # transaction finds them already checked. It reports every attachment
         # error itself, in event order with the other rejections.
-        for event, _ in canonical_events:
+        for event, _ in validated_changes:
             try:
                 self.media_sizes(event, deadline)
             except ProtocolError as failure:
@@ -1152,19 +1147,17 @@ class Store:
                 latest = database.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
                 initial_latest = latest
                 if cursor < 0 or cursor > latest:
-                    raise ProtocolError("INVALID_CURSOR", "The cursor is outside this server's event log.")
+                    raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
                 accepted = []
-                batch_event_ids = {event[0]["id"] for event in canonical_events}
-                for event, canonical in canonical_events:
+                batch_event_ids = {event[0]["id"] for event in validated_changes}
+                for event, canonical in validated_changes:
                     existing = database.execute("SELECT event_json FROM events WHERE event_id=?", (event["id"],)).fetchone()
                     if existing and existing[0] != canonical:
                         raise Conflict()
                     if not existing:
                         self.media_sizes(event, deadline)
                         self.record_review_session(database, event)
-                        cursor_result = database.execute("INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
-                                         (event["id"], body["deviceId"], canonical, event["createdAt"]))
-                        event_seq = cursor_result.lastrowid
+                        event_seq = storage.append_master_change(database, event, canonical)
                         for entity, entity_id, content in self.content_targets(event):
                             head = database.execute("SELECT seq,event_id,device_id,content_json FROM content_heads WHERE entity=? AND entity_id=?",
                                                     (entity, entity_id)).fetchone()

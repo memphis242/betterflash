@@ -641,11 +641,11 @@ void SyncController::setSyncNotices(const QVariantMap &notices) {
     Q_ASSERT(m_conflictedRecords.size() <= 10);
     m_notice.clear();
     if (m_contentConflicts > 0) {
-        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflicting change(s) were resolved. Resolutions can include preserving an established daily schedule after conflicting offline reviews or postponements, or deleting cards written into a deleted deck. Review history is retained, and the server event log retains the submitted content and resolution. Inspect the affected cards and their history; recover earlier content from that log if needed.").arg(m_contentConflicts);
+        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflicting change(s) were resolved. Resolutions can include preserving an established daily schedule after conflicting offline reviews or postponements, or deleting cards written into a deleted deck. Review history is retained, and the master ledger retains the submitted content and resolution. Inspect the affected cards and their history; recover earlier content from the master ledger if needed.").arg(m_contentConflicts);
         if (!m_conflictedRecords.isEmpty()) m_notice += QStringLiteral(" Affected records (up to 10): ") + m_conflictedRecords.join(QStringLiteral(", "));
     }
     if (m_hierarchyResolutions > 0) {
-        const QString message = QStringLiteral("SYNC_HIERARCHY_RESOLVED: %1 deck move(s) would have created a cycle or targeted a deleted parent. The server retained a valid parent and preserved both events in its log.").arg(m_hierarchyResolutions);
+        const QString message = QStringLiteral("SYNC_HIERARCHY_RESOLVED: %1 deck move(s) would have created a cycle or targeted a deleted parent. The server retained a valid parent and preserved both changes in the master ledger.").arg(m_hierarchyResolutions);
         m_notice = m_notice.isEmpty() ? message : m_notice + QLatin1Char(' ') + message;
     }
     emit changed();

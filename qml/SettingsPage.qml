@@ -829,7 +829,7 @@ Item {
         contentItem: ColumnLayout {
             spacing: 14
             Label {
-                text: "Clear these notices on this device after reviewing them. This does not resolve content conflicts. Earlier versions remain in the server log."
+                text: "Clear these notices on this device after reviewing them. This does not resolve content conflicts. Earlier versions remain in the master ledger."
                 color: Theme.ink
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true

@@ -413,10 +413,10 @@ bool DatabaseWorker::migrate()
             }
             QSqlQuery allDecks(m_db);
             if (!allDecks.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary FROM decks")) {m_sqlDetail=allDecks.lastError().text();return false;}
-            while (allDecks.next()) if (!enqueue("deck.upsert",{{"deck",model::toMap(readDeck(allDecks))}})) return false;
+            while (allDecks.next()) if (!appendLocalChange("deck.upsert",{{"deck",model::toMap(readDeck(allDecks))}})) return false;
             for (const struct model::Card &note : migrated) {
                 if (!model::cardReadIssue(note,cardVariants(note.id)).isEmpty()) continue;
-                if (!enqueue("card.upsert",cardPayload(note))) return false;
+                if (!appendLocalChange("card.upsert",cardPayload(note))) return false;
             }
             if (m_db.tables().contains(QStringLiteral("history"))) {
                 QSqlQuery history(m_db);
@@ -598,7 +598,7 @@ QVariantMap DatabaseWorker::cardPayload(const struct model::Card &record)
     if (!persisted) { if (m_sqlDetail.isEmpty()) m_sqlDetail=QStringLiteral("Card %1 could not be read after saving.").arg(record.id); return {}; }
     return {{"card",model::toMap(*persisted)},{"variants",variantMaps(cardVariants(record.id))}};
 }
-bool DatabaseWorker::enqueue(const QString &type, const QVariantMap &suppliedPayload)
+bool DatabaseWorker::appendLocalChange(const QString &type, const QVariantMap &suppliedPayload)
 {
     QVariantMap payload=suppliedPayload;
     if (m_historyCapturing && !payload.value("restore").toBool()
@@ -623,7 +623,7 @@ bool DatabaseWorker::enqueue(const QString &type, const QVariantMap &suppliedPay
                 ancestors.prepend(*parent);parentId=parent->parentId;
             }
             for (const struct model::Deck &ancestor:ancestors)
-                if (!enqueue("deck.upsert",{{"deck",model::toMap(ancestor)},{"restore",true},{"restoreDependency",true}})) return false;
+                if (!appendLocalChange("deck.upsert",{{"deck",model::toMap(ancestor)},{"restore",true},{"restoreDependency",true}})) return false;
             payload.insert("restore",true);
             if (deckEvent) payload.insert("restoreDependency",true);
             else {
@@ -1185,7 +1185,7 @@ void DatabaseWorker::createDeck(const QString &name, const QString &description,
     const auto valid=model::deckFromMap(model::toMap(record));
     if (!valid) {fail("INVALID_DECK","Enter a deck name of at most 256 characters and a description of at most 65536 characters.",valid.error());return;}
     if (!validDeckParent(record.id,record.parentId)) {fail("INVALID_DECK_PARENT","Choose an existing parent deck that is not this deck or one of its descendants.");return;}
-    if (!mutate([&]{return upsertDeck(record)&&enqueue("deck.upsert",{{"deck",model::toMap(record)}});})) {fail("DECK_SAVE","Could not save the deck. Check storage and try again.",m_sqlDetail);return;}
+    if (!mutate([&]{return upsertDeck(record)&&appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}});})) {fail("DECK_SAVE","Could not save the deck. Check storage and try again.",m_sqlDetail);return;}
     if (publishSnapshot()) done("Deck created");
 }
 void DatabaseWorker::updateDeck(const QString &id, const QString &name, const QString &description, const QString &parentId)
@@ -1199,7 +1199,7 @@ void DatabaseWorker::updateDeck(const QString &id, const QString &name, const QS
     const auto valid=model::deckFromMap(model::toMap(record));
     if (!valid) {fail("INVALID_DECK","Enter a valid deck name and description.",valid.error());return;}
     if (!validDeckParent(record.id,record.parentId)) {fail("INVALID_DECK_PARENT","Choose an existing parent deck that is not this deck or one of its descendants.");return;}
-    if (!mutate([&]{return upsertDeck(record)&&enqueue("deck.upsert",{{"deck",model::toMap(record)}});})) {fail("DECK_SAVE","Could not save the deck. Check storage and try again.",m_sqlDetail);return;}
+    if (!mutate([&]{return upsertDeck(record)&&appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}});})) {fail("DECK_SAVE","Could not save the deck. Check storage and try again.",m_sqlDetail);return;}
     m_queueDirty=true;
     if (publishSnapshot()&&publishQueue(false)) done("Deck updated");
 }
@@ -1239,7 +1239,7 @@ void DatabaseWorker::setDeckTagVocabulary(const QString &deckId, const QStringLi
         if (current->tagVocabulary==*valid) return true;
         struct model::Deck updated=*current;
         updated.tagVocabulary=*valid;
-        if (!upsertDeck(updated) || !enqueue("deck.upsert",{{"deck",model::toMap(updated)}})) return false;
+        if (!upsertDeck(updated) || !appendLocalChange("deck.upsert",{{"deck",model::toMap(updated)}})) return false;
         changed=true; return true;
     });
     if (!committed) {
@@ -1359,7 +1359,7 @@ void DatabaseWorker::applySuggestedTags(const QVariantList &proposals, const QSt
             model::setCardEditDates(record,&*previous,model::nowUtc());
             if (!upsertCard(record)) return false;
             const QVariantMap payload=cardPayload(record);
-            if (!m_sqlDetail.isEmpty() || !enqueue("card.upsert",payload)) return false;
+            if (!m_sqlDetail.isEmpty() || !appendLocalChange("card.upsert",payload)) return false;
         }
         changed=updates.size(); return true;
     });
@@ -1385,7 +1385,7 @@ void DatabaseWorker::moveDeck(const QString &id, const QString &parentId)
     if (existing->parentId == parentId) { done("Deck is already in that location"); emit moveDeckFinished(true, id, parentId); return; }
     struct model::Deck record=*existing;
     record.parentId=parentId;
-    if (!mutate([&] { return upsertDeck(record) && enqueue("deck.upsert", {{"deck", model::toMap(record)}}); })) {
+    if (!mutate([&] { return upsertDeck(record) && appendLocalChange("deck.upsert", {{"deck", model::toMap(record)}}); })) {
         fail("DECK_MOVE", "Could not move the deck. Check storage and try again.", m_sqlDetail); emit moveDeckFinished(false, id, parentId); return;
     }
     m_queueDirty = true;
@@ -1423,8 +1423,8 @@ void DatabaseWorker::deleteDeck(const QString &id)
     if (!history) return;
     if (!mutate([&] {
         if (!eraseDeck(id)) return false;
-        for (const QString &cardId : cardIds) if (!enqueue("card.delete",{{"id",cardId}})) return false;
-        for (const QString &deckId : deckIds) if (!enqueue("deck.delete",{{"id",deckId}})) return false;
+        for (const QString &cardId : cardIds) if (!appendLocalChange("card.delete",{{"id",cardId}})) return false;
+        for (const QString &deckId : deckIds) if (!appendLocalChange("deck.delete",{{"id",deckId}})) return false;
         return true;
     })) {fail("DECK_DELETE","Could not delete the deck. Check storage and try again.",m_sqlDetail);return;}
     if (recovering) clearHistoryForRecovery(QStringLiteral("The deck was deleted by request. Unreadable card data and learning records remain in the recovery copy."),m_lastRecoveryBackup);
@@ -1520,7 +1520,7 @@ void DatabaseWorker::saveCard(const QString &id,const QString &deckId,const QStr
         const auto found=std::find_if(existing.begin(),existing.end(),[&](const struct model::Variant &v){return v.id==variantId;});
         schedules.append(found==existing.end()?model::Variant{variantId,record.id,key,model::nowUtc()}:*found);
     }
-    if (!mutate([&]{return upsertCard(record)&&replaceVariants(record,schedules)&&enqueue("card.upsert",cardPayload(record));})) {failRequest("CARD_SAVE","Could not save the card. Check storage and try again.",m_sqlDetail);return;}
+    if (!mutate([&]{return upsertCard(record)&&replaceVariants(record,schedules)&&appendLocalChange("card.upsert",cardPayload(record));})) {failRequest("CARD_SAVE","Could not save the card. Check storage and try again.",m_sqlDetail);return;}
     if (repairing) {
         clearHistoryForRecovery(QStringLiteral("The card was repaired. Its original stored data is retained in a recovery copy."),m_lastRecoveryBackup);
     }
@@ -1556,7 +1556,7 @@ void DatabaseWorker::setCardNarration(const QString &cardId,const QString &varia
     const auto valid = model::cardFromMap(model::toMap(updated));
     if (!valid) { failRequest("NARRATION_INVALID","Could not save this narration.",valid.error()); return; }
     if (!validateMedia(updated)) { failRequest("NARRATION_MEDIA_INVALID","Could not save the narration because an attached media asset is missing or invalid.",m_sqlDetail); return; }
-    if (!mutate([&] { return upsertCard(updated) && enqueue("card.upsert",cardPayload(updated)); })) {
+    if (!mutate([&] { return upsertCard(updated) && appendLocalChange("card.upsert",cardPayload(updated)); })) {
         failRequest("NARRATION_SAVE_FAILED","Could not save the narration. Check storage and try again.",m_sqlDetail); return;
     }
     m_queueDirty=true;
@@ -1604,7 +1604,7 @@ void DatabaseWorker::confirmCardNarration(const QString &cardId,const QString &v
             failureMessage = QStringLiteral("The narration recording is missing or invalid. Save the recording again.");
             return false;
         }
-        return upsertCard(updated) && enqueue("card.upsert",cardPayload(updated));
+        return upsertCard(updated) && appendLocalChange("card.upsert",cardPayload(updated));
     });
     if (!committed) {
         fail(failureCode,failureMessage,m_sqlDetail);
@@ -1637,7 +1637,7 @@ void DatabaseWorker::replaceCardWithAtomicCards(const QVariantMap &expectedSourc
         if (m_cardLoadErrors.contains(sourceId)) {m_sqlDetail=m_cardLoadErrors.value(sourceId).value("detail").toString();return false;}
         if (stored && !stored->dateMetadataError.isEmpty()) {m_sqlDetail=QStringLiteral("Card %1: %2 Preserve a recovery copy before repairing its dates.").arg(sourceId,stored->dateMetadataError);return false;}
         if (!stored||model::toMap(*stored)!=model::toMap(*expected)) {stale=true;return false;}
-        if (!eraseCard(sourceId)||!enqueue("card.delete",{{"id",sourceId}})) return false;
+        if (!eraseCard(sourceId)||!appendLocalChange("card.delete",{{"id",sourceId}})) return false;
         for (struct model::Card replacement:*replacements) {
             model::setCardEditDates(replacement,nullptr,model::nowUtc());
             if (!upsertCard(replacement)) return false;
@@ -1647,7 +1647,7 @@ void DatabaseWorker::replaceCardWithAtomicCards(const QVariantMap &expectedSourc
                 const struct model::Variant schedule{model::variantId(replacement.id,key),replacement.id,key,model::nowUtc()};
                 if (!upsertVariant(schedule)) return false;
             }
-            if (!enqueue("card.upsert",cardPayload(replacement))) return false;
+            if (!appendLocalChange("card.upsert",cardPayload(replacement))) return false;
         }
         return true;
     });
@@ -1675,7 +1675,7 @@ void DatabaseWorker::deleteCard(const QString &id)
     if (recovering&&!createRecoveryBackup()) {fail("CARD_RECOVERY_BACKUP","Could not preserve the card's damaged data before deletion. No card was deleted.",m_sqlDetail);return;}
     const struct HistoryScope history(this,QStringLiteral("Delete card"),!recovering);
     if (!history) return;
-    if (!mutate([&]{return eraseCard(id)&&enqueue("card.delete",{{"id",id}});})) {fail("CARD_DELETE","Could not delete the card. Check storage and try again.",m_sqlDetail);return;}
+    if (!mutate([&]{return eraseCard(id)&&appendLocalChange("card.delete",{{"id",id}});})) {fail("CARD_DELETE","Could not delete the card. Check storage and try again.",m_sqlDetail);return;}
     if (recovering) clearHistoryForRecovery(QStringLiteral("The card with damaged saved data was deleted by request. Its original content and learning records remain in the recovery copy."),m_lastRecoveryBackup);
     m_queueDirty=true;
     if (publishSnapshot()&&publishQueue(false)) done("Card deleted");
@@ -1752,7 +1752,7 @@ void DatabaseWorker::dismissCheckFollowUp(const QString &cardId, const QString &
         model::setCardEditDates(updated,&*current,model::nowUtc());
         if (!upsertCard(updated)) return false;
         const QVariantMap payload=cardPayload(updated);
-        if (!m_sqlDetail.isEmpty() || !enqueue(QStringLiteral("card.upsert"),payload)) return false;
+        if (!m_sqlDetail.isEmpty() || !appendLocalChange(QStringLiteral("card.upsert"),payload)) return false;
         changed=true;
         return true;
     });
@@ -1857,7 +1857,7 @@ void DatabaseWorker::markCardsForCheckReview(const QVariantList &expectedCards, 
             model::setCardEditDates(record,&*previous,model::nowUtc());
             if (!upsertCard(record)) return false;
             const QVariantMap payload=cardPayload(record);
-            if (!m_sqlDetail.isEmpty() || !enqueue("card.upsert",payload)) return false;
+            if (!m_sqlDetail.isEmpty() || !appendLocalChange("card.upsert",payload)) return false;
         }
         changed=updates.size();
         return true;
@@ -1915,7 +1915,7 @@ void DatabaseWorker::moveCards(const QVariantList &cardIds, const QString &desti
             model::setCardEditDates(moved,&existing,model::nowUtc());
             if (!upsertCard(moved)) return false;
             const QVariantMap payload = cardPayload(moved);
-            if (!m_sqlDetail.isEmpty() || !enqueue("card.upsert", payload)) return false;
+            if (!m_sqlDetail.isEmpty() || !appendLocalChange("card.upsert", payload)) return false;
         }
         return true;
     });
@@ -1986,7 +1986,7 @@ void DatabaseWorker::resetReviewState(const QString &id, bool deckScope)
                 if (!execute("DELETE FROM metadata WHERE key=?",{QStringLiteral("review_owner:")+schedule.id})) return false;
             }
             for (const struct model::Variant &schedule : cardVariants(note.id))
-                if (!enqueue("variant.upsert",{{"variant",model::toMap(schedule)},{"reset",true}})) return false;
+                if (!appendLocalChange("variant.upsert",{{"variant",model::toMap(schedule)},{"reset",true}})) return false;
         }
         count=cards.size();
         return m_sqlDetail.isEmpty();
@@ -2613,7 +2613,7 @@ void DatabaseWorker::postpone(const QString &date)
     const QDateTime localStart=day.startOfDay(QTimeZone::systemTimeZone());
     if (!localStart.isValid()) {fail("INVALID_POSTPONE_DATE","The selected date has no local start of day. Choose another date.");return;}
     struct model::Variant schedule=*existing;schedule.due=localStart.toUTC().toString(Qt::ISODateWithMs);
-    if (!mutate([&]{return upsertVariant(schedule)&&enqueue("variant.upsert",{{"variant",model::toMap(schedule)},{"reset",false}});})) {fail("REVIEW_POSTPONE","Could not postpone this card. Check storage and try again.",m_sqlDetail);return;}
+    if (!mutate([&]{return upsertVariant(schedule)&&appendLocalChange("variant.upsert",{{"variant",model::toMap(schedule)},{"reset",false}});})) {fail("REVIEW_POSTPONE","Could not postpone this card. Check storage and try again.",m_sqlDetail);return;}
     m_queue.removeAt(position);m_sessionOrder.removeAll(m_selectedVariant);advanceAfterRemoval(position);
     if (publishSnapshot()&&publishQueue(true)) done("Review postponed to "+date);
 }
@@ -2675,7 +2675,7 @@ void DatabaseWorker::gradeCard(int grade,double recall,double seconds,const QStr
             if (!persistedReview||model::toMap(*persistedReview)!=model::toMap(previous.savedReview)) {stale=true;return false;}
             if (!correctReview(record,previous.savedReview)) return false;
         } else if (!insertReview(record)) return false;
-        return upsertVariant(schedule,record.id)&&enqueue(correction?QStringLiteral("review.correct"):QStringLiteral("review.add"),payload);
+        return upsertVariant(schedule,record.id)&&appendLocalChange(correction?QStringLiteral("review.correct"):QStringLiteral("review.add"),payload);
     })) {
         if (stale) fail("REVIEW_CONFLICT","This review or its schedule changed. End this review session, sync, and start a new session before grading again.");
         else fail("REVIEW_SAVE","Could not save this review. Check storage and retry the grade.",m_sqlDetail);
@@ -3459,7 +3459,7 @@ bool DatabaseWorker::importRecords(const struct model::Collection &records)
         for (auto it=pendingDecks.begin();it!=pendingDecks.end();) {
             const struct model::Deck &record=*it;
             if (!record.parentId.isEmpty()&&!deck(record.parentId)) {++it;continue;}
-            if (!deck(record.id)&&(!upsertDeck(record)||!enqueue("deck.upsert",{{"deck",model::toMap(record)}}))) return false;
+            if (!deck(record.id)&&(!upsertDeck(record)||!appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}}))) return false;
             it=pendingDecks.erase(it);progressed=true;
         }
         if (!progressed) {m_sqlDetail="Deck hierarchy dependencies could not be resolved.";return false;}
@@ -3472,20 +3472,20 @@ bool DatabaseWorker::importRecords(const struct model::Collection &records)
         if (!variant(record.id)&&!upsertVariant(record)) return false;
     }
     for (const struct model::Card &record : records.cards) {
-        if (addedCards.contains(record.id)&&!enqueue("card.upsert",cardPayload(record))) return false;
+        if (addedCards.contains(record.id)&&!appendLocalChange("card.upsert",cardPayload(record))) return false;
     }
     for (const struct model::Review &record : records.reviews) {
         QSqlQuery existing(m_db);existing.prepare("SELECT 1 FROM reviews WHERE id=?");existing.addBindValue(record.id);
         if (!existing.exec()) {m_sqlDetail=existing.lastError().text();return false;}
         if (!existing.next()) {
             if (!insertReview(record)) return false;
-            if (!enqueue("review.add",{{"review",model::toMap(record)},{"historyOnly",true}})) return false;
+            if (!appendLocalChange("review.add",{{"review",model::toMap(record)},{"historyOnly",true}})) return false;
         }
     }
     for (const struct model::DeletedRecord &record : records.deleted) {
         if (!isDeleted(record.type,record.id)) {
             if (!tombstone(record.type,record.id)) return false;
-            if ((record.type==QStringLiteral("deck")||record.type==QStringLiteral("card"))&&!enqueue(record.type+QStringLiteral(".delete"),{{"id",record.id}})) return false;
+            if ((record.type==QStringLiteral("deck")||record.type==QStringLiteral("card"))&&!appendLocalChange(record.type+QStringLiteral(".delete"),{{"id",record.id}})) return false;
         }
     }
     QSet<QString> checkpointMediaNames;
@@ -4020,7 +4020,7 @@ void DatabaseWorker::loadExample()
     add("reverse","Derivative of $\\sin x$","$\\cos x$","mathematics, reverse");
     add("cloze","[cloze1:Atomicity|transaction property] means a transaction commits together. [cloze2:Durability|transaction property] means it survives restart. A [cloze1:rollback] leaves no partial mutation.","Each distinct cloze group has its own review schedule.","storage, cloze");
     const bool ok=mutate([&] {
-        if (!upsertDeck(example)||!enqueue("deck.upsert",{{"deck",model::toMap(example)}})) return false;
+        if (!upsertDeck(example)||!appendLocalChange("deck.upsert",{{"deck",model::toMap(example)}})) return false;
         for (struct model::Card note : notes) {
             model::setCardEditDates(note,nullptr,example.createdAt);
             const auto valid=model::cardFromMap(model::toMap(note));assert(valid.has_value());
@@ -4029,7 +4029,7 @@ void DatabaseWorker::loadExample()
                 const struct model::Variant schedule{model::variantId(note.id,key),note.id,key,model::nowUtc()};
                 if (!upsertVariant(schedule)) return false;
             }
-            if (!enqueue("card.upsert",cardPayload(note))) return false;
+            if (!appendLocalChange("card.upsert",cardPayload(note))) return false;
         }
         return true;
     });

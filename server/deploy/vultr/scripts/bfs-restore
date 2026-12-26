@@ -18,7 +18,7 @@
 # before sync starts (bfs-account list, bfs-account revoke-device).
 #
 # A full restore leaves sync STOPPED on purpose. A device that synced after the snapshot
-# holds a position in the event log that the restored server has not reached.
+# holds a position in the master ledger that the restored server has not reached.
 # Letting it reconnect can hide changes from it, so read runbook section 7
 # before starting sync again.
 #

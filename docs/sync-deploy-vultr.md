@@ -894,7 +894,7 @@ restic password is only on the volume and in your password manager.
 ### Read this before restoring
 
 Every device holds a full copy of the collection, and remembers its position in
-the server's event log. A restored server is at an **older** position. If a
+the server's master ledger. A restored server is at an **older** position. If a
 device synced after the backup was taken:
 
 - its delivered changes are missing from the server and will not be resent;

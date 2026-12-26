@@ -70,7 +70,7 @@ See [search](search.md) for model identity, cache bounds and provider limits.
 ## Collection and credentials
 
 Source notes, independent review variants, review history, deletion
-tombstones, device metadata, and the outgoing event log live in local SQLite.
+tombstones, device metadata, and the local append-only change ledger live in local SQLite.
 Each user mutation and its event are one transaction. Review queues are temporary
 session state. Attached images live beside the database in `media/`, with
 SHA-256 filenames. Collection backups include those image bytes and validate

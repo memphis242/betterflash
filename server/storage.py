@@ -10,6 +10,15 @@ import tempfile
 from uuid import UUID, uuid4
 
 
+def append_master_change(database, change, canonical):
+    """Append a validated change object to the account's master ledger."""
+    assert database.in_transaction
+    result = database.execute("INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)",
+                              (change["id"], change["deviceId"], canonical, change["createdAt"]))
+    assert result.lastrowid is not None
+    return result.lastrowid
+
+
 def require_sqlite(verified_backport=False):
     version = sqlite3.sqlite_version_info
     fixed = (version >= (3, 51, 3) or (version[:2] == (3, 50) and version >= (3, 50, 7))

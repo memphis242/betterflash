@@ -1,8 +1,22 @@
 # Sync server
 
 BetterFlash sync shares one collection per account between devices. The server
-stores an ordered, durable event log and content-addressed attachments. Clients
+maintains the **master ledger**, an append-only change ledger for that account,
+and stores content-addressed attachments separately. Clients
 remain usable offline and exchange saved changes when Sync is requested.
+
+Each desktop and Android device keeps a local append-only change ledger of
+its own saved changes. Each **change object** has an immutable ID, device ID,
+type, payload and creation time. The server assigns a sequence number when
+it first accepts a change. Repairs, corrections and undo append new changes.
+The current decks, cards and schedules are mutable views of those changes.
+A device keeps its download position and pending uploads separately. It does
+not need a full local copy of the master ledger.
+
+Protocol 5 calls change objects `events`. SQLite uses `events` for the master
+ledger and `local_events` for the local ledger. The local `echoed` flag tracks
+delivery independently of the immutable change JSON. Operational logs contain
+diagnostics and are separate from both ledgers.
 
 In Settings > Sync, save the server address, then save a device token.
 Verify the account and synchronize manually before enabling automatic sync.
@@ -165,7 +179,7 @@ the service is stopped. Alternatively use SQLite's online backup API and a
 consistent media snapshot. A plain copy of a live WAL database file can omit
 committed events. Preserve the credential registry separately, and keep raw
 device tokens out of collection backups. Restore the complete database,
-including `server_metadata`, to keep existing devices bound. Event logs and
+including `server_metadata`, to keep existing devices bound. Master ledgers and
 attachment history are retained without automatic pruning so an offline device
 can catch up. The server bounds logical database size, media bytes and file count per
 account. Monitor actual disk space and inodes separately, including journals,
@@ -236,7 +250,7 @@ Calendar dates and times must be valid, and both the local date and the UTC
 instant must fall in years 0001 through 9999. Compact forms, leap seconds, and
 24:00 are not accepted. Native clients produce millisecond precision. External
 producers must follow this format. Clients continue to read legacy timestamps
-that Qt accepts and whose UTC instant is in range; other older log entries may
+that Qt accepts and whose UTC instant is in range; other older ledger entries may
 need recovery before a client can replay them. The response contains `acceptedIds`,
 `events: [{"seq": 1, "event": {...}}]`, `cursor`, `hasMore`, and `media`.
 Clients apply a received page, acknowledge their outbox, and advance the cursor in
@@ -268,7 +282,7 @@ of the protocol 5 contract. See [undo and redo](undo.md) for the full policy.
 Imported historical reviews can use `historyOnly: true` without changing a
 schedule. Variant identifiers are UUID version 5 values derived from the source
 card identifier and direction or cloze key. Nested payloads are validated before
-events enter the server log.
+events enter the master ledger.
 
 Corrections cannot use `historyOnly`. A local correction requires the stored
 review and variant to match the session's last saved result. Remote corrections
@@ -317,7 +331,7 @@ successfully into a separate local collection. Provision a new account and sync
 that separate collection to its fresh server history. Import/join from separate
 collections on the other devices only after validating the recovered data. Keep
 the old account disabled and archived until every device is recovered. Do not
-edit event hashes, delete individual log rows, or rewind existing client cursors.
+edit event hashes, delete individual ledger rows, or rewind existing client cursors.
 A readable trusted backup plus a fresh collection/account is the administrative
 recovery route; the server does not silently discard poisoned history.
 
@@ -370,7 +384,7 @@ schedules; removing a key removes its active schedule and retains past history.
 Explicit resets and postponements emit `variant.upsert` schedule mutations.
 
 The client retains each review in history. Rating corrections update the same
-history entry; correction events remain in the ordered event log. Concurrent
+history entry; correction events remain in the master ledger. Concurrent
 reviews preserve both records. Existing review-count and server-order guards
 choose the retained schedule; this is not a mathematical replay combining two
 offline learning sessions. A review correction cannot rewind a schedule owned
@@ -390,12 +404,12 @@ applicable owner corrections can intentionally restore a learning state.
 Projection initialization repairs final unresolved historical conflicts without
 overriding a later reset, deletion, or restoration.
 Reset intent is never inferred solely from a zero review count: postponing a
-never-reviewed direction has that count too. Historical protocol-3 log entries
+never-reviewed direction has that count too. Historical protocol-3 ledger entries
 without reset or graduation fields retain their original full-schedule reset
 meaning during projection rebuild. An ambiguous legacy write newly arriving
 after upgrade cannot reverse graduation; it produces a retained conflict notice.
 If that pending operation was an intended reset, repeat the reset from an
-upgraded client. The original event remains immutable in the log.
+upgraded client. The original event remains immutable in the master ledger.
 
 Canceling sync stops network work immediately until a received page has been
 submitted for local application. Once application begins, that page must finish
@@ -421,10 +435,10 @@ earlier upload can also be reported if its event has not yet reached that
 device's download cursor. Copied device IDs do not suppress conflict notices.
 Content edits and reviews of the same card
 are independent and do not create content conflicts. Recovery currently requires
-the server log, rather than a graphical conflict editor. In an account database,
+the master ledger, rather than a graphical conflict editor. In an account database,
 `content_conflicts` identifies the incoming and previous event sequences; select
 the corresponding `event_json` from `events` to recover either version, then
-save the desired content through the app. Do not edit the log or rewind cursors.
+save the desired content through the app. Do not edit the master ledger or rewind cursors.
 Conflicts are detected for direct card/deck writes; compensating undo operations
 also retain their own strict client expected-state checks.
 
@@ -441,10 +455,10 @@ parents and `cards` mapping card IDs to their decks. The server captures this
 scope at the deletion's sequence and persists it in the event transaction;
 client submissions cannot supply it. Clients store scopes with pending events
 and apply them to local echoes as well as remote replay. Moving a deleted
-member out afterward cannot evade its tombstone, and downloading the same log
+member out afterward cannot evade its tombstone, and downloading the same ledger
 in one page or many pages produces the same membership. Canonical event bytes
 and identifiers remain immutable. Projection migration rebuilds scope records
-from the ordered log without rewriting events.
+from the master ledger without rewriting events.
 Clients apply this correction even on the device that authored the losing move
 and report `SYNC_HIERARCHY_RESOLVED`. The repair and its source event are committed
 in the same server transaction; retries cannot duplicate repairs. A cyclic move
@@ -465,15 +479,15 @@ preserved and the deletion precedes subsequent client events, so its tombstone
 is identical for author echoes and any download page size. Retrying the source
 write cannot duplicate this deletion. Projection migration adds missing
 barriers only for rejected cards that remain deleted after the complete legacy
-log; a later explicit restore is preserved.
+ledger. A later explicit restore is preserved.
 Each generated deletion also records a content conflict with the affected card
 ID at the deletion's sequence. It appears in that download page's conflict
 notice, including on the authoring device, and remains in the client's retained
 notices until acknowledged. The submitted card content and deletion remain in
-the server log for recovery. Startup backfills missing conflict records for
+the master ledger for recovery. Startup backfills missing conflict records for
 existing generated deletions without rewriting events or duplicating notices
 on replay or retries. A client whose cursor already passed such a deletion
-does not receive a retroactive notice; inspect the retained server log when
+does not receive a retroactive notice; inspect the retained master ledger when
 recovering a collection synced with an earlier server build.
 Unsynced local mutations stay protected until their echoes establish server
 order. Dependency events that arrive before their notes are retained and retried.

@@ -673,7 +673,7 @@ bool DatabaseWorker::enqueueHistory(const QVariantList &changes)
         const qint64 groupBytes = QJsonDocument(QJsonArray::fromVariantList(group)).toJson(QJsonDocument::Compact).size() - 2;
         QSet<QString> candidateMedia = batchMedia; candidateMedia.unite(names);
         if (!batch.isEmpty() && !fits(batchBytes + groupBytes + 1, candidateMedia, batchMediaBytes + additionalBytes(batchMedia))) {
-            if (!enqueue("history.apply", {{"changes", batch}})) return false;
+            if (!appendLocalChange("history.apply", {{"changes", batch}})) return false;
             batch.clear(); batchMedia.clear(); batchMediaBytes = 0; batchBytes = 512;
         }
         batchBytes += groupBytes + (batch.isEmpty() ? 0 : 1);
@@ -682,7 +682,7 @@ bool DatabaseWorker::enqueueHistory(const QVariantList &changes)
             m_sqlDetail = QStringLiteral("A card and its dependent review changes exceed the undo sync limit. Its current content was preserved."); return false;
         }
     }
-    return batch.isEmpty() || enqueue("history.apply", {{"changes", batch}});
+    return batch.isEmpty() || appendLocalChange("history.apply", {{"changes", batch}});
 }
 
 void DatabaseWorker::applyHistory(const QString &id, bool redo)
