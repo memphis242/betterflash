@@ -73,6 +73,24 @@ class AccountTests(unittest.TestCase):
         return self.request("POST", "/v1/sync", {"deviceId": device,
                                                    "cursor": cursor, "events": events}, token)
 
+    def test_conflict_review_requires_authentication_and_matching_collection(self):
+        change = self.event()
+        self.assertEqual(self.sync([change])[0], 200)
+        change["id"] = str(uuid4())
+        change["payload"]["deck"]["name"] = "Second"
+        self.assertEqual(self.sync([change])[0], 200)
+        request = {"deviceId": change["deviceId"], "cursor": 0, "events": [],
+                   "conflictReview": {"status": "open", "offset": 0}}
+        self.assertEqual(self.request("POST", "/v1/sync", request)[0], 400)
+        request["collectionId"] = self.request("GET", "/v1/info")[1]["collectionId"]
+        for token, expected in (("invalid", 401), ("beta-token", 409)):
+            status, response = self.request("POST", "/v1/sync", request, token)
+            self.assertEqual(status, expected)
+            self.assertNotIn("conflictReview", response)
+        status, response = self.request("POST", "/v1/sync", request)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["conflictReview"]["incoming"]["record"]["name"], "Second")
+
     def test_timestamp_vectors_reject_atomically_and_replay(self):
         vectors = json.loads((Path(__file__).parents[2] / "tests/fixtures/sync-timestamps.json").read_text())
         for vector in vectors:

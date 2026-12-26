@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -89,6 +90,69 @@ class ConflictTests(unittest.TestCase):
         with self.assertRaises(main.ProtocolError):
             self.store.sync({"deviceId": self.device, "cursor": 0, "events": [],
                              "changeOrigins": {change["id"]: {"cursor": 0}}})
+        self.assertEqual(self.sync([])["cursor"], 0)
+
+    def review(self, cursor, status="open", offset=0, **extra):
+        return self.store.sync({"deviceId": self.device, "collectionId": self.store.collection_id,
+                                "cursor": cursor, "events": [],
+                                "conflictReview": {"status": status, "offset": offset, **extra}})
+
+    def test_recovery_is_shared_idempotent_and_bound_to_the_preview(self):
+        deck = self.deck()
+        first = self.event("deck.upsert", {"deck": deck})
+        self.sync([first])
+        self.sync([self.event("deck.upsert", {"deck": {**deck, "name": "Updated"}})])
+        with patch.object(main, "RESPONSE_BYTES", 1):
+            deferred = self.review(1)
+            self.assertTrue(deferred["hasMore"])
+            self.assertNotIn("conflictReview", deferred)
+            self.assertEqual(deferred["cursor"], 2)
+        view = self.review(2)["conflictReview"]
+        self.assertEqual(view["earlier"]["record"], deck)
+        self.assertEqual(view["incoming"]["record"]["name"], "Updated")
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        decision["choice"] = "earlier"
+        self.sync([self.event("deck.upsert", {"deck": self.deck()})], 2)
+        with self.assertRaises(main.ProtocolError) as stale:
+            self.review(2, decision=decision)
+        self.assertEqual(stale.exception.status, 409)
+        decision["cursor"] = 3
+        result = self.review(3, decision=decision)
+        self.assertEqual(self.review(3, decision=decision), result)
+        self.assertEqual(result["acceptedIds"], [])
+        self.assertEqual(result["conflictSummary"], {"open": 0, "resolved": 1, "scheduleRepairs": 0})
+        copy_deck = result["events"][0]["event"]["payload"]["deck"]
+        self.assertNotEqual(copy_deck["id"], deck["id"])
+        self.assertEqual(copy_deck["name"], deck["name"])
+        with self.assertRaises(main.ProtocolError):
+            self.review(4, decision={**decision, "choice": "keep"})
+        self.store = main.Store(self.store.path, self.store.media)
+        self.device = str(uuid4())
+        resolved = self.review(0, "resolved")["conflictReview"]
+        self.assertEqual(resolved["copyId"], copy_deck["id"])
+        self.assertEqual(resolved["earlier"], view["earlier"])
+        self.assertEqual(self.sync([])["cursor"], 4)
+
+    def test_keep_is_shared_without_rewriting_content_and_pages_are_bounded(self):
+        decks = [self.deck(), self.deck()]
+        self.sync([self.event("deck.upsert", {"deck": d}) for d in decks])
+        self.sync([self.event("deck.upsert", {"deck": {**d, "name": "Edit"}}) for d in decks])
+        view = self.review(4, offset=1)["conflictReview"]
+        self.assertNotEqual(view["id"], self.review(4)["conflictReview"]["id"])
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        page = self.review(4, offset=1, decision={**decision, "choice": "keep"})
+        self.assertEqual(page["events"], [])
+        self.assertEqual(page["conflictReview"]["offset"], 0)
+        self.assertEqual(self.sync([], 4, str(uuid4()))["conflictSummary"]["open"], 1)
+        self.assertEqual(self.review(4, "resolved")["conflictReview"]["choice"], "keep")
+
+    def test_invalid_recovery_requests_leave_ledger_untouched(self):
+        for review in (None, {}, {"status": "open", "offset": True}, {"status": "open", "offset": -1},
+                       {"status": "open", "offset": 0, "decision": {}},
+                       {"status": "resolved", "offset": 0, "decision": None}):
+            with self.subTest(review=review), self.assertRaises(main.ProtocolError):
+                self.store.sync({"deviceId": self.device, "collectionId": self.store.collection_id,
+                                 "cursor": 0, "events": [], "conflictReview": review})
         self.assertEqual(self.sync([])["cursor"], 0)
 
     def test_invalid_batch_rolls_back_heads_and_conflicts(self):

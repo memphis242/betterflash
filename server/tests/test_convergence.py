@@ -49,6 +49,35 @@ class ConvergenceTests(unittest.TestCase):
         self.assertEqual(self.store.sync(request), response)
         self.assertEqual(self.sync(cursor=response["cursor"])["contentConflictCount"], 0)
 
+    def test_recovery_from_deleted_deck_is_atomic_and_uses_fresh_schedules(self):
+        parent = self.deck()
+        self.sync([self.event("deck.upsert", {"deck": parent})])
+        card = self.card_event(parent["id"])
+        self.sync([card], 1)
+        self.sync([self.event("deck.delete", {"id": parent["id"]})], 1)
+        request = {"deviceId": self.device, "collectionId": self.store.collection_id,
+                   "cursor": 3, "events": [], "conflictReview": {"status": "open", "offset": 0}}
+        view = self.store.sync(request)["conflictReview"]
+        self.assertIsNone(view["incoming"]["record"])
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        request["conflictReview"]["decision"] = decision
+        decision["choice"] = "incoming"
+        with self.assertRaises(main.ProtocolError):
+            self.store.sync(request)
+        decision["choice"] = "earlier"
+        with patch.object(self.store.budget, "check_database", side_effect=main.ProtocolError("STORAGE_QUOTA", "full")):
+            with self.assertRaises(main.ProtocolError):
+                self.store.sync(request)
+        self.assertEqual(self.sync([])["cursor"], 3)
+        recovered = self.store.sync(request)
+        self.assertEqual(self.store.sync(request), recovered)
+        folder, copy = [item["event"]["payload"] for item in recovered["events"]]
+        self.assertEqual(copy["card"]["deckId"], folder["deck"]["id"])
+        self.assertNotEqual(copy["card"]["id"], view["id"])
+        self.assertEqual(copy["card"]["front"], card["payload"]["card"]["front"])
+        self.assertEqual(copy["variants"][0]["reviewCount"], 0)
+        self.assertEqual(copy["freshVariantIds"], [copy["variants"][0]["id"]])
+
     def test_authoritative_scope_is_immutable_across_pages_retries_and_migration(self):
         parent, child = self.deck(), self.deck()
         card = {"id": str(uuid4()), "deckId": child["id"], "kind": "basic", "front": "Question",

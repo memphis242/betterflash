@@ -711,6 +711,10 @@ class Store:
             database.execute("CREATE INDEX IF NOT EXISTS content_conflicts_seq ON content_conflicts(seq)")
             database.execute("CREATE UNIQUE INDEX IF NOT EXISTS content_conflicts_entity_event "
                              "ON content_conflicts(seq,entity,entity_id)")
+            database.execute("CREATE TABLE IF NOT EXISTS conflict_decisions("
+                             "seq INTEGER NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,"
+                             "choice TEXT NOT NULL,device_id TEXT NOT NULL,decided_at TEXT NOT NULL,copy_id TEXT,"
+                             "PRIMARY KEY(seq,entity,entity_id))")
             database.execute("BEGIN IMMEDIATE")
             database.execute("CREATE TABLE IF NOT EXISTS server_metadata(collection_id TEXT NOT NULL)")
             metadata_rows = database.execute("SELECT collection_id FROM server_metadata").fetchall()
@@ -1142,6 +1146,105 @@ class Store:
             "ON CONFLICT(seq,entity,entity_id) DO NOTHING",
             (seq, change["id"], seq, base, initial_latest))
 
+    @staticmethod
+    def conflict_summary(database):
+        # Schedule repairs are automatic. Content conflicts require a shared decision.
+        total, repaired, resolved = database.execute(
+            "SELECT (SELECT COUNT(*) FROM content_conflicts),"
+            "(SELECT COUNT(*) FROM graduation_resolutions),(SELECT COUNT(*) FROM conflict_decisions)").fetchone()
+        return {"open": total - repaired - resolved, "resolved": resolved, "scheduleRepairs": repaired}
+
+    @staticmethod
+    def conflict_version(database, seq, entity, identifier):
+        row = database.execute("SELECT event_json FROM events WHERE seq=?", (seq,)).fetchone()
+        if not row:
+            raise ProtocolError("STORAGE_ERROR", "A conflict version is missing. Restore the master ledger.", 500)
+        change = json.loads(row[0])
+        record = None
+        for kind, target, encoded in Store.content_targets(change, establish_deck=True):
+            if kind == entity and target == identifier and encoded is not None:
+                record = json.loads(encoded)
+                break
+        # A subtree deletion has no direct write for the individual descendant.
+        return {"seq": seq, "deviceId": change["deviceId"], "createdAt": change["createdAt"], "record": record}
+
+    @staticmethod
+    def conflict_page(database, review, summary, cursor):
+        status = review["status"]
+        offset = min(review["offset"], max(0, summary[status] - 1))
+        page = {"status": status, "offset": offset, "cursor": cursor}
+        if not summary[status]:
+            return page
+        row = database.execute(
+            "SELECT c.*,d.choice,d.decided_at,d.copy_id FROM content_conflicts c "
+            "LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+            "WHERE (d.seq IS NOT NULL)=? AND NOT EXISTS "
+            "(SELECT 1 FROM graduation_resolutions g WHERE g.resolution_seq=c.seq) "
+            "ORDER BY c.seq DESC,c.entity DESC,c.entity_id DESC LIMIT 1 OFFSET ?",
+            (status == "resolved", offset)).fetchone()
+        if row is None:
+            raise ProtocolError("STORAGE_ERROR", "The conflict index is inconsistent. Inspect the master ledger.", 500)
+        entity, identifier = row["entity"], row["entity_id"]
+        page.update(seq=row["seq"], entity=entity, id=identifier,
+                    earlier=Store.conflict_version(database, row["previous_seq"], entity, identifier),
+                    incoming=Store.conflict_version(database, row["seq"], entity, identifier))
+        if row["choice"]:
+            page.update(choice=row["choice"], decidedAt=row["decided_at"], copyId=row["copy_id"])
+        return page
+
+    def recovery_changes(self, database, entity, record, timestamp):
+        """Create independent copies with fresh identifiers and schedules."""
+        changes = []
+
+        def append(kind, payload):
+            change = {"id": str(uuid4()), "deviceId": self.collection_id, "createdAt": timestamp,
+                      "type": kind, "payload": payload}
+            changes.append((change, validate_event(change, self.collection_id)))
+
+        identifier = str(uuid4())
+        if entity == "deck":
+            deck = dict(record, id=identifier, createdAt=timestamp, parentId="")
+            append("deck.upsert", {"deck": deck})
+        else:
+            card = dict(record, id=identifier, createdAt=timestamp, modifiedAt=timestamp)
+            if not database.execute("SELECT 1 FROM deck_parents WHERE deck_id=? AND deleted=0", (card["deckId"],)).fetchone():
+                card["deckId"] = str(uuid4())
+                append("deck.upsert", {"deck": {"id": card["deckId"], "name": "Recovered cards",
+                                                "description": "", "parentId": "", "createdAt": timestamp}})
+            variants = [{"id": str(uuid5(UUID(identifier), key)), "cardId": identifier, "key": key,
+                         "due": timestamp, "reviewCount": 0, "stability": MIN_STABILITY_DAYS,
+                         "difficulty": 0.5, "graduated": False} for key in card_keys(card)]
+            append("card.upsert", {"card": card, "variants": variants, "freshVariantIds": [v["id"] for v in variants]})
+        return identifier, changes
+
+    def decide_conflict(self, database, decision, device, cursor, latest):
+        if (not isinstance(decision, dict) or set(decision) != {"seq", "entity", "id", "choice", "cursor"}
+                or type(decision["seq"]) is not int or not 0 < decision["seq"] <= 9007199254740991
+                or type(decision["cursor"]) is not int or not 0 <= decision["cursor"] <= 9007199254740991
+                or decision["entity"] not in ("card", "deck") or not valid_uuid(decision["id"])
+                or decision["choice"] not in ("keep", "earlier", "incoming")):
+            raise ProtocolError("INVALID_DECISION", "Choose a valid conflict and recovery action.")
+        key = (decision["seq"], decision["entity"], decision["id"])
+        choice = decision["choice"]
+        existing = database.execute("SELECT choice,device_id FROM conflict_decisions WHERE seq=? AND entity=? AND entity_id=?", key).fetchone()
+        if existing is not None:
+            if tuple(existing) == (choice, device):
+                return []
+            raise ProtocolError("CONFLICT_CHANGED", "Another device resolved this conflict. Refresh the list.", 409)
+        row = database.execute("SELECT previous_seq FROM content_conflicts WHERE seq=? AND entity=? AND entity_id=? "
+                               "AND NOT EXISTS (SELECT 1 FROM graduation_resolutions WHERE resolution_seq=content_conflicts.seq)", key).fetchone()
+        if not row or cursor != latest or decision["cursor"] != latest:
+            raise ProtocolError("CONFLICT_CHANGED", "Sync and reopen the conflict before deciding.", 409)
+        timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        copy_id, changes = None, []
+        if choice != "keep":
+            version = self.conflict_version(database, row[0] if choice == "earlier" else key[0], key[1], key[2])
+            if version["record"] is None:
+                raise ProtocolError("INVALID_DECISION", "A deletion cannot be copied. Choose a saved version.")
+            copy_id, changes = self.recovery_changes(database, key[1], version["record"], timestamp)
+        database.execute("INSERT INTO conflict_decisions VALUES(?,?,?,?,?,?,?)", (*key, choice, device, timestamp, copy_id))
+        return changes
+
     def sync(self, body, deadline=None):
         if not isinstance(body, dict) or not valid_uuid(body.get("deviceId")):
             raise ProtocolError("INVALID_REQUEST", "Send a device UUID, cursor, and event array.")
@@ -1157,6 +1260,13 @@ class Store:
             raise ProtocolError("INVALID_REQUEST", "This device identifier is reserved for the server's own events.")
         if len(events) > EVENT_LIMIT:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
+        review = body.get("conflictReview", {})
+        if "conflictReview" in body and (
+                not collection_id or not isinstance(review, dict) or not review.keys() <= {"status", "offset", "decision"}
+                or review.get("status") not in ("open", "resolved") or type(review.get("offset")) is not int
+                or not 0 <= review["offset"] <= 9007199254740991
+                or ("decision" in review and (events or review["status"] != "open"))):
+            raise ProtocolError("INVALID_REQUEST", "Sync the bound collection before reviewing a conflict.")
         validated_changes = [(event, validate_event(event, body["deviceId"])) for event in events]
         batch_event_ids = {change["id"] for change, _ in validated_changes}
         origins = change_origins(body, batch_event_ids)
@@ -1180,6 +1290,8 @@ class Store:
                 if cursor < 0 or cursor > latest:
                     raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
                 accepted = []
+                if "decision" in review:
+                    validated_changes = self.decide_conflict(database, review["decision"], body["deviceId"], cursor, latest)
                 for event, canonical in validated_changes:
                     existing = database.execute("SELECT event_json FROM events WHERE event_id=?", (event["id"],)).fetchone()
                     if existing and existing[0] != canonical:
@@ -1205,7 +1317,7 @@ class Store:
                                 database.execute("INSERT INTO content_conflicts(seq,entity,entity_id,previous_seq,previous_event_id,event_id) VALUES(?,?,?,?,?,?)",
                                                  (event_seq, entity, entity_id, head["seq"], head["event_id"], event["id"]))
                             database.execute("INSERT OR REPLACE INTO content_heads(entity,entity_id,seq,event_id,device_id,content_json) VALUES(?,?,?,?,?,?)",
-                                             (entity, entity_id, event_seq, event["id"], body["deviceId"], content))
+                                             (entity, entity_id, event_seq, event["id"], event["deviceId"], content))
                         rejected_cards = []
                         corrections = self.project_event(database, event, event_seq, rejected_cards)
                         self.record_subtree_conflicts(database, event, event_seq, base, initial_latest)
@@ -1216,7 +1328,7 @@ class Store:
                         graduation_repair, _ = phase.consume(event, event_seq)
                         if graduation_repair:
                             phase.append_repair(event, graduation_repair)
-                    if event["id"] not in accepted:
+                    if event["id"] in batch_event_ids and event["id"] not in accepted:
                         accepted.append(event["id"])
                 outgoing, response_bytes, media_sizes = [], 0, {}
                 with closing(database.execute("SELECT seq,event_json FROM events WHERE seq>? ORDER BY seq LIMIT ?",
@@ -1262,7 +1374,17 @@ class Store:
                             "media": sorted(media_sizes), "collectionId": self.collection_id,
                             "contentConflicts": conflicts, "contentConflictCount": conflict_count,
                             "hierarchyResolutionCount": hierarchy_count}
-                if latest > initial_latest:
+                summary = self.conflict_summary(database)
+                response["conflictSummary"] = summary
+                if review and next_cursor == latest:
+                    if response_bytes > RESPONSE_BYTES:
+                        # A single oversized deletion can fill the transport envelope.
+                        # Fetch its two historical versions on a separate round trip.
+                        assert outgoing
+                        response["hasMore"] = True
+                    else:
+                        response["conflictReview"] = self.conflict_page(database, review, summary, latest)
+                if latest > initial_latest or "decision" in review:
                     self.budget.check_database(database, ProtocolError)
                 database.commit()
                 return response
@@ -1474,7 +1596,7 @@ class Handler(BaseHTTPRequestHandler):
             store = self.authorized(body=body)
             if store is not None:
                 self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
-                                     "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers"]}, body=body)
+                                     "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery"]}, body=body)
             return
         match = MEDIA_RE.fullmatch(path)
         if not match:

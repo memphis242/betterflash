@@ -62,6 +62,7 @@ class GraduationTests(unittest.TestCase):
         self.assertTrue(repair["payload"]["variant"]["graduated"])
         self.assertEqual(repair["payload"]["variant"]["reviewCount"], 6)
         self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["conflictSummary"], {"open": 0, "resolved": 0, "scheduleRepairs": 1})
         self.assertEqual(self.sync(self.phone, [stale], initial)["events"], response["events"])
         with closing(self.store.connect()) as database:
             self.assertEqual(database.execute("SELECT COUNT(*) FROM events WHERE event_id=?", (repair["id"],)).fetchone()[0], 1)
