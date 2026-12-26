@@ -10,8 +10,8 @@
 #
 # Real here: the build of the release, bootstrap.sh, firewalld, the LUKS
 # volume, the systemd units, tag signatures. Stand-ins: the repository is a
-# local copy, the NetBird interface is a dummy one, SELinux is absent, and no
-# public certificate can be had, so the closing health checks report the proxy.
+# local copy, the NetBird interface is a dummy one, the server reads its
+# registry from a file, SELinux is absent, and no public certificate can be had, so the closing health checks report the proxy.
 set -Eeuo pipefail
 die() { printf 'rehearse-deploy: %s\n' "$*" >&2; exit 1; }
 [[ $EUID == 0 ]] || die "run as root on a disposable machine"

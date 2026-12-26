@@ -35,9 +35,19 @@ sign() {
 }
 withdraw() { git -C /root/repo push --quiet origin ":refs/tags/$1"; }
 
-step "stand-ins for SELinux and the NetBird interface"
+step "stand-ins for SELinux, credentials and the NetBird interface"
 mkdir /stand-ins
 for tool in semanage restorecon; do printf '#!/bin/sh\nexit 0\n' >"/stand-ins/$tool"; chmod 755 "/stand-ins/$tool"; done
+# systemd cannot pass credentials to a unit inside a container, so the server
+# gets a copy of the registry instead, renewed at every start.
+install -d /etc/systemd/system/bfs-sync.service.d
+cat >/etc/systemd/system/bfs-sync.service.d/rehearsal.conf <<'UNIT'
+[Service]
+LoadCredential=
+ExecStartPre=+/usr/bin/install -D -m 400 -o bfs -g bfs /srv/bfs/secrets/accounts.json /run/rehearsal/accounts.json
+ExecStart=
+ExecStart=/usr/bin/python3 -s /opt/bfs/current/server/main.py --listen 127.0.0.1 --port 8765 --accounts-file /run/rehearsal/accounts.json --data-dir /srv/bfs/state
+UNIT
 ip link add wt0 type dummy
 ip address add 100.64.0.1/32 dev wt0
 ip link set wt0 up
