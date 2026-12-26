@@ -34,7 +34,9 @@ for _ in $(seq 1 50); do curl -fsS -o /dev/null http://127.0.0.1:8765/health 2>/
 curl -fsS http://127.0.0.1:8765/health >/dev/null
 
 step "the patched modules are in the Caddy"
-for module in $(sed -n 's/^caddy_patched=//p' release/RELEASE); do
+read -ra patched < <(sed -n 's/^caddy_patched=//p' release/RELEASE)
+(( ${#patched[@]} > 0 ))
+for module in "${patched[@]}"; do
   release/caddy/caddy build-info | grep -F "${module%@*}" | grep -F "${module#*@}" >/dev/null
 done
 
