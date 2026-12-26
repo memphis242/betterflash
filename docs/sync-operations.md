@@ -170,8 +170,10 @@ The nightly audit (`.github/workflows/sync-server-audit.yml`) installs the
 newest bandit, pip-audit and govulncheck on each run. It scans the server and
 the deployment's Python tools with the settings in `server/bandit.yaml`, and
 checks the pinned Pillow and the Go modules inside the release's Caddy against
-the advisories published by then. An advisory it passes over is named in
-`server/ci/run.sh` with the reason. GitHub stops the schedule of a public
+the advisories published by then. An advisory it passes over is named with
+the reason, in `server/ci/run.sh` for Pillow and `server/ci/proxy-accepted.txt`
+for Caddy. Caddy's modules are audited only at night, so that an advisory
+without a fix never stands in the way of a deploy. GitHub stops the schedule of a public
 repository after 60 days without a commit; a run from the Actions page starts
 it again.
 

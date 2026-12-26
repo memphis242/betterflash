@@ -32,7 +32,7 @@ set -Eeuo pipefail
 # shellcheck source=lib/workstation.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/workstation.sh"
 
-# What Caddy is built from. All three are pinned, so the proxy changes only
+# What Caddy is built from. All of it is pinned, so the proxy changes only
 # when this file does, and RELEASE records them. Go checks every module it
 # downloads against the public checksum database. To update, set:
 #   CADDY_VERSION   the new release tag (bfs-update-check reports a newer one)
@@ -42,6 +42,11 @@ set -Eeuo pipefail
 readonly CADDY_VERSION=v2.11.9
 readonly CADDY_BUILDER=docker.io/library/caddy@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb
 readonly CADDY_MODULE=github.com/caddy-dns/porkbun@v0.3.1
+# Modules taken newer than Caddy's own release asks for, because the older ones
+# have published vulnerabilities in code that handles a device's requests. Drop
+# each one when a Caddy release has caught up; the nightly audit reports what is
+# still open.
+readonly CADDY_PATCHED=(golang.org/x/net@v0.64.0 github.com/klauspost/compress@v1.20.2)
 
 # Pillow comes from the wheel that this file pins by version and SHA-256. The
 # wheel must fit the box's Python: AlmaLinux 10 runs CPython 3.12 on glibc.
@@ -120,7 +125,7 @@ carries_this_caddy() {
   [[ -f $1/RELEASE && -f $1/caddy/caddy ]] || return 1
   local line
   for line in "caddy=$CADDY_VERSION" "caddy_module=$CADDY_MODULE" "caddy_builder=$CADDY_BUILDER" \
-    "caddy_sha256=$(sha256sum "$1/caddy/caddy" | cut -d' ' -f1)"; do
+    "caddy_patched=${CADDY_PATCHED[*]}" "caddy_sha256=$(sha256sum "$1/caddy/caddy" | cut -d' ' -f1)"; do
     grep -Fx -- "$line" "$1/RELEASE" >/dev/null || return 1
   done
 }
@@ -128,11 +133,12 @@ carries_this_caddy() {
 caddy_failed() {
   printf 'build-release: the end of %s:\n' "$caddy_log" >&2
   tail -n 15 "$caddy_log" | sed 's/^/    /' >&2
-  die "$1 (the lines above; all of it in $caddy_log). Usual causes: the registry or a Go module could not be reached (podman pull $CADDY_BUILDER), podman is not set up for this user (podman info), or CADDY_VERSION, CADDY_BUILDER and CADDY_MODULE at the top of this script no longer fit each other."
+  die "$1 (the lines above; all of it in $caddy_log). Usual causes: the registry or a Go module could not be reached (podman pull $CADDY_BUILDER), podman is not set up for this user (podman info), or CADDY_VERSION, CADDY_BUILDER, CADDY_MODULE and CADDY_PATCHED at the top of this script no longer fit each other."
 }
 
 compile_caddy() {
-  local limits=() built
+  local limits=() patched=() built module
+  for module in "${CADDY_PATCHED[@]}"; do patched+=(--replace "${module%@*}=$module"); done
   # One log for each build, beside its tarball. Its end is shown on a failure.
   caddy_log="$out/caddy-build-$id.log"
   [[ ${BFS_BUILD_LIMITED:-0} != 1 ]] \
@@ -140,7 +146,7 @@ compile_caddy() {
   log "building caddy $CADDY_VERSION with ${CADDY_MODULE##*/}: a few minutes, longer on a slow link. Follow it with: tail -f $caddy_log"
   # The host's network: a bridge would add rules of its own to the box's firewall.
   podman run --rm --network=host "${limits[@]}" -v "$stage/caddy:/out:Z" "$CADDY_BUILDER" \
-    xcaddy build "$CADDY_VERSION" --with "$CADDY_MODULE" --output /out/caddy \
+    xcaddy build "$CADDY_VERSION" --with "$CADDY_MODULE" "${patched[@]}" --output /out/caddy \
     >"$caddy_log" 2>&1 || caddy_failed "xcaddy could not build Caddy"
   # The new binary is asked what it is inside the container, without a network,
   # and never runs on the machine that built it.
@@ -167,6 +173,7 @@ built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 caddy=$CADDY_VERSION
 caddy_module=$CADDY_MODULE
 caddy_builder=$CADDY_BUILDER
+caddy_patched=${CADDY_PATCHED[*]}
 caddy_sha256=$(sha256sum "$stage/caddy/caddy" | cut -d' ' -f1)
 pillow=$pillow_version
 pillow_wheel=$pillow_wheel

@@ -1,0 +1,15 @@
+# Published vulnerabilities in Go modules inside the release's Caddy that this
+# deployment passes over: one identifier and the reason on each line. The code
+# is in the binary, but nothing in server/deploy/vultr/caddy/Caddyfile uses it.
+# Whoever adds to that file has to read this one again.
+#
+# A vulnerability that a newer module fixes belongs in CADDY_PATCHED in
+# server/deploy/vultr/scripts/build-release.sh instead, if its code runs here.
+GO-2026-6975 OpenTelemetry baggage: the tracing directive is not used
+GO-2026-6974 OpenTelemetry attribute limits: the tracing directive is not used
+GO-2026-6824 chi middleware: only Caddy's own ACME server routes with chi
+GO-2026-6813 go-jose v3: only Caddy's internal certificate authority uses it
+GO-2026-6812 go-jose v3: only Caddy's internal certificate authority uses it
+GO-2026-6811 go-jose v3: only Caddy's internal certificate authority uses it
+GO-2026-6810 go-jose v3: only Caddy's internal certificate authority uses it
+GO-2026-5932 OpenPGP: nothing here reads or writes OpenPGP data

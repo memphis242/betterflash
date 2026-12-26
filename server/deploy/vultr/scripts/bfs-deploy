@@ -176,8 +176,12 @@ switch() {
   fi
   [[ -n $before ]] || bfs_die "$tag is installed but does not serve (reason above), and there is no earlier release to go back to. Fix the cause and tag a new commit, or correct the box and systemctl restart bfs-sync."
   bfs_warn "$tag does not serve; going back to ${before##*/}"
-  bfs-release rollback || bfs_die "$tag does not serve, and going back to ${before##*/} failed as well (both reasons above): sync is down. Start with bfs-health."
-  bfs_die "$tag does not serve (reason above), so ${before##*/} is live again and sync works. $tag will not be tried again: fix the cause, then tag the corrected commit."
+  # rollback also fails when only its closing health checks do, so ask the
+  # server itself whether it is back.
+  if ! bfs-release rollback && ! { [[ $(live) == "$before" ]] && curl -fsS -m 5 -o /dev/null "$BFS_SYNC_URL/health"; }; then
+    bfs_die "$tag does not serve, and going back to ${before##*/} failed as well (both reasons above): sync is down. Start with bfs-health."
+  fi
+  bfs_die "$tag does not serve (reason above), so ${before##*/} is live again and answers on this box. $tag will not be tried again: fix the cause, then tag the corrected commit."
 }
 
 exec {lock}>>/run/bfs-deploy.lock

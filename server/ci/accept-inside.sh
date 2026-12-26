@@ -33,6 +33,11 @@ step "starting the server"
 for _ in $(seq 1 50); do curl -fsS -o /dev/null http://127.0.0.1:8765/health 2>/dev/null && break; sleep 0.2; done
 curl -fsS http://127.0.0.1:8765/health >/dev/null
 
+step "the patched modules are in the Caddy"
+for module in $(sed -n 's/^caddy_patched=//p' release/RELEASE); do
+  release/caddy/caddy build-info | grep -F "${module%@*}" | grep -F "${module#*@}" >/dev/null
+done
+
 step "the release's Caddyfile is valid with the release's Caddy"
 export BFS_HOSTNAME=sync.test BFS_BIND_IP=127.0.0.1 PORKBUN_API_KEY=pk1_x PORKBUN_API_SECRET_KEY=sk1_x
 release/caddy/caddy validate --config release/deploy/caddy/Caddyfile --adapter caddyfile >validate.log 2>&1

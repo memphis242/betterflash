@@ -135,8 +135,6 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
       - name: Build the release and prove it on AlmaLinux 10
         run: server/ci/run.sh release
-      - name: Caddy's modules against published vulnerabilities
-        run: server/ci/run.sh proxy-audit
 
   rehearsal:
     name: Deployment rehearsal

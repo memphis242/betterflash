@@ -235,7 +235,9 @@ check_proxy_audit() {
   tar -xzf "${tarballs[0]}" -C "$dir/proxy" ./RELEASE ./caddy/caddy
   builder=$(sed -n 's/^caddy_builder=//p' "$dir/proxy/RELEASE")
   podman run --rm --network=host -v "$dir/proxy/caddy:/audit:ro,Z" "$builder" \
-    sh -c 'GOTOOLCHAIN=auto go run golang.org/x/vuln/cmd/govulncheck@latest -mode=binary /audit/caddy'
+    sh -c 'GOTOOLCHAIN=auto go run golang.org/x/vuln/cmd/govulncheck@latest -mode=binary -format=json /audit/caddy' \
+    >"$dir/proxy/findings.json" || die "govulncheck did not run (message above)"
+  python3 -I server/ci/proxy-findings.py server/ci/proxy-accepted.txt <"$dir/proxy/findings.json"
 }
 
 main() {

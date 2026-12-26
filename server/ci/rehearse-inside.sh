@@ -133,7 +133,7 @@ step "a release that starts but does not serve is rolled back"
 sed -i 's/^def serve(.*/&\n    raise OSError("broken on purpose")/' /root/repo/server/main.py
 git -C /root/repo commit --quiet -am "Broken release"
 sign deploy-3 HEAD /root/operator.pub "$(( $(date +%s) + 5 ))"
-deploy 1 "deploy-3 does not serve" --without-ci
+deploy 1 "is live again and answers on this box" --without-ci
 [[ $(live_commit) == "$second" ]]
 serves
 deploy 0 "nothing new" --without-ci
