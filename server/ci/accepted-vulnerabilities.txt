@@ -1,6 +1,7 @@
 # Published vulnerabilities in what a release carries that do not fail the
 # audits: one identifier and the reason on each line. They stay open, and the
-# nightly audit keeps a GitHub issue for each until it is gone.
+# nightly audit keeps a GitHub issue for each, labelled no-app-impact, until it
+# is gone.
 #
 # The Go modules are inside the release's Caddy, but nothing in
 # server/deploy/vultr/caddy/Caddyfile uses the code in question. Whoever adds

@@ -173,7 +173,8 @@ checks the pinned Pillow and the Go modules inside the release's Caddy against
 the advisories published by then. An advisory that does not apply here
 is named with the reason in `server/ci/accepted-vulnerabilities.txt` and does
 not fail the audit; any other one does. Either way it stays an open issue with
-the label `vulnerability`. The nightly run opens these issues, comments when a
+the label `vulnerability`, and `no-app-impact` marks those the file names. The
+nightly run sets that label from the file, so change the file, not the label. The nightly run opens these issues, comments when a
 fix or a newer Pillow or Caddy is published, and closes one when a release
 built from `main` no longer carries the vulnerability. Close an issue as "not
 planned" to have it left alone. Caddy's modules are audited only at night, so that an advisory

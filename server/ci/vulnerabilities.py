@@ -9,6 +9,7 @@
       Read the open ones from $OPEN_PIP_AUDIT and $OPEN_GOVULNCHECK, the text
       of the two OPEN.json files, and bring the repository's issues in line:
         - a vulnerability without an issue gets one, labelled "vulnerability"
+        - "no-app-impact" is on the issues of accepted ones, and on no others
         - a fix, or a newer Pillow or Caddy, updates the issue and adds a
           comment, which notifies whoever watches the repository
         - an issue whose vulnerability is gone from the release is closed
@@ -26,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 ACCEPTED = HERE / "accepted-vulnerabilities.txt"
 BUILD_RELEASE = HERE.parent / "deploy/vultr/scripts/build-release.sh"
 LABEL = "vulnerability"
+# On the issues of vulnerabilities that accepted-vulnerabilities.txt names.
+NO_IMPACT = "no-app-impact"
 # What each audit looks at, as its issues name it.
 SOURCES = {"pip-audit": "Pillow", "govulncheck": "Caddy"}
 NAME = re.compile(r"(?:GO|CVE|PYSEC)-[0-9]{4}-[0-9]+|GHSA(?:-[0-9a-z]{4}){3}")
@@ -191,13 +194,14 @@ def track(dry_run):
     if reports and not known and not any(label["name"] == LABEL for label in issues.read("/labels?per_page=100")):
         issues.write(f"create the label {LABEL}", "POST", "/labels",
                      {"name": LABEL, "color": "b60205", "description": "Published vulnerability in what a release carries"})
+    reasons = accepted()
     for source, found in reports.items():
         for item in found:
             body, state = describe(source, item, releases)
             title = f"{item['id']}: {item['summary'] if 0 < len(item['summary']) <= 120 else 'vulnerability in ' + item['module']}"
-            issue = known.get(item["id"])
+            issue, harmless = known.get(item["id"]), item["id"] in reasons
             if issue is None:
-                issues.write(f"open an issue for {item['id']}", "POST", "/issues", {"title": title, "body": body, "labels": [LABEL, SOURCES[source]]})
+                issues.write(f"open an issue for {item['id']}", "POST", "/issues", {"title": title, "body": body, "labels": [LABEL, SOURCES[source], *([NO_IMPACT] if harmless else [])]})
                 continue
             number, closed = issue["number"], issue["state"] == "closed"
             if closed and issue.get("state_reason") == "not_planned":
@@ -206,6 +210,11 @@ def track(dry_run):
             before = (issue["body"] or "").replace("\r\n", "\n")
             if closed or before != body:
                 issues.write(f"update #{number} {item['id']}", "PATCH", f"/issues/{number}", {"body": body, "state": "open"})
+            marked = NO_IMPACT in {label["name"] for label in issue["labels"]}
+            if harmless and not marked:
+                issues.write(f"label #{number} {NO_IMPACT}", "POST", f"/issues/{number}/labels", {"labels": [NO_IMPACT]})
+            elif marked and not harmless:
+                issues.write(f"remove {NO_IMPACT} from #{number}", "DELETE", f"/issues/{number}/labels/{NO_IMPACT}", None)
             if closed or state not in before:
                 issues.write(f"comment on #{number}", "POST", f"/issues/{number}/comments",
                              {"body": ("The vulnerability is in the release again.\n\n" if closed else "The state changed:\n\n") + state})
