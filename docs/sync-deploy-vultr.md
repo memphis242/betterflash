@@ -743,7 +743,7 @@ The release is built on the box. Caddy is compiled only when its version
 changed, with a memory limit that keeps the compiler from crowding out the
 server, and is taken from the live release otherwise. The clone is in
 `/opt/bfs/source`, the last build in `/opt/bfs/builds`, and the last tag
-handled in `/var/lib/bfs/deployed`. Rebuilding a tag that was handled already:
+handled in `/var/lib/bfs/deployed`. To try a tag again that was rolled back:
 `rm /var/lib/bfs/deployed`, then `bfs-deploy`. To stop automatic deploys:
 `systemctl disable --now bfs-deploy.timer`; the next `bootstrap.sh host`
 turns them on again.
