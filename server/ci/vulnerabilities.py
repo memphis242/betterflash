@@ -53,7 +53,9 @@ def from_pip_audit(text):
             names = [flaw["id"], *flaw.get("aliases", [])]
             name = next((n for n in names if n in reasons), None) or next((n for n in names if n.startswith("CVE-")), names[0])
             fixed = flaw.get("fix_versions") or [""]
-            found.append(finding(name, item["name"], item["version"], fixed[0], flaw.get("description") or ""))
+            # The description is a document; its first sentence is the summary.
+            text = re.sub(r"^#+\s*(Summary|Impact)\b", "", (flaw.get("description") or "").strip())
+            found.append(finding(name, item["name"], item["version"], fixed[0], re.split(r"(?<=\.)\s", text.strip(), maxsplit=1)[0]))
     return found
 
 
@@ -72,10 +74,14 @@ def from_govulncheck(text):
         hit = message.get("finding")
         if hit and hit["trace"][0].get("function"):
             place = hit["trace"][0]
-            found.setdefault(hit["osv"], (place["module"], place.get("version", ""), hit.get("fixed_version", "")))
+            found.setdefault(hit["osv"], set()).add((place["module"], place.get("version", ""), hit.get("fixed_version", "")))
     if not scanned:
         raise ValueError("this is not govulncheck's output")
-    return [finding(name, *place, summaries.get(name, "")) for name, place in found.items()]
+    # One vulnerability can be in several modules, listed in any order. Always
+    # name the same one, a module with a fix if there is one, so that an issue
+    # changes only when something did.
+    return [finding(name, *min(places, key=lambda place: (not place[2], place)), summaries.get(name, ""))
+            for name, places in sorted(found.items())]
 
 
 def judge(source, findings_file, open_file):
@@ -186,7 +192,7 @@ def track(dry_run):
     for source, found in reports.items():
         for item in found:
             body, state = describe(source, item, releases)
-            title = f"{item['id']}: {item['summary'] or item['module']}"[:200]
+            title = f"{item['id']}: {item['summary'] if 0 < len(item['summary']) <= 120 else 'vulnerability in ' + item['module']}"
             issue = known.get(item["id"])
             if issue is None:
                 issues.write(f"open an issue for {item['id']}", "POST", "/issues", {"title": title, "body": body, "labels": [LABEL, SOURCES[source]]})
