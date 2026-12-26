@@ -171,11 +171,26 @@ class GraduationProjection:
             if self.is_graduated(current["variant"]) and not self.is_graduated(variant):
                 barriers.add(variant["id"])
             return None, barriers
+        if kind == "variant.upsert" and event["deviceId"] == self.collection_id:
+            # A master-ledger repair is authoritative even if replay first saw
+            # a stale snapshot from a different learning phase.
+            self.store(variant, "", seq, event["id"])
+            barriers.add(variant["id"])
+            return None, barriers
         old = current["variant"]
         old_graduated, new_graduated = self.is_graduated(old), self.is_graduated(variant)
         legacy_reset = (self.replay and "reset" not in payload and "graduated" not in variant
                         and variant["reviewCount"] == 0)
         reset = kind == "variant.upsert" and (payload.get("reset", False) or legacy_reset)
+        if kind == "variant.upsert" and payload.get("reset") is False and not self.replay:
+            # A postponement owns only the due date. Publish a full authoritative
+            # snapshot so the originating device and fresh replay agree.
+            postponed = dict(old)
+            if old_graduated == new_graduated:
+                postponed["due"] = variant["due"]
+            if not self.same_variant(postponed, variant):
+                return {"variant": postponed, "previous_seq": current["seq"],
+                        "previous_event_id": current["event_id"]}, barriers
         if not reset and ((old_graduated and not new_graduated)
                           or (not old_graduated and new_graduated and old["reviewCount"] > variant["reviewCount"])):
             winner = dict(old if old_graduated else variant)

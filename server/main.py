@@ -584,6 +584,19 @@ def validate_event(event, device):
     return canonical
 
 
+def change_origins(body, submitted_ids):
+    """Validate optional protocol 5 metadata separately from immutable change JSON."""
+    origins = body.get("changeOrigins", {})
+    if not isinstance(origins, dict) or not origins.keys() <= submitted_ids:
+        raise ProtocolError("INVALID_REQUEST", "Ledger origins must refer to changes in this batch.")
+    for identifier, origin in origins.items():
+        if (not isinstance(origin, dict) or not origin.keys() <= {"cursor", "previousId"}
+                or type(origin.get("cursor")) is not int or not 0 <= origin["cursor"] <= body["cursor"]
+                or ("previousId" in origin and (not valid_uuid(origin["previousId"]) or origin["previousId"] == identifier))):
+            raise ProtocolError("INVALID_REQUEST", "A change has an invalid original ledger position or predecessor.")
+    return origins
+
+
 def card_media(card):
     image_names = set(MEDIA_REFERENCE.findall(card["front"]) + MEDIA_REFERENCE.findall(card["back"]))
     if any(not re.fullmatch(r"[0-9a-f]{64}\.(?:png|jpg|jpeg|webp|gif)", name) for name in image_names):
@@ -999,9 +1012,9 @@ class Store:
             self.project_event(database, generated, generated_seq)
 
     @staticmethod
-    def content_targets(event):
+    def content_targets(event, *, establish_deck=False):
         kind, payload = event["type"], event["payload"]
-        if kind == "deck.upsert" and not payload.get("restoreDependency", False):
+        if kind == "deck.upsert" and (establish_deck or not payload.get("restoreDependency", False)):
             record = payload["deck"]
             return [("deck", record["id"], json.dumps(record, separators=(",", ":"), sort_keys=True, ensure_ascii=False))]
         if kind == "card.upsert":
@@ -1113,6 +1126,22 @@ class Store:
     def media_budget(self, target, size):
         return self.budget.upload(target, size, ProtocolError)
 
+    @staticmethod
+    def record_subtree_conflicts(database, change, seq, base, initial_latest):
+        # The deletion scope also includes descendants absent from the deleting device.
+        if change["type"] not in ("deck.delete", "history.apply") or base >= initial_latest:
+            return
+        database.execute(
+            "INSERT INTO content_conflicts(seq,entity,entity_id,previous_seq,previous_event_id,event_id) "
+            "SELECT ?,h.entity,h.entity_id,h.seq,h.event_id,? "
+            "FROM deletion_scopes AS d CROSS JOIN json_each(d.scope_json) AS root "
+            "CROSS JOIN json_each(root.value) AS members CROSS JOIN json_each(members.value) AS item "
+            "JOIN content_heads AS h ON h.entity=CASE members.key WHEN 'cards' THEN 'card' ELSE 'deck' END "
+            "AND h.entity_id=item.key "
+            "WHERE d.seq=? AND h.seq>? AND h.seq<=? AND h.content_json IS NOT NULL "
+            "ON CONFLICT(seq,entity,entity_id) DO NOTHING",
+            (seq, change["id"], seq, base, initial_latest))
+
     def sync(self, body, deadline=None):
         if not isinstance(body, dict) or not valid_uuid(body.get("deviceId")):
             raise ProtocolError("INVALID_REQUEST", "Send a device UUID, cursor, and event array.")
@@ -1129,6 +1158,8 @@ class Store:
         if len(events) > EVENT_LIMIT:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
         validated_changes = [(event, validate_event(event, body["deviceId"])) for event in events]
+        batch_event_ids = {change["id"] for change, _ in validated_changes}
+        origins = change_origins(body, batch_event_ids)
         if any("resolvedEventId" in event["payload"] for event, _ in validated_changes):
             raise ProtocolError("INVALID_EVENT", "Hierarchy repairs are created only by the server.")
         # Attachments are decoded before the write lock is taken, so the
@@ -1149,7 +1180,6 @@ class Store:
                 if cursor < 0 or cursor > latest:
                     raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
                 accepted = []
-                batch_event_ids = {event[0]["id"] for event in validated_changes}
                 for event, canonical in validated_changes:
                     existing = database.execute("SELECT event_json FROM events WHERE event_id=?", (event["id"],)).fetchone()
                     if existing and existing[0] != canonical:
@@ -1158,10 +1188,19 @@ class Store:
                         self.media_sizes(event, deadline)
                         self.record_review_session(database, event)
                         event_seq = storage.append_master_change(database, event, canonical)
-                        for entity, entity_id, content in self.content_targets(event):
+                        origin = origins.get(event["id"], {})
+                        base = origin.get("cursor", cursor)
+                        establish_deck = False
+                        if event["type"] == "deck.upsert" and event["payload"].get("restoreDependency"):
+                            # Creating or restoring a folder establishes a head. Referencing a live parent does not.
+                            establish_deck = database.execute(
+                                "SELECT 1 FROM deck_parents WHERE deck_id=? AND deleted=0",
+                                (event["payload"]["deck"]["id"],)).fetchone() is None
+                        for entity, entity_id, content in self.content_targets(event, establish_deck=establish_deck):
                             head = database.execute("SELECT seq,event_id,device_id,content_json FROM content_heads WHERE entity=? AND entity_id=?",
                                                     (entity, entity_id)).fetchone()
-                            if (head is not None and head["seq"] > cursor and head["event_id"] not in batch_event_ids
+                            if (head is not None and head["seq"] > base and head["event_id"] not in batch_event_ids
+                                    and not (head["event_id"] == origin.get("previousId") and head["device_id"] == event["deviceId"])
                                     and head["content_json"] != content):
                                 database.execute("INSERT INTO content_conflicts(seq,entity,entity_id,previous_seq,previous_event_id,event_id) VALUES(?,?,?,?,?,?)",
                                                  (event_seq, entity, entity_id, head["seq"], head["event_id"], event["id"]))
@@ -1169,6 +1208,7 @@ class Store:
                                              (entity, entity_id, event_seq, event["id"], body["deviceId"], content))
                         rejected_cards = []
                         corrections = self.project_event(database, event, event_seq, rejected_cards)
+                        self.record_subtree_conflicts(database, event, event_seq, base, initial_latest)
                         if corrections:
                             self.append_repairs(database, event, corrections)
                         for card_id in rejected_cards:

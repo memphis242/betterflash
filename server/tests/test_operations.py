@@ -200,6 +200,7 @@ os._exit(17)
 
     def test_existing_cycle_and_inconsistent_deletion_are_contained(self):
         with closing(self.store.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
             db.executemany("INSERT INTO deck_parents VALUES(?,?,0)", [("a", "b"), ("b", "a")])
             self.assertTrue(main.Store.deck_would_cycle(db, "other", "a"))
             scopes = {}
@@ -238,6 +239,7 @@ os._exit(17)
         self.assertEqual(len(response["events"]), 1)
         source = dict(self.event, payload=dict(self.event["payload"], restore=True))
         with closing(self.store.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
             self.store.append_repairs(db, source, [(self.event["payload"]["deck"], False)])
             raw = db.execute("SELECT event_json FROM events ORDER BY seq DESC LIMIT 1").fetchone()[0]
             self.assertTrue(json.loads(raw)["payload"]["restore"])

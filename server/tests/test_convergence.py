@@ -32,6 +32,23 @@ class ConvergenceTests(unittest.TestCase):
     def sync(self, events=(), cursor=0):
         return self.store.sync({"deviceId": self.device, "cursor": cursor, "events": list(events)})
 
+    def test_deleting_a_subtree_reports_unseen_descendants_once(self):
+        parent = self.deck()
+        base = self.sync([self.event("deck.upsert", {"deck": parent})])["cursor"]
+        child = self.deck(parent["id"])
+        card = self.card_event(child["id"])
+        added = self.event("deck.upsert", {"deck": child, "restore": True, "restoreDependency": True})
+        cursor = self.sync([added, card], base)["cursor"]
+        deletion = self.event("deck.delete", {"id": parent["id"]})
+        request = {"deviceId": self.device, "cursor": cursor, "events": [deletion],
+                   "changeOrigins": {deletion["id"]: {"cursor": base}}}
+        response = self.store.sync(request)
+        self.assertEqual(response["contentConflictCount"], 2)
+        self.assertEqual({item["previousEventId"] for item in response["contentConflicts"]},
+                         {added["id"], card["id"]})
+        self.assertEqual(self.store.sync(request), response)
+        self.assertEqual(self.sync(cursor=response["cursor"])["contentConflictCount"], 0)
+
     def test_authoritative_scope_is_immutable_across_pages_retries_and_migration(self):
         parent, child = self.deck(), self.deck()
         card = {"id": str(uuid4()), "deckId": child["id"], "kind": "basic", "front": "Question",

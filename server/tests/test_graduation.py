@@ -117,6 +117,45 @@ class GraduationTests(unittest.TestCase):
         response = self.sync(self.pc, [self.review(self.pc, False, 4)], response["cursor"])
         self.assertEqual([entry["event"]["type"] for entry in response["events"]], ["review.add"])
 
+    def test_postponement_changes_only_due_within_a_phase(self):
+        initial = self.sync(self.pc)["cursor"]
+        reviewed = self.review(self.pc, False, 4)
+        self.sync(self.pc, [reviewed], initial)
+        due = "2026-12-01T00:00:00.000Z"
+        stale = self.event(self.phone, "variant.upsert", {"reset": False, "variant": {**self.variant, "due": due}})
+        page = self.sync(self.phone, [stale], initial)
+        expected = {**reviewed["payload"]["variant"], "due": due}
+        self.assertEqual(page["events"][-1]["event"]["payload"]["variant"], expected)
+        self.assertEqual(page["contentConflictCount"], 1)
+        self.assertEqual(self.sync(self.phone, [stale], initial), page)
+        with closing(self.store.connect()) as database:
+            database.execute("DELETE FROM projection_versions WHERE name='graduation-v2-reset-intent'")
+        rebuilt = main.Store(self.store.path, self.store.media)
+        with closing(rebuilt.connect()) as database:
+            self.assertEqual(json.loads(database.execute("SELECT variant_json FROM graduation_heads").fetchone()[0]), expected)
+        self.assertEqual(self.sync(self.pc)["cursor"], page["cursor"])
+
+    def test_graduated_postponement_cannot_rewind_reviews_or_reverse_reset(self):
+        first = self.review(self.pc, True, 4)
+        base = self.sync(self.pc, [first])["cursor"]
+        latest = self.review(self.pc, True, 5)
+        self.sync(self.pc, [latest], base)
+        postponed = {**first["payload"]["variant"], "due": "2026-12-01T00:00:00.000Z"}
+        stale = self.event(self.phone, "variant.upsert", {"reset": False, "variant": postponed})
+        page = self.sync(self.phone, [stale], base)
+        self.assertEqual(page["events"][-1]["event"]["payload"]["variant"], {**postponed, "reviewCount": 5})
+        reset = {**self.variant, "reviewCount": 0, "due": "2026-11-11T00:00:00.000Z"}
+        self.sync(self.pc, [self.event(self.pc, "variant.upsert", {"reset": True, "variant": reset})], page["cursor"])
+        stale = self.event(self.phone, "variant.upsert", {"reset": False, "variant": postponed})
+        page = self.sync(self.phone, [stale], base)
+        self.assertEqual(page["events"][-1]["event"]["payload"]["variant"], reset)
+        with closing(self.store.connect()) as database:
+            database.execute("DELETE FROM projection_versions WHERE name='graduation-v2-reset-intent'")
+        rebuilt = main.Store(self.store.path, self.store.media)
+        with closing(rebuilt.connect()) as database:
+            self.assertEqual(json.loads(database.execute("SELECT variant_json FROM graduation_heads").fetchone()[0]), reset)
+        self.assertEqual(self.sync(self.pc)["cursor"], page["cursor"])
+
     def test_stale_postponement_does_not_clear_graduation(self):
         initial = self.sync(self.pc)["cursor"]
         self.sync(self.pc, [self.review(self.pc, True, 4)], initial)

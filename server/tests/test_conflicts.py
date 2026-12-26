@@ -61,6 +61,36 @@ class ConflictTests(unittest.TestCase):
         cloned = self.event("deck.upsert", {"deck": {**deck, "name": "Cloned offline edit"}})
         self.assertEqual(self.sync([cloned])["contentConflictCount"], 1)
 
+    def test_original_position_survives_an_intervening_download(self):
+        deck = self.deck()
+        base = self.sync([self.event("deck.upsert", {"deck": deck})])["cursor"]
+        other = str(uuid4())
+        competing = self.event("deck.upsert", {"deck": {**deck, "name": "Phone"}}, other)
+        cursor = self.sync([competing], base, other)["cursor"]
+        edit = self.event("deck.upsert", {"deck": {**deck, "name": "Desktop"}})
+        request = {"deviceId": self.device, "cursor": cursor, "events": [edit],
+                   "changeOrigins": {edit["id"]: {"cursor": base}}}
+        page = self.store.sync(request)
+        self.assertEqual(page["contentConflictCount"], 1)
+        self.assertEqual(page["contentConflicts"][0]["previousEventId"], competing["id"])
+        self.assertEqual(self.store.sync(request), page)
+        followup = self.event("deck.upsert", {"deck": {**deck, "name": "Desktop again"}})
+        request.update(cursor=page["cursor"], events=[followup],
+                       changeOrigins={followup["id"]: {"cursor": base, "previousId": edit["id"]}})
+        self.assertEqual(self.store.sync(request)["contentConflictCount"], 0)
+
+    def test_malformed_origins_reject_the_batch(self):
+        change = self.event("deck.upsert", {"deck": self.deck()})
+        for origin in (None, {}, {"cursor": -1}, {"cursor": 1}, {"cursor": False},
+                       {"cursor": 0, "previousId": change["id"]}, {"cursor": 0, "other": 1}):
+            with self.subTest(origin=origin), self.assertRaises(main.ProtocolError):
+                self.store.sync({"deviceId": self.device, "cursor": 0, "events": [change],
+                                 "changeOrigins": {change["id"]: origin}})
+        with self.assertRaises(main.ProtocolError):
+            self.store.sync({"deviceId": self.device, "cursor": 0, "events": [],
+                             "changeOrigins": {change["id"]: {"cursor": 0}}})
+        self.assertEqual(self.sync([])["cursor"], 0)
+
     def test_invalid_batch_rolls_back_heads_and_conflicts(self):
         deck = self.deck()
         original = self.event("deck.upsert", {"deck": deck})
