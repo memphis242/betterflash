@@ -17,7 +17,7 @@ flowchart TB
     Atomicize --> Database
     UI --> Sync[Sync controller]
     Sync --> Database
-    Sync --> Server[Authenticated event and media server]
+    Sync --> Server[Authenticated master ledger and media server]
 ```
 
 ## Ownership and responsiveness

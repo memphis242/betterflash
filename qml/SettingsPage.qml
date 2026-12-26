@@ -8,7 +8,8 @@ Item {
     readonly property bool compact: width < 650
     required property var ui
     readonly property bool modalDialogOpen: voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
-        || syncKeyStatus.dialogOpen || searchSettings.dialogOpen || webSearchSettings.dialogOpen || syncNoticeDialog.visible || typographyComparison.visible
+        || syncKeyStatus.dialogOpen || searchSettings.dialogOpen || webSearchSettings.dialogOpen || syncNoticeDialog.visible || conflictDialog.visible || typographyComparison.visible
+    SyncConflictDialog { id: conflictDialog; ui: settingsPage.ui }
     TypographyComparisonDialog { id: typographyComparison; ui: settingsPage.ui }
     component SettingsButton: AppButton { font.pixelSize: 16 }
     component SettingsCombo: AppComboBox { font.pixelSize: 17 }
@@ -608,6 +609,32 @@ Item {
                             label: "Last sync"
                             value: sync.lastSync ? settingsPage.ui.dateTime(sync.lastSync) : "No completed sync"
                             Layout.fillWidth: true
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            readonly property var totals: sync.syncNotices.summary || ({})
+                            visible: Number(totals.open || 0) + Number(totals.resolved || 0) + Number(totals.scheduleRepairs || 0) > 0
+                            spacing: 8
+                            Label {
+                                Layout.fillWidth: true
+                                color: Theme.ink
+                                wrapMode: Text.Wrap
+                                text: Number(parent.totals.open || 0) + " need review  ·  "
+                                    + Number(parent.totals.resolved || 0) + " resolved  ·  "
+                                    + Number(parent.totals.scheduleRepairs || 0) + " automatic schedule repairs"
+                            }
+                            SettingsButton {
+                                visible: Number(parent.totals.open || 0) > 0
+                                enabled: sync.hasToken && !sync.busy && !app.busy && !syncEndpointInline.pending
+                                text: "Review conflicts"
+                                onClicked: conflictDialog.showCategory("open")
+                            }
+                            SettingsButton {
+                                visible: Number(parent.totals.resolved || 0) > 0
+                                enabled: sync.hasToken && !sync.busy && !app.busy && !syncEndpointInline.pending
+                                text: "Resolution history"
+                                onClicked: conflictDialog.showCategory("resolved")
+                            }
                         }
                         SettingsSwitch {
                             text: "Sync automatically"

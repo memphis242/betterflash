@@ -30,6 +30,8 @@ static_assert(betterflash::model::maxMediaBytes >= betterflash::model::maxImageB
 QString recovery(const int status, const QByteArray &body, const QString &fallback) {
     const QString code = QJsonDocument::fromJson(body.left(16384)).object()
         .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+    if (code == QStringLiteral("CONFLICT_CHANGED"))
+        return QStringLiteral("The master ledger changed. Refresh the conflict list before deciding.");
     if (code == QStringLiteral("STORAGE_FULL"))
         return QStringLiteral("Server storage is full. Free space on the server and retry. Keep your local collection.");
     if (code == QStringLiteral("STORAGE_QUOTA"))
@@ -79,6 +81,42 @@ std::optional<qint64> responseCount(const QVariant &value, const qint64 fallback
     return static_cast<qint64>(count);
 }
 
+bool validReview(const QVariantMap &response, const QVariantMap &request) {
+    const QVariantMap page=response.value("conflictReview").toMap();
+    const QString status=request.value("status").toString();
+    const auto count=responseCount(response.value("conflictSummary").toMap().value(status),-1);
+    const auto offset=responseCount(page.value("offset"),-1);
+    const qint64 cursor=response.value("cursor").toLongLong();
+    const auto position=[](const QVariant &value) {
+        return QJsonValue::fromVariant(value).toInteger(-1);
+    };
+    if (!count || *count<0 || !offset || *offset<0 || *offset!=qMin(request.value("offset").toLongLong(),qMax<qint64>(0,*count-1))
+        || page.value("status").toString()!=status || position(page.value("cursor"))!=cursor) return false;
+    if (!*count) return !page.contains("seq");
+    const QString entity=page.value("entity").toString();
+    const QString id=page.value("id").toString();
+    const qint64 seq=position(page.value("seq"));
+    if ((entity!="deck" && entity!="card") || !betterflash::model::validUuid(id) || seq<=0 || seq>cursor) return false;
+    for (const QString &side:{QStringLiteral("earlier"),QStringLiteral("incoming")}) {
+        const QVariantMap version=page.value(side).toMap();
+        const qint64 versionSeq=position(version.value("seq"));
+        if (versionSeq<=0 || (side=="earlier" ? versionSeq>=seq : versionSeq!=seq)
+            || !betterflash::model::validUuid(version.value("deviceId").toString())
+            || !betterflash::model::utcInstant(version.value("createdAt").toString()) || !version.contains("record")) return false;
+        if (version.value("record").isNull()) continue;
+        const QVariantMap record=version.value("record").toMap();
+        if (record.value("id").toString()!=id || (entity=="card" ? !betterflash::model::cardFromMap(record)
+                                                               : !betterflash::model::deckFromMap(record))) return false;
+    }
+    if (status=="resolved") {
+        const QString choice=page.value("choice").toString();
+        if (choice!="keep" && choice!="earlier" && choice!="incoming") return false;
+        if (choice!="keep" && !betterflash::model::validUuid(page.value("copyId").toString())) return false;
+        if (!betterflash::model::utcInstant(page.value("decidedAt").toString())) return false;
+    }
+    return true;
+}
+
 std::expected<QStringList, QString> mediaReferences(const QVariantList &events, const bool wrapped) {
     QList<struct betterflash::model::Card> cards;
     for (const QVariant &value : events) {
@@ -117,7 +155,7 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
     m_autoSyncTimer.setSingleShot(true);
     connect(&m_autoSyncTimer, &QTimer::timeout, this, [this] {
         if (!m_autoSync || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
-        if (m_busy || !hasToken() || normalizedEndpoint(m_endpoint).isEmpty()) {
+        if (m_busy || !m_review.isEmpty() || !hasToken() || normalizedEndpoint(m_endpoint).isEmpty()) {
             scheduleAutoSync(60000);
             return;
         }
@@ -193,6 +231,7 @@ bool SyncController::saveEndpoint(const QString &endpoint) {
     }
     setAutoSync(false);
     m_status.clear();
+    m_review.clear();
     m_endpoint = value;
     m_settings.setValue(QStringLiteral("sync/endpoint"), value);
     m_lastSync = m_settings.value(lastSyncKey(value)).toString();
@@ -225,6 +264,7 @@ void SyncController::setToken(const QString &token) {
         reportAccountChangeBlocked(error);
         return;
     }
+    closeConflictReview();
     m_credentials->setKey(token);
 }
 void SyncController::clearToken() {
@@ -236,6 +276,7 @@ void SyncController::clearToken() {
         return;
     }
     setAutoSync(false);
+    closeConflictReview();
     m_credentials->clear();
 }
 QNetworkRequest SyncController::request(const QUrl &url) const {
@@ -259,6 +300,7 @@ bool SyncController::active(const QString &requestId, const Phase phase) const {
 }
 void SyncController::resetPending() {
     m_requestId.clear();
+    m_reviewRequest.clear();
     m_phase = Phase::Idle;
     m_busy = false;
     m_cancelRequested = false;
@@ -326,6 +368,26 @@ void SyncController::cancel() {
         emit changed();
     }
 }
+void SyncController::reviewConflicts(const QString &status, const qint64 offset) {
+    if (m_busy || offset<0 || (status!="open" && status!="resolved")) return;
+    m_reviewRequest={{"status",status},{"offset",offset}};
+    synchronize();
+}
+void SyncController::resolveConflict(const QString &choice) {
+    if (m_busy || m_review.value("status")!="open" || !m_review.contains("seq")) return;
+    if (choice!="keep" && ((choice!="earlier" && choice!="incoming")
+        || m_review.value(choice).toMap().value("record").toMap().isEmpty())) return;
+    QVariantMap decision{{"choice",choice}};
+    for (const QString &key:{QStringLiteral("seq"),QStringLiteral("id"),QStringLiteral("entity"),QStringLiteral("cursor")})
+        decision.insert(key,m_review.value(key));
+    m_reviewRequest={{"status","open"},{"offset",m_review.value("offset")},{"decision",decision}};
+    synchronize();
+}
+void SyncController::closeConflictReview() {
+    m_review.clear();
+    m_reviewRequest.clear();
+    emit changed();
+}
 void SyncController::synchronize() {
     if (m_busy) return;
     m_error.clear(); m_errorDetail.clear();
@@ -356,6 +418,15 @@ void SyncController::handleBatch(const QVariantMap &batch) {
     if (!active(requestId, Phase::Preparing)) return;
     if (batch.contains(QStringLiteral("syncNotices"))) setSyncNotices(batch.value(QStringLiteral("syncNotices")).toMap());
     if (!active(requestId, Phase::Preparing)) return;
+    if (!m_reviewRequest.isEmpty() && batch.value("collectionId").toString().isEmpty()) {
+        fail("SYNC_UNBOUND","Complete a normal sync before reviewing conflicts.");
+        return;
+    }
+    if (m_reviewRequest.contains("decision") && (!batch.value("events").toList().isEmpty()
+        || batch.value("cursor")!=m_reviewRequest.value("decision").toMap().value("cursor"))) {
+        fail("CONFLICT_CHANGED","Sync your changes and refresh the conflict before deciding.");
+        return;
+    }
     const auto names = mediaReferences(batch.value(QStringLiteral("events")).toList(), false);
     if (!names) { fail(QStringLiteral("SYNC_IMAGE_LIMIT"), names.error()); return; }
     m_batch = batch;
@@ -406,6 +477,8 @@ void SyncController::identifyCollection() {
                                         QStringLiteral("numbered-cloze-markers")}) {
             if (!capabilities.contains(required)) missingCapabilities.append(required);
         }
+        if (!m_reviewRequest.isEmpty() && !capabilities.contains("conflict-recovery"))
+            missingCapabilities.append("conflict-recovery");
         if (advertisedProtocol.value_or(0) != 5 || !missingCapabilities.isEmpty()) {
             const QString protocolText = advertisedProtocol
                 ? QString::number(*advertisedProtocol) : QStringLiteral("missing or invalid");
@@ -471,6 +544,7 @@ void SyncController::postBatch() {
     outgoing.remove(QStringLiteral("requestId"));
     outgoing.remove(QStringLiteral("hasMoreLocal"));
     outgoing.remove(QStringLiteral("syncNotices"));
+    if (!m_reviewRequest.isEmpty()) outgoing.insert("conflictReview",m_reviewRequest);
     m_reply = m_network.post(networkRequest, QJsonDocument::fromVariant(outgoing).toJson(QJsonDocument::Compact));
     QNetworkReply *const reply = m_reply;
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64 total) {
@@ -509,6 +583,11 @@ void SyncController::postBatch() {
         if (response.value(QStringLiteral("acceptedIds")).toList().size() != submitted.size()) {
             fail(QStringLiteral("SYNC_ACKNOWLEDGEMENT"), QStringLiteral("The server did not acknowledge every submitted change. Your pending changes are retained. Update the server and sync again.")); return;
         }
+        if (!m_reviewRequest.isEmpty() && !response.value("hasMore").toBool() && !validReview(response,m_reviewRequest)) {
+            fail("SYNC_CONFLICT_RESPONSE","The conflict details were invalid. Refresh the list before deciding.");
+            return;
+        }
+        m_reviewRequest.remove("decision");
         const QVariant conflicts = response.value(QStringLiteral("contentConflicts"));
         if (conflicts.isValid() && (conflicts.metaType().id() != QMetaType::QVariantList || conflicts.toList().size() > 1000)) {
             fail(QStringLiteral("SYNC_RESPONSE"), QStringLiteral("The server returned invalid content conflict information.")); return;
@@ -621,13 +700,23 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
         return;
     }
     if (hasMore || m_batchWasFull) { beginBatch(); return; }
+    if (!m_reviewRequest.isEmpty()) {
+        m_review=m_response.value("conflictReview").toMap();
+        for (const QString &side:{QStringLiteral("earlier"),QStringLiteral("incoming")}) {
+            if (!m_review.contains(side)) continue;
+            QVariantMap version=m_review.value(side).toMap();
+            version.insert("local",version.value("deviceId")==m_batch.value("deviceId"));
+            m_review.insert(side,version);
+        }
+    }
     resetPending();
     m_error.clear(); m_errorDetail.clear();
     m_lastSync = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     m_settings.setValue(lastSyncKey(m_endpoint), m_lastSync);
     m_retryDelayMs = 60000;
     scheduleAutoSync(300000);
-    if (m_contentConflicts > 0) m_status = QStringLiteral("Collection synced with content conflicts.");
+    if (m_syncNotices.value("summary").toMap().value("open").toLongLong()>0) m_status = QStringLiteral("Collection synced. Content conflicts need review.");
+    else if (m_contentConflicts > 0) m_status = QStringLiteral("Collection synced with notices.");
     else if (m_hierarchyResolutions > 0) m_status = QStringLiteral("Collection synced with repaired deck moves.");
     else { m_status = QStringLiteral("Collection synced."); }
     emit changed();
@@ -642,7 +731,7 @@ void SyncController::setSyncNotices(const QVariantMap &notices) {
     Q_ASSERT(m_conflictedRecords.size() <= 10);
     m_notice.clear();
     if (m_contentConflicts > 0) {
-        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflicting change(s) were resolved. Concurrent edits, schedule changes or deck deletions may have affected these records. Check the cards and review history. Your server administrator can recover earlier versions from the master ledger.").arg(m_contentConflicts);
+        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflict notice(s) since you last marked them read. Review competing versions in Sync settings. Schedule repairs apply automatically.").arg(m_contentConflicts);
         if (!m_conflictedRecords.isEmpty()) m_notice += QStringLiteral(" Affected records (up to 10): ") + m_conflictedRecords.join(QStringLiteral(", "));
     }
     if (m_hierarchyResolutions > 0) {

@@ -20,6 +20,8 @@ class SyncController final : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY changed)
     Q_PROPERTY(QVariantMap syncNotices READ syncNotices NOTIFY changed)
+    Q_PROPERTY(QVariantMap conflictReview READ conflictReview NOTIFY changed)
+    Q_PROPERTY(QString reviewError READ reviewError NOTIFY changed)
     Q_PROPERTY(QString lastSync READ lastSync NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool autoSync READ autoSync WRITE setAutoSync NOTIFY configurationChanged)
@@ -33,6 +35,8 @@ public:
     QString error() const { return m_error.isEmpty() ? m_notice : m_error + (m_notice.isEmpty() ? QString() : QLatin1Char(' ') + m_notice); }
     QString errorDetail() const { return m_errorDetail; }
     QVariantMap syncNotices() const { return m_syncNotices; }
+    QVariantMap conflictReview() const { return m_review; }
+    QString reviewError() const { return m_error; }
     QString lastSync() const { return m_lastSync; }
     bool busy() const { return m_busy; }
     bool autoSync() const { return m_autoSync; }
@@ -42,6 +46,9 @@ public:
     Q_INVOKABLE void setToken(const QString &token);
     Q_INVOKABLE void clearToken();
     Q_INVOKABLE void synchronize();
+    Q_INVOKABLE void reviewConflicts(const QString &status, qint64 offset);
+    Q_INVOKABLE void resolveConflict(const QString &choice);
+    Q_INVOKABLE void closeConflictReview();
     Q_INVOKABLE void cancel();
 signals:
     void configurationChanged();
@@ -85,6 +92,8 @@ private:
     QString m_requestId;
     QString m_collectionId;
     QVariantMap m_syncNotices;
+    QVariantMap m_review;
+    QVariantMap m_reviewRequest;
     QVariantMap m_batch;
     QVariantMap m_response;
     QStringList m_uploads;

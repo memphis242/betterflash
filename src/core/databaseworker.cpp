@@ -3212,7 +3212,10 @@ void DatabaseWorker::acknowledgeSyncNotices(const QString &revision)
         notices=syncNotices();
         if (!m_sqlDetail.isEmpty()) return false;
         if (notices.value("revision").toString()!=revision) {changed=true;return false;}
-        notices={{"revision",model::uuid()},{"contentConflictCount",qint64(0)},{"hierarchyResolutionCount",qint64(0)},{"records",QStringList{}}};
+        notices.insert("revision",model::uuid());
+        notices.insert("contentConflictCount",qint64(0));
+        notices.insert("hierarchyResolutionCount",qint64(0));
+        notices.insert("records",QStringList{});
         return execute("INSERT INTO metadata(key,value) VALUES('sync_notices',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{json(notices)});
     });
     if (!committed) {
@@ -3352,6 +3355,7 @@ void DatabaseWorker::applySyncResponse(const QVariantMap &response)
         unresolvedDependencies=pending.value(0).toBool();
         notices=syncNotices();
         if (!m_sqlDetail.isEmpty()) return false;
+        if (response.contains("conflictSummary")) notices.insert("summary",response.value("conflictSummary"));
         bool newNotices=false;
         for (const QString &key:{QStringLiteral("contentConflictCount"),QStringLiteral("hierarchyResolutionCount")}) {
             const qint64 increment=response.value(key,key==QStringLiteral("contentConflictCount")?response.value("contentConflicts").toList().size():0).toLongLong();

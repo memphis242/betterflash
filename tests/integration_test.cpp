@@ -1297,6 +1297,24 @@ private slots:
             QVERIFY(device->syncNotices().value("records").toStringList().contains("card "+card));
             QCOMPARE(outboxCount(device->storagePath()),0);
         }
+        SyncController sync(&desktop,desktop.mediaPath());
+        configureSync(sync,m_endpoint);
+        sync.reviewConflicts("open",0);
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy();},10000));
+        QVERIFY2(sync.reviewError().isEmpty(),qPrintable(sync.reviewError()));
+        QVERIFY(sync.conflictReview().value("incoming").toMap().value("record").isNull());
+        sync.resolveConflict("earlier");
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy();},10000));
+        QVERIFY2(sync.reviewError().isEmpty(),qPrintable(sync.reviewError()));
+        QVERIFY(exchange(phone)); QVERIFY(exchangeOneEventPages(fresh));
+        for (const AppController *device:{&desktop,&phone,&fresh}) {
+            QCOMPARE(device->cards().size(),1);
+            QCOMPARE(device->decks().size(),1);
+            const QVariantMap copy=device->cards().first().toMap();
+            QVERIFY(copy.value("id").toString()!=card);
+            QCOMPARE(copy.value("front").toString(),QStringLiteral("New question"));
+            QCOMPARE(copy.value("deckId"),device->decks().first().toMap().value("id"));
+        }
     }
     void stalePostponementPreservesIndependentReview() {
         AppController desktop(m_temporary.filePath("postpone-desktop")), phone(m_temporary.filePath("postpone-phone"));
@@ -1323,6 +1341,92 @@ private slots:
             QCOMPARE(local.forward,expected);
             QCOMPARE(local.historyCount,1);
             QCOMPARE(device->syncNotices().value("contentConflictCount").toInt(),1);
+            QCOMPARE(outboxCount(device->storagePath()),0);
+        }
+    }
+    void firstSyncPreservesIndependentCollections_data() {
+        QTest::addColumn<bool>("desktopFirst");
+        QTest::newRow("desktop-first") << true;
+        QTest::newRow("phone-first") << false;
+    }
+    void firstSyncPreservesIndependentCollections() {
+        QFETCH(bool,desktopFirst);
+        const QString suffix=QString::fromLatin1(QTest::currentDataTag());
+        AppController desktop(m_temporary.filePath("first-pc-"+suffix)), phone(m_temporary.filePath("first-mobile-"+suffix));
+        QStringList ids;
+        for (AppController *device:{&desktop,&phone}) {
+            QVERIFY(waitIdle(*device));
+            const QString deck=create(*device,"Study");
+            QVERIFY(device->saveCard({},deck,"basic","Shared prompt",device==&desktop ? "PC" : "Phone",{},1));
+            QVERIFY(waitIdle(*device));
+            ids.append(device->cards().first().toMap().value("id").toString());
+            device->startReview(deck); QVERIFY(waitIdle(*device));
+            device->revealAnswer(); QVERIFY(waitIdle(*device));
+            device->grade(3); QVERIFY(waitIdle(*device));
+            device->stopReview(); QVERIFY(waitIdle(*device));
+        }
+        QVERIFY(ids.first()!=ids.last());
+        AppController &first=desktopFirst ? desktop : phone;
+        AppController &second=desktopFirst ? phone : desktop;
+        QVERIFY(exchange(first)); QVERIFY(exchange(second)); QVERIFY(exchange(first));
+        AppController fresh(m_temporary.filePath("first-fresh-"+suffix));
+        QVERIFY(waitIdle(fresh)); QVERIFY(exchangeOneEventPages(fresh));
+        for (AppController *device:{&desktop,&phone,&fresh}) {
+            QVERIFY(exchange(*device));
+            QCOMPARE(device->decks().size(),2);
+            QCOMPARE(device->cards().size(),2);
+            QCOMPARE(device->syncNotices().value("summary").toMap().value("open").toInt(),0);
+            for (const QString &id:ids) {
+                const struct DatabaseSnapshot local=readSnapshot(device->storagePath(),id);
+                QVERIFY(local.valid);
+                QCOMPARE(local.historyCount,1);
+                QCOMPARE(local.forward,readSnapshot(fresh.storagePath(),id).forward);
+            }
+        }
+    }
+    void recoverOfflineCardAsCopyAndShareDecision() {
+        AppController desktop(m_temporary.filePath("recover-desktop")),phone(m_temporary.filePath("recover-phone"));
+        QVERIFY(waitIdle(desktop)); QVERIFY(waitIdle(phone));
+        const QString deck=create(desktop,"Shared");
+        QVERIFY(desktop.saveCard({},deck,"reverse","Original","Answer",{},1)); QVERIFY(waitIdle(desktop));
+        const QString id=desktop.cards().first().toMap().value("id").toString();
+        QVERIFY(exchange(desktop)); QVERIFY(exchange(phone));
+        QVERIFY(desktop.saveCard(id,deck,"reverse","Desktop","Answer",{},1)); QVERIFY(waitIdle(desktop));
+        QVERIFY(phone.saveCard(id,deck,"reverse","Phone","Answer",{},1)); QVERIFY(waitIdle(phone));
+        QVERIFY(exchange(desktop)); QVERIFY(exchange(phone)); QVERIFY(exchange(desktop));
+        SyncController sync(&desktop,desktop.mediaPath());
+        configureSync(sync,m_endpoint);
+        const auto settled=[&] {return QTest::qWaitFor([&] {return !sync.busy() && !desktop.busy();},10000)
+            && sync.reviewError().isEmpty();};
+        const auto total=[](const AppController &app,const QString &key) {
+            return app.syncNotices().value("summary").toMap().value(key).toInt();
+        };
+        QCOMPARE(total(desktop,"open"),1);
+        desktop.acknowledgeSyncNotices(sync.syncNotices().value("revision").toString()); QVERIFY(waitIdle(desktop));
+        QCOMPARE(total(desktop,"open"),1);
+        sync.reviewConflicts("open",0); QVERIFY2(settled(),qPrintable(sync.reviewError()));
+        const QVariantMap view=sync.conflictReview();
+        QCOMPARE(view.value("id").toString(),id);
+        QVERIFY(view.value("earlier").toMap().value("local").toBool());
+        QCOMPARE(view.value("earlier").toMap().value("record").toMap().value("front").toString(),QStringLiteral("Desktop"));
+        QCOMPARE(view.value("incoming").toMap().value("record").toMap().value("front").toString(),QStringLiteral("Phone"));
+        sync.resolveConflict("earlier"); QVERIFY2(settled(),qPrintable(sync.reviewError()));
+        QCOMPARE(total(desktop,"open"),0);
+        QCOMPARE(total(desktop,"resolved"),1);
+        sync.reviewConflicts("resolved",0); QVERIFY2(settled(),qPrintable(sync.reviewError()));
+        const QString copyId=sync.conflictReview().value("copyId").toString();
+        QVERIFY(betterflash::model::validUuid(copyId) && copyId!=id);
+        AppController fresh(m_temporary.filePath("recover-fresh")); QVERIFY(waitIdle(fresh));
+        QVERIFY(exchangeOneEventPages(fresh));
+        for (AppController *device:{&desktop,&phone,&fresh}) {
+            QVERIFY(exchange(*device));
+            QCOMPARE(total(*device,"open"),0); QCOMPARE(total(*device,"resolved"),1);
+            QCOMPARE(device->cards().size(),2);
+            QCOMPARE(readSnapshot(device->storagePath(),id).front,QStringLiteral("Phone"));
+            const struct DatabaseSnapshot copy=readSnapshot(device->storagePath(),copyId);
+            QCOMPARE(copy.front,QStringLiteral("Desktop"));
+            QVERIFY(!copy.forward.isEmpty() && !copy.reverse.isEmpty());
+            QCOMPARE(copy.historyCount,0);
             QCOMPARE(outboxCount(device->storagePath()),0);
         }
     }

@@ -28,6 +28,44 @@ success time is specific to the saved server address. Old timestamps without
 an associated address are ignored. Sync manually before leaving a device
 to send recent changes immediately.
 
+### First sync with independent collections
+
+Before connecting two populated devices, export a separate portable backup
+on each one and keep both originals. A fresh server starts with an empty
+master ledger. Sync one device to completion, then sync the other, then
+sync the first again. Leave automatic sync off until you have checked both.
+Devices upload their pending changes. A sync does not scan an arbitrary
+database and reconstruct missing local change history.
+
+Records with different IDs remain separate even when their text or deck
+names match. Competing edits with the same ID use the conflict rules below.
+If a device has a pending-change error, preserve its database and backup
+before trying to repair it. Never clear a device to make the other one win.
+
+### Reviewing conflicts
+
+Open **Settings > Sync > Review conflicts** after a successful sync. The
+account totals distinguish content needing a decision, completed decisions
+and automatic schedule repairs. Deck hierarchy repairs have their own notice.
+Totals survive restart and remain available offline. Opening a version or
+browsing resolution history syncs the device and requires the connection.
+
+- **Earlier** and **Incoming** show the versions at the conflict, ordered by
+  the master ledger. Subsequent edits may have changed the live record.
+- **Keep current** closes this conflict for the account without editing data.
+- **Recover copy** creates a separate record from the selected saved version.
+  A card retains its text, tags, images and recordings, with fresh schedules
+  and no copied reviews. It goes into its original deck when that deck exists,
+  or a new Recovered cards deck otherwise. A deck copy is a top-level folder
+  with the selected metadata. It does not duplicate descendants.
+- Confirm the decision, then sync the other devices. **Resolution history**
+  shows the original versions and the decision. Marking notices read only
+  clears this device's unread indicators.
+
+If another change arrives while you decide, refresh the conflict and inspect
+it again. After an interrupted decision, sync and check resolution history.
+A repeat of the same decision by the same device cannot create another copy.
+
 ## Shared data and device preferences
 
 | Shared within an account | Kept on each device |
@@ -249,6 +287,25 @@ Upgrade the server first. Protocol 5 servers without this extension ignore
 the map, and clients that omit it receive request-cursor conflict detection.
 Neither side rewrites the original change JSON.
 
+Servers advertising `conflict-recovery` return `conflictSummary` with account
+counts for `open`, `resolved` and `scheduleRepairs`. An authenticated
+`POST /v1/sync` with the bound `collectionId` can include `conflictReview`
+with `status` (`open` or `resolved`) and a zero-based `offset`. Only the final
+download page includes a preview of one conflict. The preview identifies
+the record, the two source changes, their authors and the ledger position.
+A deletion has a null record. Media references remain ordinary content,
+and previews display plain text without fetching arbitrary URLs.
+
+An open review can submit a `decision` containing its preview's `seq`,
+`entity`, `id`, `cursor` and a `choice` of `keep`, `earlier` or `incoming`.
+The last two choose which version to copy. The request must have an empty
+upload batch. The server checks the preview position and accepts one
+decision per conflict. It appends a row to `conflict_decisions` and any
+required copy changes to the master ledger in the same transaction. Keep
+decisions have no content changes. Other devices receive the updated totals
+even when their download cursor is already current. Include the complete
+account database in backups so the decisions and ledger stay together.
+
 Each event contains exactly `id`, `deviceId`, `type`, `payload`, and an ISO
 `createdAt` timestamp with a UTC offset. The server rejects an event with any
 other field, and a payload with a field its event type does not define. The
@@ -453,14 +510,11 @@ acknowledgment. Marking notices read changes only local metadata and emits no
 sync event. A matching predecessor ID and device ID distinguish consecutive
 local edits across batches. A device ID alone cannot suppress a conflict.
 Missing predecessor information can produce a conservative notice.
-Content edits and reviews of the same card
-are independent and do not create content conflicts. Recovery currently requires
-access to the master ledger. In an account database,
-`content_conflicts` identifies the incoming and previous event sequences; select
-the corresponding `event_json` from `events` to recover either version, then
-save the desired content through the app. Do not edit the master ledger or rewind cursors.
-Conflicts are detected for direct card/deck writes; compensating undo operations
-also retain their own strict client expected-state checks.
+Content edits and reviews of the same card are independent. For direct
+card and deck writes and subtree deletions, `content_conflicts` identifies
+the competing master-ledger sequences. The review interface reads only the
+affected record from each change. Compensating undo operations also retain
+their own client checks against the expected saved values.
 
 The server projects deck parent relationships in arrival order. If two offline
 moves would create a cycle, it retains the earlier accepted relationship and

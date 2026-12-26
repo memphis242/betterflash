@@ -285,6 +285,13 @@ std::expected<void,QString> validateResponse(const QVariantMap &response,qint64 
             return std::unexpected(QStringLiteral("Accepted event identifiers must be unique UUIDs from the issued upload batch."));
         acceptedIds.insert(id.toString());
     }
+    if (response.contains("conflictSummary")) {
+        const QVariantMap summary=object(response,"conflictSummary");
+        for (const QString &key:{QStringLiteral("open"),QStringLiteral("resolved"),QStringLiteral("scheduleRepairs")})
+            if (!integer(summary.value(key),0,9007199254740991LL))
+                return std::unexpected(QStringLiteral("Invalid account conflict totals."));
+        if (summary.size()!=3) return std::unexpected(QStringLiteral("Unexpected conflict summary fields."));
+    }
     const QVariant conflicts=response.value("contentConflicts");
     if (conflicts.isValid() && (conflicts.metaType().id()!=QMetaType::QVariantList || conflicts.toList().size()>1000))
         return std::unexpected(QStringLiteral("Content conflicts must be a bounded array."));
