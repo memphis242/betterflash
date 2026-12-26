@@ -139,7 +139,7 @@ remains the purpose of the editable review step. Automated verification uses
 mocked keep and split responses. Live model quality requires the user's
 examples and key.
 
-Automated GUI coverage is currently paused. When resumed, update the Atomicize
+Update the Atomicize
 sweep to invoke Generate proposal explicitly before waiting for a response.
 
 Each candidate also offers **Check correctness** and **Check completeness**

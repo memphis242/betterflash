@@ -47,6 +47,6 @@ cause. Fix permissions or storage before relying on diagnostic capture. A
 failure that occurred before logging was available cannot be reconstructed from
 these files.
 
-Automated tests are paused by project policy. Compilation and review do not
+Compilation and review do not
 establish behavior across filesystem failures, clock changes, or live model
 providers; those remain validation limits until exercised.

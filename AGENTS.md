@@ -65,10 +65,7 @@ pinned, actions visible, and lists bounded.
   wait for the other build; do not remove its lock or stop its processes.
 - Development builds include reset controls; release builds omit them. Both
   exclude test targets by default.
-- The user has paused automated testing during visual refinement. Do not add or
-  run tests until explicitly requested. Compile, inspect, format, and launch
-  GUI changes for manual review as appropriate.
-- When testing resumes, prefer focused behavioral tests and avoid assertions
+- Prefer focused behavioral tests and avoid assertions
   about incidental UI text or layout. Use `scripts/verify-desktop.sh` for the
   broader desktop check when requested.
 - Android is a draft until an Android Qt kit builds it and a physical device

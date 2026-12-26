@@ -2,7 +2,7 @@
 
 ## Ready for manual review
 
-Implemented 2026-11-17. Automated testing remains paused; these changes are ready
+Implemented 2026-11-17. These changes are ready
 for the user's visual and interaction review.
 
 ### Deck dialogs

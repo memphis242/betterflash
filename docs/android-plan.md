@@ -13,8 +13,7 @@ phone layout behavior and remaining device-validation work.
   **One UI 9.0 / Android 17**. Confirm its actual build, API, ABI and page size
   through ADB once connected; do not infer RAM or available memory from its name.
 - The user authorized Android implementation on 2026-11-10.
-- Automated tests remain paused until explicitly requested. Compilation, package
-  inspection and manual UI/device validation are allowed.
+- Pair automated checks with package inspection and manual device validation.
 - The user authorized consolidating completed branches into `main` and removing
   redundant branches/worktrees. Start future work from the primary checkout at
   `/home/aalmo/projects/betterflash`, inspect Git state, and read `AGENTS.md`.

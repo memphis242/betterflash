@@ -141,7 +141,7 @@ References:
 - [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 - [SearXNG API](https://docs.searxng.org/dev/search_api.html)
 
-Automated tests are paused during visual refinement. Compilation and code
+Compilation and code
 review do not verify live model or Tavily behavior. A real check with a
 configured model and search key is still required for manual acceptance.
 

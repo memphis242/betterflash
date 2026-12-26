@@ -200,10 +200,9 @@ its chat/STT connection is not assumed to provide embeddings.
 ## Verification status
 
 Desktop code was compiled and the native app launched for manual review. Model
-downloads were checked against pinned sizes and SHA-256 hashes. Automated tests
-remain paused at the user's request. Live provider requests and an Android APK
+downloads were checked against pinned sizes and SHA-256 hashes. Live provider requests and an Android APK
 have not been verified. Focused behavioral coverage for ranking, cancellation,
-cache changes and provider errors should follow when testing resumes.
+cache changes and provider errors remains planned.
 
 Search preparation compiles its fixed Markdown and mathematical-hint patterns
 once and reuses them. A synthetic 100,000-card comparison during the November

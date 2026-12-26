@@ -38,6 +38,6 @@ correctness/completeness checks, Ask AI, study guidance, checkpoint summaries,
 and tag generation. These share the presentation component; service-specific
 controllers retain their own bounded evidence and operation lifetime guards.
 
-Automated testing is paused by project policy. Compilation and source inspection
+Compilation and source inspection
 are the validation gate for this pass; provider-specific live failures and visual
 behavior still require manual confirmation.

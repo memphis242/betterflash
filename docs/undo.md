@@ -92,7 +92,6 @@ key-store operations; the history never copies API keys or tokens.
 ## Verification status
 
 This first implementation is built and handed over for manual refinement.
-Automated tests remain paused at the user's request. Once testing resumes,
-prioritize branching/capacity, grouped cascades, review timing and ownership,
+Prioritize branching/capacity, grouped cascades, review timing and ownership,
 recording restoration, failed operations, sync ordering/conflicts, and native
 textbox shortcuts before the later baseline test and bug-hunt phase.

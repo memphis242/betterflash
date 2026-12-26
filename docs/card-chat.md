@@ -94,6 +94,6 @@ use **Reload saved chats** before retrying the action. An **Unsaved chat**
 button in the top bar reopens recovery controls, even if the card has since
 been deleted.
 
-Automated tests are paused during visual refinement. Compilation and review
+Compilation and review
 do not establish the quality of live model replies or Tavily results; those
 require manual verification with a configured model.

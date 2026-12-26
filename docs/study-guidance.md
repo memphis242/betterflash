@@ -124,8 +124,7 @@ complete history. Scores are derived data, with no collection schema
 version change, sync payload or additional model dependency. Review-order
 settings participate in the ordinary five-action undo history.
 
-Automated testing remains paused. The changes receive compilation and source
-review before manual use. When testing resumes, cover independent directions,
+Behavioral checks should cover independent directions,
 partial grades, sparse and incomplete history, zero-duration responses,
 corrections, repeated invalidation during grading/upserts, deletion/atomicization,
 reset and undo/redo, stable due eligibility,

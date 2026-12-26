@@ -99,8 +99,7 @@ when a deck or collection exceeds a bound; no partial checkpoint is saved.
 
 ## Verification status
 
-Compilation and source review accompany this implementation. Automated tests
-remain paused at the user's request. When testing resumes, cover add/edit/delete
+Compilation and source review accompany this implementation. Cover add/edit/delete
 restores, nested deck moves, retained variant schedules and historical reviews,
 checkpoint media retention, backup round trips, stale previews, failed
 transactions, and deletion/resurrection sync ordering across devices.

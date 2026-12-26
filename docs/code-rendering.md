@@ -93,8 +93,7 @@ References:
 - [Language Server Protocol semantic tokens](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_semanticTokens)
 - [clangd compilation-command extension](https://clangd.llvm.org/extensions#compilation-commands)
 
-This change was compiled locally. Automated tests and GUI sweeps remain paused
-at the user's request. Android rendering and packaging still require a build
+This change was compiled locally. Android rendering and packaging still require a build
 with an Android Qt kit and device verification.
 
 When cross-compiling, provide `-DKATEHIGHLIGHTINGINDEXER_EXECUTABLE=/absolute/path/to/desktop-build/bin/katehighlightingindexer`.

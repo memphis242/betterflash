@@ -124,8 +124,7 @@ the existing collection format. Recorded age is measured from the earliest
 known save or review, not an invented creation date. Import/export and sync do
 not currently transport a complete lifecycle audit history.
 
-This iteration was compiled and opened for visual review. Automated tests
-remain paused at the user's request.
+This iteration was compiled and opened for visual review.
 
 ## Deferred interaction recovery
 

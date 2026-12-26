@@ -154,7 +154,7 @@ stale. Model configuration changes invalidate the result. Checking is optional,
 cancelable, and never edits or saves the draft. Fields are read-only while a
 check runs; canceling, a request failure, or an invalid response preserves the
 draft. Review the content and use **Accept generated card** to save explicitly.
-Automated and live-model behavioral verification remain paused until requested.
+Live-model verification requires an explicit request.
 
 Remaining follow-up: quantity controls.
 

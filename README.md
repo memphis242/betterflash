@@ -198,11 +198,8 @@ scope for the initial client work.
 
 ## Validation policy
 
-The project is in active visual refinement. Automated tests are paused until
-the user explicitly requests the testing and bug-hunt phase. During this pause,
-compile and launch GUI changes for manual review, but do not add or run test
-suites. When verification is requested, prefer focused behavioral checks first
-and use:
+Run focused behavioral tests for the change. Compile and launch GUI changes
+for manual review. For broader desktop verification, run the following command.
 
 ```sh
 ./scripts/verify-desktop.sh

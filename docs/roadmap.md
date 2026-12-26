@@ -7,7 +7,7 @@ Recorded 2026-10-17:
 1. Address the deferred desktop work below and refine the application.
 2. Spend a week using the desktop application and make any needed refinements.
 3. When requested, add thorough behavioral tests to preserve the accepted
-   baseline and conduct focused bug hunts. Testing remains paused until then.
+   baseline and conduct focused bug hunts.
 4. Complete Android, then Windows, then iOS support.
 
 The desktop list is an inventory, not an instruction to implement every item
@@ -74,7 +74,7 @@ at once. Feature details and priorities remain to be agreed as work resumes.
 - **Undo and returning to context:** a five-action linear undo/redo history now
   covers saved library changes, review actions, checkpoints, narration, and
   ordinary settings. Refine individual actions during manual use, then add
-  behavioral coverage when testing resumes. History currently lasts for the
+  behavioral coverage. History currently lasts for the
   application session; checkpoints provide persistent content recovery. See
   [undo and redo](undo.md). Continue refining selection, scroll, zoom, filters,
   and pane context across navigation.
@@ -90,7 +90,7 @@ at once. Feature details and priorities remain to be agreed as work resumes.
   a preview and are selected and revealed in the Library.
   Easier/similar/harder controls and an optional independent answer check are
   available for generated drafts. Review model quality and the two-request
-  answer check during use, then add behavioral coverage when testing resumes.
+  answer check during use, then add behavioral coverage.
   Quantity controls remain a follow-up. See [study support notes](study-support-ideas.md).
 - **Learning statistics:** refine the provisional library/deck learning score,
   coverage, and consistency measures; account for unreviewed material rather
@@ -111,7 +111,7 @@ the initial study-guidance and Generate similar card features and paused the
 desktop TODO sweep to plan Android. Android implementation is not yet
 authorized by that planning request. Start with the
 [Android handoff plan](android-plan.md), targeting a Samsung Galaxy S26 Ultra
-running One UI 9.0 / Android 17. Automated testing remains paused.
+running One UI 9.0 / Android 17.
 
 - Build with a real Qt Android kit, SDK, NDK, JDK, and arm64 OpenSSL package.
 - Verify startup, layout, image import, microphone permission handling, speech
@@ -212,7 +212,7 @@ See [local model support](local-models.md) for current behavior.
   help prompts. Guidance and any future user-requested actions need separate
   interaction design; this feature is a to-do, not an implemented help panel.
 
-## Baseline verification when testing resumes
+## Baseline verification
 
 - After the week of use and any refinements, add behavioral coverage and conduct
   bug hunts across the accepted desktop baseline, including persistence,
