@@ -201,16 +201,18 @@ check_security() {
 # and requirements.txt names the exact wheel a release carries.
 check_dependencies() {
   local bin
-  # CVE-2026-137940 crashes ImageMath's integer divide and modulo. No Pillow
-  # release fixes it, and it is passed over only while the server has nothing
-  # to do with ImageMath.
+  # CVE-2026-137940 crashes ImageMath's integer divide and modulo. It is
+  # accepted only while the server has nothing to do with ImageMath.
   if grep -rn --include='*.py' ImageMath server; then
-    die "the server mentions ImageMath, so CVE-2026-137940 may be reachable. Remove that use, or the --ignore-vuln here."
+    die "the server mentions ImageMath, so CVE-2026-137940 may be reachable. Remove that use, or the line in server/ci/accepted-vulnerabilities.txt."
   fi
   bin=$(tools pip-audit --upgrade pip-audit)
   "$bin/pip-audit" --version
-  "$bin/pip-audit" --require-hashes --disable-pip --progress-spinner off \
-    --requirement server/deploy/vultr/requirements.txt --ignore-vuln CVE-2026-137940
+  rm -f -- "$dir/pip-findings.json"
+  # It fails when it finds anything; what is new is judged below.
+  "$bin/pip-audit" --require-hashes --disable-pip --progress-spinner off --format json \
+    --requirement server/deploy/vultr/requirements.txt >"$dir/pip-findings.json" || true
+  python3 -I server/ci/vulnerabilities.py judge pip-audit "$dir/pip-findings.json" "$dir/open-pip-audit.json"
 }
 
 check_release() {
@@ -237,7 +239,7 @@ check_proxy_audit() {
   podman run --rm --network=host -v "$dir/proxy/caddy:/audit:ro,Z" "$builder" \
     sh -c 'GOTOOLCHAIN=auto go run golang.org/x/vuln/cmd/govulncheck@latest -mode=binary -format=json /audit/caddy' \
     >"$dir/proxy/findings.json" || die "govulncheck did not run (message above)"
-  python3 -I server/ci/proxy-findings.py server/ci/proxy-accepted.txt <"$dir/proxy/findings.json"
+  python3 -I server/ci/vulnerabilities.py judge govulncheck "$dir/proxy/findings.json" "$dir/open-govulncheck.json"
 }
 
 main() {

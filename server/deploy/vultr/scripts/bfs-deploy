@@ -79,7 +79,7 @@ install_tools() {
 }
 
 fetch_tags() {
-  [[ -s $SIGNERS ]] || bfs_die "$SIGNERS is missing or empty, so no tag can be trusted. On the PC, server/deploy/vultr/scripts/deploy-tag.sh signer prints its content (runbook step 8)."
+  [[ -s $SIGNERS ]] || bfs_die "$SIGNERS is missing or empty, so no tag can be trusted. Write it from the PC as in runbook step 8."
   # Whoever can change this file decides what runs here as root.
   [[ $(stat -c %u "$SIGNERS") == 0 && -z $(find "$SIGNERS" -perm /022) ]] \
     || bfs_die "$SIGNERS must belong to root and be writable by nobody else: chown root:root $SIGNERS; chmod 644 $SIGNERS"
@@ -107,7 +107,7 @@ choose_tag() {
     fi
   done < <(repo_git for-each-ref --format='%(refname:lstrip=2)%09%(objecttype)%09%(tag)%09%(taggerdate:unix)%09%(*objectname)' 'refs/tags/deploy-*')
   if (( ${#bad[@]} > 0 )); then
-    bfs_die "refusing to deploy anything while the repository has a deploy tag that cannot be trusted: $(printf '%s; ' "${bad[@]}")If you made it, delete it (git push origin :refs/tags/<tag>) and tag again with deploy-tag.sh. If you did not, someone else can push to the repository."
+    bfs_die "refusing to deploy anything while the repository has a deploy tag that cannot be trusted: $(printf '%s; ' "${bad[@]}")If you made it, delete it (git push origin :refs/tags/<tag>) and sign a new one with git tag -s (runbook section 6). If you did not, someone else can push to the repository."
   fi
   [[ -z $tag ]] || (( signed <= $(date +%s) + 3600 )) \
     || bfs_die "$tag was signed at a time in the future ($(date -u -d "@$signed" '+%F %T') UTC). Correct the clock that is wrong, here or on the PC, and tag again: a later tag would look older than this one."
@@ -198,7 +198,7 @@ fetch_tags
 choose_tag
 if [[ -z $tag ]]; then
   bfs_ok_summary="the repository has no deploy tag"
-  (( scheduled )) || bfs_die "$bfs_ok_summary. Make one on the PC: server/deploy/vultr/scripts/deploy-tag.sh (runbook section 6)"
+  (( scheduled )) || bfs_die "$bfs_ok_summary. Sign one on the PC with git tag -s deploy-<name> and push it (runbook section 6)"
   bfs_log "$bfs_ok_summary"
   exit 0
 fi

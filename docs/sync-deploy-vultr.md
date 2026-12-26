@@ -230,21 +230,32 @@ Never add other rules.
 
 ### Step 4. Tag the commit to deploy [PC]
 
+Once, in this clone, set your SSH key as the one git signs with:
+
 ```bash
-server/deploy/vultr/scripts/deploy-tag.sh
+git config --local gpg.format ssh
+git config --local user.signingkey ~/.ssh/id_ed25519.pub
 ```
 
-It signs a tag named `deploy-<UTC time>` for the tip of `origin/main` with
-your SSH key and pushes it. Give it a commit to deploy another one that is on
-`main`. The box deploys only commits tagged this way (section 6 explains what
-it checks). **Verify:** it prints the commit and `pushed deploy-...`, and the
-tag's "Sync server" run on the repository's Actions page turns green. Step 8
-needs that result.
+Then sign a tag on the commit and push it. Any name that starts with `deploy-`
+works, and each deploy needs a new one:
 
-**If it fails:** it says why, and leaves no tag behind. A key with a
-passphrase must be in the agent (`ssh-add`). A key other than
-`~/.ssh/id_ed25519` is named by its public half:
-`BFS_DEPLOY_KEY=~/.ssh/other.pub`.
+```bash
+git fetch origin
+git tag -s deploy-2026-12-31 -m "First deployment" origin/main
+git push origin deploy-2026-12-31
+```
+
+The box deploys only commits tagged this way (section 6 explains what it
+checks). **Verify:** `git cat-file tag deploy-2026-12-31` names the commit and
+ends with an `SSH SIGNATURE` block, and the tag's "Sync server" run on the
+repository's Actions page turns green. Step 8 needs that result.
+
+**If it fails:** "Couldn't load public key" means that `user.signingkey` names
+no key. A key with a passphrase asks for it, or is used from the agent
+(`ssh-add`). Without `-s` the tag is not signed and the box refuses it. Delete
+a wrong tag in both places: `git push origin :refs/tags/<tag>` and
+`git tag -d <tag>`.
 
 To build on the PC instead and use no tag, see "Building and installing by
 hand" in section 6.
@@ -355,7 +366,7 @@ script that does the rest. From here on, that key decides what runs on the box
 as root:
 
 ```bash
-server/deploy/vultr/scripts/deploy-tag.sh signer \
+printf 'deploy namespaces="git" %s\n' "$(cut -d' ' -f1,2 ~/.ssh/id_ed25519.pub)" \
   | ssh root@bfs-host.netbird.cloud 'install -D -m 644 /dev/stdin /etc/bfs/deploy-signers'
 scp -r server/deploy/vultr/scripts root@bfs-host.netbird.cloud:/root/bfs-setup
 ```
@@ -703,11 +714,13 @@ does not protect a running, unlocked machine from its host.
 
 ## 6. Deploying a new version
 
-**[PC]** Tag the commit. Nothing else is needed:
+**[PC]** Sign a new tag on the commit and push it (step 4 sets up the key).
+Nothing else is needed:
 
 ```bash
-server/deploy/vultr/scripts/deploy-tag.sh            # the tip of origin/main
-server/deploy/vultr/scripts/deploy-tag.sh <commit>   # or another commit on main
+git fetch origin
+git tag -s deploy-<name> -m "<what is new>" origin/main     # or another commit
+git push origin deploy-<name>
 ```
 
 Every day at 10:30 UTC `bfs-deploy.timer` looks for a new deploy tag, and
@@ -720,14 +733,14 @@ What the box requires before it runs anything from the repository:
 
 | Check | Otherwise |
 |---|---|
-| Every `deploy-*` tag in the repository is signed by a key in `/etc/bfs/deploy-signers`, under the name it was signed with | It deploys nothing and alerts. A tag you made without `deploy-tag.sh` has to be deleted: `git push origin :refs/tags/<tag>`. A tag you did not make means that someone else can push. |
+| Every `deploy-*` tag in the repository is signed by a key in `/etc/bfs/deploy-signers`, under the name it was signed with | It deploys nothing and alerts. Delete a tag you forgot to sign, `git push origin :refs/tags/<tag>`, and make a new one. A tag you did not make means that someone else can push. |
 | The newest tag, by its signed time, is newer than the last one handled | `nothing new`. Deleting a tag never brings an older one back. |
 | The commit's "Sync server" workflow succeeded in a push run | It waits for the next day while the run is unfinished, and alerts if it failed. `bfs-deploy --without-ci` skips this check. |
 
 GitHub, and whoever can push to the repository without your key, can therefore
-delay a deploy but not cause one. To change the key, write the new line of
-`deploy-tag.sh signer` to `/etc/bfs/deploy-signers`, then delete the tags that
-the old key signed.
+delay a deploy but not cause one. To change the key, write
+`/etc/bfs/deploy-signers` again as in step 8, then delete the tags that the old
+key signed.
 
 What happens when a step fails:
 

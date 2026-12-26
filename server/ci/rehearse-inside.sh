@@ -57,7 +57,7 @@ cp -R /checkout/deploy/vultr/scripts /root/bfs-setup
 ssh-keygen -q -t ed25519 -N '' -f /root/operator
 ssh-keygen -q -t ed25519 -N '' -f /root/stranger
 install -d /etc/bfs
-BFS_DEPLOY_KEY=/root/operator.pub /root/bfs-setup/deploy-tag.sh signer >/etc/bfs/deploy-signers
+printf 'deploy namespaces="git" %s\n' "$(cut -d' ' -f1,2 /root/operator.pub)" >/etc/bfs/deploy-signers
 bfs_deploy=(/root/bfs-setup/bfs-deploy)
 dnf -y -q install git-core >"$LOG" 2>&1
 git config --global user.name rehearsal

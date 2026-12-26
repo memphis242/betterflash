@@ -6,7 +6,6 @@ first; nothing here is meant to be run on its own.
 | Path | Runs on | Purpose |
 |---|---|---|
 | `scripts/vultr-provision.sh` | PC | Create and audit the instance, volume and firewall group |
-| `scripts/deploy-tag.sh` | PC | Sign and push the tag that has a commit deployed |
 | `scripts/bfs-deploy` | box | Build and install the newest signed tag; also the first installation |
 | `scripts/build-release.sh` | both | Build the release tarball |
 | `cloud-init.yaml` | box, first boot | Join NetBird, close the firewall |
