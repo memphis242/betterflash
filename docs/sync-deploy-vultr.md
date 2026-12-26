@@ -212,8 +212,11 @@ server/deploy/vultr/scripts/vultr-provision.sh plan --region <region>
 Read-only. **Verify:** it ends with "All pre-checks passed".
 
 **If it fails:** each `FAIL` line says what to change. An authorization error
-means the key's Access Control does not list the address you have today
-(`curl -4 ifconfig.me`). "Error Reading in file" means `~/.vultr-cli.yaml` does
+means the key's Access Control does not list the address you have today; the
+message names it. Allow both the IPv4 (`curl -4 ifconfig.me`, as `/32`) and the
+IPv6 (`curl -6 ifconfig.me`, its first four groups followed by `::`, as `/64`)
+of the network you are on now. The PC usually connects over IPv6, and a single
+IPv6 address stops matching when the PC picks a new one. "Error Reading in file" means `~/.vultr-cli.yaml` does
 not exist: `(umask 077; : > ~/.vultr-cli.yaml)`. The last line of every run
 names the file that recorded it.
 
