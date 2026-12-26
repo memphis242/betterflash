@@ -1,0 +1,12 @@
+# Lint rules for the sync server: likely bugs only. Security rules are
+# bandit's (server/bandit.yaml), and nothing here checks formatting.
+target-version = "py312"
+
+[lint]
+select = ["E9", "F", "B", "PLE", "ASYNC"]
+# B007: a loop variable read after its loop looks unused to this rule.
+ignore = ["B007"]
+
+[lint.per-file-ignores]
+# Closures in tests never outlive the loop that made them.
+"**/tests/*" = ["B023"]

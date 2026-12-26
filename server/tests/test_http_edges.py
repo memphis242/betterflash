@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -170,6 +171,10 @@ class HttpEdges(unittest.TestCase):
         route = '/v1/media/' + hashlib.sha256(data).hexdigest() + '.png'
         with patch.object(main.os, 'replace', side_effect=OSError(errno.EIO, 'io')):
             self.assertEqual(self.request('PUT', route, data)[0], 500)
+        # The answer goes out just before the handler removes its staged file.
+        deadline = time.monotonic() + 5
+        while list(self.store.media.iterdir()) and time.monotonic() < deadline:
+            time.sleep(0.01)
         self.assertEqual(list(self.store.media.iterdir()), [])
         self.assertEqual(self.request('PUT', route, data)[0], 201)
         self.assertEqual(self.request('GET', route)[2], data)

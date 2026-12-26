@@ -1,0 +1,9 @@
+# The analyzers of the "static" check, pinned so that a commit gets the same
+# verdict today and next month. bandit, pip-audit and govulncheck are not here:
+# server/ci/run.sh installs the newest of each on every run, because their
+# worth is in what they learned since yesterday.
+ruff==0.17.8
+mypy==2.5.0
+shellcheck-py==0.12.0.1
+actionlint-py==1.7.12.25
+coverage==7.18.0

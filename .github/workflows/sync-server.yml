@@ -1,33 +1,157 @@
 name: Sync server
 
+# Every commit that lands on main, and every deploy tag, gets every check. The
+# box deploys a tagged commit only after a push run of this workflow succeeded
+# for it (server/deploy/vultr/scripts/bfs-deploy). A pull request gets the
+# checks that server/ci/changed.sh picks for its files.
+#
+# No action from outside this repository is used, only shell, so the repository
+# can keep "Allow local actions only" and there is no third-party code to pin.
+# server/ci/run.sh holds the checks themselves and runs the same on a
+# workstation. ubuntu-24.04 has the Python of the box (3.12).
 on:
   push:
+    branches: [main]
+    tags: ["deploy-*"]
   pull_request:
 
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one. Runs for
+# main and for tags always finish: a deploy may be waiting for the result.
+concurrency:
+  group: sync-server-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  server:
-    # Ubuntu 24.04 has the Python of the deployment's box (3.12), so the tests
-    # run on the very Pillow wheel that a release carries.
+  changes:
+    name: Choose the checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      static: ${{ steps.choose.outputs.static }}
+      tests: ${{ steps.choose.outputs.tests }}
+      audit: ${{ steps.choose.outputs.audit }}
+      release: ${{ steps.choose.outputs.release }}
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=2 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Choose from what changed
+        id: choose
+        run: |
+          # A pull request is checked out as its merge into the target branch,
+          # so the first parent is that branch.
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            server/ci/changed.sh HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+          else
+            server/ci/changed.sh all | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  static:
+    name: Static analysis
+    needs: changes
+    if: needs.changes.outputs.static == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Lint, types, shell scripts, workflows and units
+        run: server/ci/run.sh static
+
+  tests:
+    name: Tests
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Unit tests
+        run: server/ci/run.sh unit
+      - name: Integration tests
+        run: server/ci/run.sh integration
+      - name: Coverage of both
+        run: server/ci/run.sh coverage
+
+  fuzz:
+    name: Fuzz
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Damaged requests against the validation
+        run: server/ci/run.sh fuzz 60
+
+  audit:
+    name: Security and dependency audit
+    needs: changes
+    if: needs.changes.outputs.audit == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Bandit
+        run: server/ci/run.sh security
+      - name: Pinned dependencies against published advisories
+        run: server/ci/run.sh dependencies
+
+  release:
+    name: Release build and acceptance
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Build the release and prove it on AlmaLinux 10
+        run: server/ci/run.sh release
+      - name: Caddy's modules against published vulnerabilities
+        run: server/ci/run.sh proxy-audit
+
+  # One result for the whole workflow, whichever jobs were chosen: the check to
+  # require before a merge.
+  passed:
+    name: Sync server passed
+    needs: [changes, static, tests, fuzz, audit, release]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned image validator
-        run: |
-          sudo apt-get update && sudo apt-get install -y python3-pip python3-coverage
-          /usr/bin/python3 -m pip install --isolated --quiet --no-deps --require-hashes --only-binary=:all: \
-            --target "$RUNNER_TEMP/pillow" --requirement server/deploy/vultr/requirements.txt
-      - name: Verify account isolation, conflicts, hierarchy, and media
+      - name: Require every chosen job to have succeeded
         env:
-          PYTHONDONTWRITEBYTECODE: "1"
-          PYTHONPATH: ${{ runner.temp }}/pillow
-          COVERAGE_FILE: ${{ runner.temp }}/sync.coverage
+          RESULTS: ${{ toJSON(needs) }}
+          CHOSEN: ${{ needs.changes.result }}
         run: |
-          /usr/bin/python3 -c 'import PIL; print("Pillow", PIL.__version__, "from", PIL.__file__)'
-          /usr/bin/python3 -W error::ResourceWarning -m coverage run --branch --source=server --omit='*/tests/*' -m unittest discover -s server/tests -v
-          /usr/bin/python3 -m coverage report -m --fail-under=97
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          [[ $CHOSEN == success ]]
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
