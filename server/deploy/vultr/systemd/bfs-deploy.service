@@ -1,0 +1,19 @@
+# BetterFlash sync deployment of new signed tags
+# Runs /usr/local/sbin/bfs-deploy as root. It is not sandboxed: it does what an
+# operator does for a deploy, from installing packages and units to rebuilding
+# the firewall. What it may run is decided by the signature on the tag.
+[Unit]
+Description=BetterFlash sync deployment of new signed tags
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bfs-deploy --scheduled
+# Compiling Caddy, when its version changed, must not slow the server down.
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+UMask=0022
+PrivateTmp=true
+LimitCORE=0

@@ -32,7 +32,7 @@ bfs_record_session "$@"
 
 readonly HOSTNAME_WANTED=bfs-host
 readonly SWAP_MB=2048
-readonly TIMERS=(bfs-health.timer bfs-backup.timer bfs-backup-verify.timer bfs-restore-drill.timer bfs-cert-check.timer bfs-update-check.timer)
+readonly TIMERS=(bfs-health.timer bfs-backup.timer bfs-backup-verify.timer bfs-restore-drill.timer bfs-cert-check.timer bfs-update-check.timer bfs-deploy.timer)
 readonly SSHD_DROPIN=/etc/ssh/sshd_config.d/00-bfs.conf
 # Exists from the moment a file Caddy runs on is about to be replaced until
 # Caddy has been restarted on it, so a run that stops in between still
@@ -66,9 +66,11 @@ install_packages() {
   # The server runs on the system Python. Its Pillow comes inside the release,
   # not from a repository: EPEL, which is here for restic, does not update its
   # Pillow package.
+  # git, podman and pip are what bfs-deploy builds a release with.
   # curl is deliberately absent: the image ships curl-minimal, which conflicts.
   dnf -y -q install firewalld cryptsetup sqlite restic python3 openssl tar \
-    policycoreutils-python-utils dnf-automatic dnf-plugins-core util-linux || bfs_die "$why"
+    policycoreutils-python-utils dnf-automatic dnf-plugins-core util-linux \
+    git-core podman python3-pip || bfs_die "$why"
 }
 
 setup_hostname() {
@@ -243,7 +245,7 @@ install_files() {
   fi
   if [[ ! -f $BFS_HC_ENV ]]; then
     install -m 600 "$DEPLOY_DIR/env/healthchecks.env.example" "$BFS_HC_ENV"
-    bfs_warn "created $BFS_HC_ENV from the example; paste the six Healthchecks.io ping URLs (runbook step 11)"
+    bfs_warn "created $BFS_HC_ENV from the example; paste the seven Healthchecks.io ping URLs (runbook step 11)"
   else
     # A URL left as the example reports nowhere, like a missing one.
     local examples

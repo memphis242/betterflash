@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build a release tarball ON THE WORKSTATION (not the VPS). It contains:
+# Build a release tarball, on the workstation, or on the box when bfs-deploy
+# runs it. It contains:
 #   RELEASE        id, commit, build time, what Caddy was built from, and
 #                  which Pillow is inside
 #   server/        the sync server's Python files, and beside them the Pillow
@@ -18,6 +19,13 @@
 # commands for the box can be read again after the terminal is gone. A build
 # changes nothing outside its output directory: after any failure, fix what
 # the message names and run it again.
+#
+# Two settings are for the box:
+#   BFS_BUILD_LIMITED=1     compile Caddy within a 2 GB, one-processor machine's
+#                           means, so that the compiler is stopped before the
+#                           sync server is. CI builds this way too.
+#   BFS_CADDY_FROM=<dir>    an unpacked release. Its Caddy is used again if it
+#                           was built from exactly the pins below.
 #
 # Requires: git, podman, tar, python3 with pip.
 set -Eeuo pipefail
@@ -107,26 +115,50 @@ unpacked=$(find "$work/pillow" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C
   || die "$pillow_wheel unpacks to '$unpacked', not PIL, pillow.libs and its dist-info; look at the wheel before changing this check"
 cp -a "$work/pillow/PIL" "$work/pillow/pillow.libs" "$work/pillow/pillow-$pillow_version.dist-info" "$stage/server/"
 
-# One log for each build, beside its tarball. Its end is shown on a failure.
-caddy_log="$out/caddy-build-$id.log"
-log "building caddy $CADDY_VERSION with ${CADDY_MODULE##*/}: a few minutes, longer on a slow link. Follow it with: tail -f $caddy_log"
+# Succeeds when the release unpacked in <dir> carries the Caddy pinned above.
+carries_this_caddy() {
+  [[ -f $1/RELEASE && -f $1/caddy/caddy ]] || return 1
+  local line
+  for line in "caddy=$CADDY_VERSION" "caddy_module=$CADDY_MODULE" "caddy_builder=$CADDY_BUILDER" \
+    "caddy_sha256=$(sha256sum "$1/caddy/caddy" | cut -d' ' -f1)"; do
+    grep -Fx -- "$line" "$1/RELEASE" >/dev/null || return 1
+  done
+}
+
 caddy_failed() {
   printf 'build-release: the end of %s:\n' "$caddy_log" >&2
   tail -n 15 "$caddy_log" | sed 's/^/    /' >&2
-  die "$1 (the lines above; all of it in $caddy_log). Usual causes: the registry or a Go module could not be reached (podman pull $CADDY_BUILDER), rootless podman is not set up for this user (podman info), or CADDY_VERSION, CADDY_BUILDER and CADDY_MODULE at the top of this script no longer fit each other."
+  die "$1 (the lines above; all of it in $caddy_log). Usual causes: the registry or a Go module could not be reached (podman pull $CADDY_BUILDER), podman is not set up for this user (podman info), or CADDY_VERSION, CADDY_BUILDER and CADDY_MODULE at the top of this script no longer fit each other."
 }
-podman run --rm -v "$stage/caddy:/out:Z" "$CADDY_BUILDER" \
-  xcaddy build "$CADDY_VERSION" --with "$CADDY_MODULE" --output /out/caddy \
-  >"$caddy_log" 2>&1 || caddy_failed "xcaddy could not build Caddy"
-# The new binary is asked what it is inside the container, without a network,
-# and never runs on the workstation.
-built=$(podman run --rm --network=none -v "$stage/caddy:/out:ro,Z" "$CADDY_BUILDER" \
-  sh -c '/out/caddy version && /out/caddy list-modules --versions' 2>>"$caddy_log") \
-  || caddy_failed "the built Caddy does not run in its builder image"
-[[ $(head -n 1 <<<"$built" | cut -d' ' -f1) == "$CADDY_VERSION" ]] \
-  || die "the built Caddy reports '$(head -n 1 <<<"$built")', not $CADDY_VERSION"
-grep -x "dns.providers.porkbun ${CADDY_MODULE##*@}" <<<"$built" >/dev/null \
-  || die "the built Caddy lacks dns.providers.porkbun ${CADDY_MODULE##*@}"
+
+compile_caddy() {
+  local limits=() built
+  # One log for each build, beside its tarball. Its end is shown on a failure.
+  caddy_log="$out/caddy-build-$id.log"
+  [[ ${BFS_BUILD_LIMITED:-0} != 1 ]] \
+    || limits=(--memory=1400m --memory-swap=1400m --env=GOFLAGS=-p=1 --env=GOMEMLIMIT=1000MiB)
+  log "building caddy $CADDY_VERSION with ${CADDY_MODULE##*/}: a few minutes, longer on a slow link. Follow it with: tail -f $caddy_log"
+  # The host's network: a bridge would add rules of its own to the box's firewall.
+  podman run --rm --network=host "${limits[@]}" -v "$stage/caddy:/out:Z" "$CADDY_BUILDER" \
+    xcaddy build "$CADDY_VERSION" --with "$CADDY_MODULE" --output /out/caddy \
+    >"$caddy_log" 2>&1 || caddy_failed "xcaddy could not build Caddy"
+  # The new binary is asked what it is inside the container, without a network,
+  # and never runs on the machine that built it.
+  built=$(podman run --rm --network=none -v "$stage/caddy:/out:ro,Z" "$CADDY_BUILDER" \
+    sh -c '/out/caddy version && /out/caddy list-modules --versions' 2>>"$caddy_log") \
+    || caddy_failed "the built Caddy does not run in its builder image"
+  [[ $(head -n 1 <<<"$built" | cut -d' ' -f1) == "$CADDY_VERSION" ]] \
+    || die "the built Caddy reports '$(head -n 1 <<<"$built")', not $CADDY_VERSION"
+  grep -x "dns.providers.porkbun ${CADDY_MODULE##*@}" <<<"$built" >/dev/null \
+    || die "the built Caddy lacks dns.providers.porkbun ${CADDY_MODULE##*@}"
+}
+
+if [[ -n ${BFS_CADDY_FROM:-} ]] && carries_this_caddy "$BFS_CADDY_FROM"; then
+  log "caddy $CADDY_VERSION is unchanged; taking it from $BFS_CADDY_FROM"
+  install -m 755 "$BFS_CADDY_FROM/caddy/caddy" "$stage/caddy/caddy"
+else
+  compile_caddy
+fi
 
 cat >"$stage/RELEASE" <<EOF
 id=$id

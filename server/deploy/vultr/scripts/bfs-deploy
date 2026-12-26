@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+#
+# Deploy the newest signed deploy tag of the public repository: fetch it,
+# check its signature and its CI result, build the release here, and swap it in.
+#
+#   bfs-deploy                deploy the newest tag if it is not deployed yet
+#   bfs-deploy --check        say what a run would do, and change nothing
+#   bfs-deploy --without-ci   do not ask GitHub for the CI result
+#   bfs-deploy --scheduled    what bfs-deploy.timer runs, daily at 10:30 UTC:
+#                             never makes the first installation. Reports to
+#                             HC_DEPLOY_URL.
+#
+# On a new box the first run sets up the host and stops where the encrypted
+# volume has to be made by hand; the same command, run again after that,
+# installs the release it has already built (runbook steps 8 and 12).
+#
+# What decides whether code runs on this box is one file that only the
+# operator writes: /etc/bfs/deploy-signers, the public key that signs deploy
+# tags. Nothing from the repository is run before its tag has passed:
+#   - every deploy-* tag is an annotated tag signed by a key in that file, and
+#     carries inside the signature the name it is published under. One that is
+#     not stops the run: delete it, or sign it.
+#   - the newest one, by the signed time, is newer than the last one handled
+#     here, so an old tag offered again is not a way back to old code
+#   - its commit passed the "Sync server" workflow in a push run
+# GitHub alone, or anyone who can push but does not hold the key, can delay a
+# deploy, never cause one.
+#
+# A release that does not serve is rolled back at once. Its tag then counts as
+# handled, like one rolled back by hand: a new tag is needed to try again. A
+# failure before the switch is tried again by the next run.
+#
+# To deploy a tarball made on the workstation instead: bfs-release install.
+set -Eeuo pipefail
+BFS_JOB=bfs-deploy
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# On a box that is not set up yet, the library is still beside this script.
+if [[ -f $here/lib/common.sh ]]; then lib=$here/lib/common.sh; else lib=/usr/local/lib/bfs/common.sh; fi
+# shellcheck source=lib/common.sh
+. "$lib"
+bfs_record_session "$@"
+
+readonly REPOSITORY=memphis242/betterflash
+readonly ORIGIN=${BFS_DEPLOY_ORIGIN:-https://github.com/$REPOSITORY.git}
+readonly RUNS=https://api.github.com/repos/$REPOSITORY/actions/workflows/sync-server.yml/runs
+readonly SIGNERS=/etc/bfs/deploy-signers
+readonly SOURCE=/opt/bfs/source          # clone of the repository
+readonly BUILDS=/opt/bfs/builds          # the newest build, and what it was built from
+readonly HANDLED=/var/lib/bfs/deployed   # signed time, tag and commit of the last tag handled
+
+check_only=0 scheduled=0 ask_ci=1
+for argument in "$@"; do
+  case $argument in
+    --check) check_only=1 ;;
+    --scheduled) scheduled=1 ;;
+    --without-ci) ask_ci=0 ;;
+    *) bfs_die "usage: bfs-deploy [--check] [--without-ci]" ;;
+  esac
+done
+
+bfs_require_root
+(( ! scheduled )) || bfs_ping_on_exit HC_DEPLOY_URL
+
+# git reads no configuration but what is given here.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 HOME=/root
+repo_git() { git -C "$SOURCE" -c gpg.ssh.allowedSignersFile="$SIGNERS" -c gc.auto=0 "$@"; }
+
+install_tools() {
+  local tool missing=()
+  for tool in git podman ssh-keygen; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+  done
+  python3 -m pip --version >/dev/null 2>&1 || missing+=(pip)
+  (( ${#missing[@]} > 0 )) || return 0
+  (( ! check_only )) || bfs_die "not installed: ${missing[*]}. Run bfs-deploy without --check once, or bootstrap.sh host; both install them."
+  bfs_log "installing what a build needs: ${missing[*]}"
+  dnf -y -q install git-core podman openssh python3-pip \
+    || bfs_die "dnf could not install the build tools (its message is above). Usually the network or another dnf at work; run this again."
+}
+
+fetch_tags() {
+  [[ -s $SIGNERS ]] || bfs_die "$SIGNERS is missing or empty, so no tag can be trusted. On the PC, server/deploy/vultr/scripts/deploy-tag.sh signer prints its content (runbook step 8)."
+  # Whoever can change this file decides what runs here as root.
+  [[ $(stat -c %u "$SIGNERS") == 0 && -z $(find "$SIGNERS" -perm /022) ]] \
+    || bfs_die "$SIGNERS must belong to root and be writable by nobody else: chown root:root $SIGNERS; chmod 644 $SIGNERS"
+  install -d -m 755 /opt/bfs
+  install -d -m 700 "$SOURCE" "$BUILDS" "${HANDLED%/*}"
+  [[ -d $SOURCE/.git ]] || git init --quiet "$SOURCE"
+  repo_git fetch --quiet --force --prune --no-tags --depth=1 "$ORIGIN" '+refs/tags/deploy-*:refs/tags/deploy-*' \
+    || bfs_die "could not fetch the deploy tags from $ORIGIN (git's message is above). Usually the network: curl -sI https://github.com"
+}
+
+# Set tag, commit and signed (the time inside the signature) to the newest
+# deploy tag, after proving every one of them. No tag leaves them empty.
+tag="" commit="" signed=0
+choose_tag() {
+  local ref kind inner when target said bad=()
+  while IFS=$'\t' read -r ref kind inner when target; do
+    [[ -n $ref ]] || continue
+    if [[ $kind != tag ]]; then bad+=("$ref is not a signed tag")
+    elif [[ $inner != "$ref" ]]; then bad+=("$ref carries a signature for the name $inner")
+    elif ! said=$(repo_git verify-tag "refs/tags/$ref" 2>&1); then
+      bad+=("$ref has no valid signature by a key in $SIGNERS (${said//$'\n'/; })")
+    elif [[ ! $when =~ ^[0-9]+$ ]]; then bad+=("$ref has no readable time")
+    elif (( when > signed )); then tag=$ref commit=$target signed=$when
+    fi
+  done < <(repo_git for-each-ref --format='%(refname:lstrip=2)%09%(objecttype)%09%(tag)%09%(taggerdate:unix)%09%(*objectname)' 'refs/tags/deploy-*')
+  if (( ${#bad[@]} > 0 )); then
+    bfs_die "refusing to deploy anything while the repository has a deploy tag that cannot be trusted: $(printf '%s; ' "${bad[@]}")If you made it, delete it (git push origin :refs/tags/<tag>) and tag again with deploy-tag.sh. If you did not, someone else can push to the repository."
+  fi
+  [[ -z $tag ]] || (( signed <= $(date +%s) + 3600 )) \
+    || bfs_die "$tag was signed at a time in the future ($(date -u -d "@$signed" '+%F %T') UTC). Correct the clock that is wrong, here or on the PC, and tag again: a later tag would look older than this one."
+}
+
+# Succeeds when the commit passed; 2 when its run has not finished.
+ci_passed() {
+  local answer
+  answer=$(curl -fsS -m 20 --retry 3 -H 'Accept: application/vnd.github+json' "$RUNS?head_sha=$commit&event=push&per_page=50") \
+    || bfs_die "could not ask GitHub for the CI result of $commit (message above). Run this again later, or, after looking at the result yourself, bfs-deploy --without-ci."
+  "$BFS_PYTHON" -I -c '
+import json, sys
+runs = [r for r in json.load(sys.stdin)["workflow_runs"] if r["head_sha"] == sys.argv[1] and r["event"] == "push"]
+if any(r["conclusion"] == "success" for r in runs): sys.exit(0)
+if any(r["status"] != "completed" for r in runs): sys.exit(2)
+print("; ".join(str(r["conclusion"]) + " " + r["html_url"] for r in runs) or "no run found")
+sys.exit(1)' "$commit" <<<"$answer"
+}
+
+# Build the release, or find the one an earlier run built from this commit.
+tarball="" digest="" unpacked="$BUILDS/unpacked"
+build() {
+  local built_from found
+  built_from=$(cat "$BUILDS/commit" 2>/dev/null) || built_from=""
+  if [[ $built_from == "$commit" ]]; then
+    bfs_log "using the release built from this commit by an earlier run"
+  else
+    find "$BUILDS" -mindepth 1 -delete
+    repo_git checkout --quiet --force --detach "$commit"
+    # An unchanged Caddy is taken from the live release. A changed one is
+    # compiled here, which takes a while on one processor.
+    BFS_RUN_LOG=/dev/null BFS_RELEASE_OUT=$BUILDS BFS_BUILD_LIMITED=1 BFS_CADDY_FROM=$BFS_CURRENT \
+      "$SOURCE/server/deploy/vultr/scripts/build-release.sh" "$commit" \
+      || bfs_die "the release could not be built from $tag (message above). Nothing on this box was switched; the next run tries again."
+    printf '%s\n' "$commit" >"$BUILDS/commit"
+  fi
+  found=("$BUILDS"/bfs-release-*.tar.gz)
+  [[ ${#found[@]} == 1 && -f ${found[0]} ]] || { rm -f -- "$BUILDS/commit"; bfs_die "$BUILDS does not hold exactly one release; run this again to rebuild it"; }
+  tarball=${found[0]}
+  digest=$(sha256sum "$tarball" | cut -d' ' -f1)
+  rm -rf -- "$unpacked"
+  mkdir "$unpacked"
+  tar -xzf "$tarball" -C "$unpacked" --no-same-owner
+  # The compiler's image is large, and wanted again only for another Caddy.
+  podman image rm --force "$(sed -n 's/^caddy_builder=//p' "$unpacked/RELEASE")" >/dev/null 2>&1 || true
+}
+
+mark_handled() { printf '%s %s %s\n' "$signed" "$tag" "$commit" >"$HANDLED.new" && mv -f "$HANDLED.new" "$HANDLED"; }
+
+live() { readlink -e "$BFS_CURRENT" 2>/dev/null || true; }
+
+# Install, and go back at once if the new release does not serve.
+switch() {
+  local before after
+  before=$(live)
+  if bfs-release install "$tarball" "$digest"; then
+    mark_handled
+    return 0
+  fi
+  after=$(live)
+  [[ $after != "$before" ]] \
+    || bfs_die "$tag was not installed (reason above) and the live release is unchanged. The next run tries again."
+  mark_handled
+  if curl -fsS -m 5 -o /dev/null "$BFS_SYNC_URL/health"; then
+    bfs_die "$tag is live and answers on this box, but the health checks after it fail (above). bfs-health shows them again; each says what to look at. If they blame bfs-sync: bfs-release rollback"
+  fi
+  [[ -n $before ]] || bfs_die "$tag is installed but does not serve (reason above), and there is no earlier release to go back to. Fix the cause and tag a new commit, or correct the box and systemctl restart bfs-sync."
+  bfs_warn "$tag does not serve; going back to ${before##*/}"
+  bfs-release rollback || bfs_die "$tag does not serve, and going back to ${before##*/} failed as well (both reasons above): sync is down. Start with bfs-health."
+  bfs_die "$tag does not serve (reason above), so ${before##*/} is live again and sync works. $tag will not be tried again: fix the cause, then tag the corrected commit."
+}
+
+exec {lock}>>/run/bfs-deploy.lock
+flock -n "$lock" || bfs_die "another bfs-deploy is running; follow it with: bfs-log deploy -f"
+
+if (( scheduled )) && [[ -z $(live) ]]; then
+  bfs_ok_summary="no release is installed yet; the first deployment is made by hand with bfs-deploy (runbook step 12)"
+  bfs_log "$bfs_ok_summary"
+  exit 0
+fi
+
+install_tools
+fetch_tags
+choose_tag
+if [[ -z $tag ]]; then
+  bfs_ok_summary="the repository has no deploy tag"
+  (( scheduled )) || bfs_die "$bfs_ok_summary. Make one on the PC: server/deploy/vultr/scripts/deploy-tag.sh (runbook section 6)"
+  bfs_log "$bfs_ok_summary"
+  exit 0
+fi
+handled=0 handled_tag=""
+[[ ! -f $HANDLED ]] || read -r handled handled_tag _ <"$HANDLED"
+if (( signed <= handled )); then
+  bfs_ok_summary="nothing new: the newest deploy tag is $tag, and $handled_tag was the last one handled here; $(basename "$(live)") is live"
+  bfs_log "$bfs_ok_summary"
+  exit 0
+fi
+bfs_log "$tag, signed $(date -u -d "@$signed" '+%F %T') UTC, asks for commit $commit"
+
+if (( ask_ci )); then
+  verdict=0
+  why=$(ci_passed) || verdict=$?
+  case $verdict in
+    0) bfs_log "CI passed for this commit" ;;
+    2)
+      bfs_ok_summary="$tag waits: its CI run has not finished. The next run looks again."
+      bfs_log "$bfs_ok_summary"
+      exit 0
+      ;;
+    *) bfs_die "$tag is not deployed: its commit $commit has no successful CI run (${why:-the reason is above}). Fix it and tag the corrected commit." ;;
+  esac
+fi
+
+ready=0
+if bfs_is_unlocked && [[ -f $BFS_REGISTRY ]]; then ready=1; fi
+# A box that has served before is only locked; do not half-update it.
+(( ready )) || [[ -z $(live) ]] || bfs_require_unlocked
+
+if (( check_only )); then
+  bfs_log "a run would build this commit and install it$( ((ready)) || printf ' as far as setting up the host')"
+  exit 0
+fi
+
+build
+bfs_log "putting the release's commands, units and proxy in place"
+"$unpacked/deploy/scripts/bootstrap.sh" host \
+  || bfs_die "bootstrap.sh host from $tag stopped (reason above). The server was not switched; the next run tries again."
+if (( ! ready )); then
+  bfs_log "the host is set up and the release is built. Next: runbook step 9, the encrypted volume. After step 11, run bfs-deploy again to install the release."
+  exit 0
+fi
+if [[ -z $(live) && ! -f $BFS_SECRETS_DIR/caddy.env ]]; then
+  bfs_die "the volume is ready but $BFS_SECRETS_DIR/caddy.env is not written yet; do runbook step 11 (after losing the volume: section 7, Restore C), then run bfs-deploy again"
+fi
+switch
+bfs_ok_summary="$tag is live"
+bfs_log "$bfs_ok_summary"

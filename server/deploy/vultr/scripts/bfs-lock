@@ -16,7 +16,7 @@ bfs_fail_hint="Sync may be stopped and the volume still open. Start it again wit
 
 # Timers fire into a locked volume harmlessly (they refuse and report), but a
 # job already running holds files open; wait for it rather than kill it.
-for unit in bfs-backup bfs-backup-verify bfs-restore-drill; do
+for unit in bfs-backup bfs-backup-verify bfs-restore-drill bfs-deploy; do
   if systemctl is-active --quiet "$unit.service"; then
     bfs_die "$unit.service is running; wait for it (journalctl -u $unit -f) and rerun bfs-lock"
   fi
