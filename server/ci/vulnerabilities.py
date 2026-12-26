@@ -61,7 +61,7 @@ def from_pip_audit(text):
 
 def from_govulncheck(text):
     decoder, at, text = json.JSONDecoder(), 0, text.strip()
-    summaries, found, scanned = {}, {}, False
+    summaries, found, present, scanned = {}, {}, set(), False
     # The output is one JSON object after another.
     while at < len(text):
         message, at = decoder.raw_decode(text, at)
@@ -70,10 +70,12 @@ def from_govulncheck(text):
         scanned = scanned or "config" in message
         if "osv" in message:
             summaries[message["osv"]["id"]] = message["osv"].get("summary", "")
-        # A finding that names a function is one whose code is in the binary.
-        hit = message.get("finding")
-        if hit and hit["trace"][0].get("function"):
+        if hit := message.get("finding"):
             place = hit["trace"][0]
+            # One finding that names a function means the code is in the
+            # binary. The fix may be stated only on another module's finding.
+            if place.get("function"):
+                present.add(hit["osv"])
             found.setdefault(hit["osv"], set()).add((place["module"], place.get("version", ""), hit.get("fixed_version", "")))
     if not scanned:
         raise ValueError("this is not govulncheck's output")
@@ -81,7 +83,7 @@ def from_govulncheck(text):
     # name the same one, a module with a fix if there is one, so that an issue
     # changes only when something did.
     return [finding(name, *min(places, key=lambda place: (not place[2], place)), summaries.get(name, ""))
-            for name, places in sorted(found.items())]
+            for name, places in sorted(found.items()) if name in present]
 
 
 def judge(source, findings_file, open_file):
