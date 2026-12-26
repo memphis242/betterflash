@@ -4,13 +4,14 @@
 # whether it passed. A job that fails has its whole output printed, so the
 # reason is on the screen and not a journal query away.
 #
-#   bfs-check-jobs            all six, backup first because the others read it
+#   bfs-check-jobs            all seven, backup first because the others read it
 #   bfs-check-jobs backup     only these; "bfs-" may be left out
 #
 # Run it after provisioning (runbook step 13) and after any deploy that
 # changes a job or its unit. The jobs run as their timers run them, in the
 # same sandbox, so a pass here is a pass at 03:30. Each one reports to its
 # Healthchecks.io check as usual, and the backup pauses sync for a few seconds.
+# The deploy job installs a new deploy tag if one is waiting.
 set -Eeuo pipefail
 BFS_JOB=bfs-check-jobs
 # shellcheck source=lib/common.sh
@@ -18,7 +19,7 @@ BFS_JOB=bfs-check-jobs
 bfs_record_session "$@"
 
 # In the order they depend on each other.
-readonly ALL=(bfs-backup bfs-backup-verify bfs-restore-drill bfs-cert-check bfs-update-check bfs-health)
+readonly ALL=(bfs-backup bfs-backup-verify bfs-restore-drill bfs-cert-check bfs-update-check bfs-deploy bfs-health)
 
 bfs_require_root
 bfs_require_unlocked

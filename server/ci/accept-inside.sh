@@ -7,7 +7,8 @@ step() { printf 'accept: %s\n' "$*"; }
 
 step "installing the box's Python"
 dnf -y -q install python3 tar gzip >/work/dnf.log 2>&1
-mkdir /work/release /work/state /work/tmp
+mkdir /work/release
+mkdir -m 700 /work/state /work/tmp
 tar -xzf /release.tar.gz -C /work/release
 cd /work
 

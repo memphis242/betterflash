@@ -16,6 +16,8 @@
 #   server/ci/run.sh proxy-audit     newest govulncheck on the Caddy that the
 #                                    last `release` built (podman)
 #   server/ci/run.sh all             everything above, in this order
+#   server/ci/run.sh rehearsal       bfs-deploy from an empty box to a rollback;
+#                                    privileged, for disposable machines only
 #
 # Tools and results go to $BFS_CI_DIR (default: $RUNNER_TEMP/bfs-ci in Actions,
 # ~/.cache/bfs-ci elsewhere), never into the source tree.
@@ -215,7 +217,8 @@ check_release() {
   local tarballs
   rm -rf -- "$dir/release"
   mkdir -p "$dir/release"
-  BFS_RELEASE_OUT="$dir/release" BFS_RUN_LOG=/dev/null server/deploy/vultr/scripts/build-release.sh HEAD
+  # Within the box's limits, because the box builds its own releases.
+  BFS_RELEASE_OUT="$dir/release" BFS_RUN_LOG=/dev/null BFS_BUILD_LIMITED=1 server/deploy/vultr/scripts/build-release.sh HEAD
   tarballs=("$dir"/release/bfs-release-*.tar.gz)
   [[ ${#tarballs[@]} == 1 && -f ${tarballs[0]} ]] || die "the build left no single tarball in $dir/release"
   server/ci/accept-release.sh "${tarballs[0]}"
@@ -248,6 +251,7 @@ main() {
     dependencies) check_dependencies ;;
     release) check_release ;;
     proxy-audit) check_proxy_audit ;;
+    rehearsal) sudo server/ci/rehearse-deploy.sh ;;
     all)
       local each
       for each in static unit integration coverage fuzz security dependencies release proxy-audit; do
@@ -255,7 +259,7 @@ main() {
         "$BASH" server/ci/run.sh "$each"
       done
       ;;
-    *) die "usage: server/ci/run.sh static|unit|integration|coverage|fuzz [SECONDS]|security|dependencies|release|proxy-audit|all" ;;
+    *) die "usage: server/ci/run.sh static|unit|integration|coverage|fuzz [SECONDS]|security|dependencies|release|proxy-audit|all|rehearsal" ;;
   esac
 }
 main "$@"

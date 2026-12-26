@@ -138,11 +138,26 @@ jobs:
       - name: Caddy's modules against published vulnerabilities
         run: server/ci/run.sh proxy-audit
 
+  rehearsal:
+    name: Deployment rehearsal
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: First deployment, upgrade, rollback and refused tags
+        run: server/ci/run.sh rehearsal
+
   # One result for the whole workflow, whichever jobs were chosen: the check to
   # require before a merge.
   passed:
     name: Sync server passed
-    needs: [changes, static, tests, fuzz, audit, release]
+    needs: [changes, static, tests, fuzz, audit, release, rehearsal]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

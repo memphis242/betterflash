@@ -1,0 +1,11 @@
+# Daily 10:30 UTC, clear of the backup and the other checks. Give its
+# Healthchecks.io check a grace period over a day.
+[Unit]
+Description=BetterFlash sync deployment timer
+
+[Timer]
+OnCalendar=*-*-* 10:30:00 UTC
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target
