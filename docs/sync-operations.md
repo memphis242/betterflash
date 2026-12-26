@@ -143,26 +143,37 @@ a filesystem failure, verify any resulting destination before trusting it.
 
 The sync CI job runs the Python package under coverage.py with branch
 measurement and a 97% combined floor, on the Pillow wheel that
-`server/deploy/vultr/requirements.txt` pins for releases. To inspect line and
-branch counts separately, run from the checkout with Pillow and coverage.py
-installed.
+`server/deploy/vultr/requirements.txt` pins for releases. Every check
+is a command of `server/ci/run.sh`, which runs the same on a workstation:
 
 ```sh
-export COVERAGE_FILE=/tmp/betterflash-sync.coverage
-export PYTHONDONTWRITEBYTECODE=1
-python3 -m coverage run --branch --source=server --omit='*/tests/*' -m unittest discover -s server/tests
-python3 -m coverage report -m
-python3 -m coverage json -o /tmp/betterflash-sync-coverage.json
+server/ci/run.sh static        # lint, types, shell scripts, workflows, systemd units
+server/ci/run.sh unit
+server/ci/run.sh integration
+server/ci/run.sh coverage      # of the last two; fails under the floor
+server/ci/run.sh fuzz 60       # damaged requests against the validation
 ```
 
-The audit workflow (`.github/workflows/sync-server-audit.yml`) runs twice a
-week and on changes to its own inputs. It installs the newest bandit and
-pip-audit on each run, scans the server and the deployment's Python tools with
-the settings in `server/bandit.yaml`, and checks the pinned Pillow against the
-advisories published by then. An advisory it passes over is named in the
-workflow with the reason. It runs only while GitHub Actions is enabled for the
-repository, and GitHub stops the schedule of a public repository after 60 days
-without a commit; a run from the Actions page starts it again.
+`security`, `dependencies`, `release` and `proxy-audit` are the others; its
+first lines describe them all. A new `server/tests/test_*.py` has to be named
+in one of its two suites.
+
+| When | What runs |
+|---|---|
+| A push to `main` or a `deploy-*` tag | Everything, including a release built from the commit, synced through on AlmaLinux 10, and a rehearsal of `bfs-deploy`. The box deploys only commits that passed this. |
+| A pull request | The jobs that `server/ci/changed.sh` picks for its files. "Sync server passed" sums them up. |
+| Every night | The newest bandit, pip-audit and govulncheck, and a longer fuzz run |
+
+The workflows use no action from outside the repository.
+
+The nightly audit (`.github/workflows/sync-server-audit.yml`) installs the
+newest bandit, pip-audit and govulncheck on each run. It scans the server and
+the deployment's Python tools with the settings in `server/bandit.yaml`, and
+checks the pinned Pillow and the Go modules inside the release's Caddy against
+the advisories published by then. An advisory it passes over is named in
+`server/ci/run.sh` with the reason. GitHub stops the schedule of a public
+repository after 60 days without a commit; a run from the Actions page starts
+it again.
 
 Keep startup checks for missing image decoders, corrupt metadata and unavailable
 journal modes. A healthy host cannot exercise every dependency failure.

@@ -116,10 +116,13 @@ grep "is unchanged; taking it from" "$LOG" >/dev/null
 [[ $(live_commit) == "$second" ]]
 serves
 
+sign deploy-2-again "$second" /root/operator.pub "$(( $(date +%s) + 2 ))"
+deploy 0 "is already live"
+
 step "a release that starts but does not serve is rolled back"
 sed -i 's/^def serve(.*/&\n    raise OSError("broken on purpose")/' /root/repo/server/main.py
 git -C /root/repo commit --quiet -am "Broken release"
-sign deploy-3 HEAD /root/operator.pub
+sign deploy-3 HEAD /root/operator.pub "$(( $(date +%s) + 5 ))"
 deploy 1 "deploy-3 does not serve" --without-ci
 [[ $(live_commit) == "$second" ]]
 serves
@@ -128,12 +131,13 @@ deploy 0 "nothing new" --without-ci
 step "an older tag, offered again under a new name, is not a way back"
 withdraw deploy-3
 withdraw deploy-2
+withdraw deploy-2-again
 sign deploy-old "$first" /root/operator.pub "$(( $(date +%s) - 86400 ))"
 deploy 0 "nothing new" --without-ci
 [[ $(live_commit) == "$second" ]]
 
 step "a locked box is left alone"
-sign deploy-4 "$first" /root/operator.pub "$(( $(date +%s) + 5 ))"
+sign deploy-4 "$first" /root/operator.pub "$(( $(date +%s) + 10 ))"
 bfs-lock >"$LOG" 2>&1
 deploy 1 "the encrypted volume is locked" --without-ci
 step "passed"

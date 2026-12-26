@@ -95,7 +95,7 @@ event = {"id": str(uuid.uuid4()), "deviceId": device, "type": "deck.upsert", "cr
 status, sent = ask("POST", "/v1/sync", sys.argv[1], {"deviceId": device, "cursor": 0, "events": [event]})
 expect("push", (status, sent and sent.get("acceptedIds")), (200, [event["id"]]))
 status, pulled = ask("POST", "/v1/sync", sys.argv[1], {"deviceId": str(uuid.uuid4()), "cursor": 0, "events": []})
-expect("pull by another device", (status, [e["id"] for e in pulled["events"]]), (200, [event["id"]]))
+expect("pull by another device", (status, [e["event"]["id"] for e in pulled["events"]]), (200, [event["id"]]))
 status, pulled = ask("POST", "/v1/sync", sys.argv[2], {"deviceId": str(uuid.uuid4()), "cursor": 0, "events": []})
 expect("pull by another account", (status, pulled["events"]), (200, []))
 PY

@@ -205,6 +205,13 @@ if (( signed <= handled )); then
   bfs_log "$bfs_ok_summary"
   exit 0
 fi
+if [[ -n $(live) ]] && grep -Fx "commit=$commit" "$BFS_CURRENT/RELEASE" >/dev/null; then
+  # Installed by hand, or tagged again.
+  (( check_only )) || mark_handled
+  bfs_ok_summary="nothing to do: the commit that $tag asks for is already live"
+  bfs_log "$bfs_ok_summary"
+  exit 0
+fi
 bfs_log "$tag, signed $(date -u -d "@$signed" '+%F %T') UTC, asks for commit $commit"
 
 if (( ask_ci )); then

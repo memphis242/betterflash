@@ -151,7 +151,7 @@ Put every credential in your password manager as you create it.
    therefore not erase the backups any faster, and the backup checks alert
    long before the 30 days are up. `bfs-backup-verify` fails while the key on
    the box can do more than this.
-5. **Healthchecks.io.** Six checks with an email or push integration:
+5. **Healthchecks.io.** Seven checks with an email or push integration:
 
    | Check | Period | Grace |
    |---|---|---|
@@ -161,6 +161,7 @@ Put every credential in your password manager as you create it.
    | `bfs-verify` | 7 days | 6 hours |
    | `bfs-drill` | 31 days | 1 day |
    | `bfs-updates` | 1 day | 1 day |
+   | `bfs-deploy` | 1 day | 1 day |
 
 6. **Generate two secrets** in the password manager:
    - the **LUKS passphrase**: six or more random lowercase words joined with
@@ -186,11 +187,11 @@ collection") before connecting it to anything.
 |---|---|---|
 | 1 | YOU | Accounts ready |
 | 2-3 | PC | `plan`; the SSH key and firewall group are created by step 6 |
-| 4 | PC | Build the release |
+| 4 | PC | Tag the commit to deploy |
 | 5 | YOU, PC | NetBird setup key and user-data |
 | 6 | PC | Create the instance and volume. **Billing starts here** |
 | 7 | YOU, PC | Approve the peer, prove the public address is closed |
-| 8 | PC, BOX | Install the host |
+| 8 | PC, BOX | Build the release and install the host |
 | 9 | YOU, BOX | Encrypt the volume |
 | 10 | YOU | DNS record |
 | 11 | BOX | Secrets |
@@ -227,27 +228,26 @@ traffic: accept TCP 9 from `192.0.2.1/32`, a documentation address. A Vultr
 group with **no** rules filters nothing; one rule turns the default drop on.
 Never add other rules.
 
-### Step 4. Build the release [PC]
+### Step 4. Tag the commit to deploy [PC]
 
 ```bash
-server/deploy/vultr/scripts/build-release.sh
+server/deploy/vultr/scripts/deploy-tag.sh
 ```
 
-It packs the server from the current commit, the deployment files, the Pillow
-wheel that `server/deploy/vultr/requirements.txt` pins by SHA-256, and a Caddy
-binary with the Porkbun DNS module, built from the versions pinned at the top
-of the script. Uncommitted changes are not included. Fetching the wheel and
-building Caddy take a few minutes and print nothing meanwhile. **Verify:** it
-prints the tarball path under `/workspace/build/betterflash-releases/`, its
-sha256, and the commands for the box with the release id and the sha256
-filled in. Step 8 uses them.
+It signs a tag named `deploy-<UTC time>` for the tip of `origin/main` with
+your SSH key and pushes it. Give it a commit to deploy another one that is on
+`main`. The box deploys only commits tagged this way (section 6 explains what
+it checks). **Verify:** it prints the commit and `pushed deploy-...`, and the
+tag's "Sync server" run on the repository's Actions page turns green. Step 8
+needs that result.
 
-**If it fails:** the message names the stage, and for the Caddy build it shows
-the end of `caddy-build-<id>.log`, which is beside the tarball. A build
-changes nothing outside its output directory, so run it again. The output is
-also in the run's record, should the terminal be gone
-(`ls -t ~/.local/state/bfs-deploy/build-release-* | head -1`), and
-`sha256sum <tarball>` prints the sha256 again.
+**If it fails:** it says why, and leaves no tag behind. A key with a
+passphrase must be in the agent (`ssh-add`). A key other than
+`~/.ssh/id_ed25519` is named by its public half:
+`BFS_DEPLOY_KEY=~/.ssh/other.pub`.
+
+To build on the PC instead and use no tag, see "Building and installing by
+hand" in section 6.
 
 ### Step 5. NetBird setup key and user-data [YOU, PC]
 
@@ -348,25 +348,33 @@ closed, and step 8 rebuilds the host firewall and checks it.
    today. Check that nobody else loses access. **Verify:** from a peer outside
    your group, `nc -vz -w 5 bfs-host.netbird.cloud 22` fails.
 
-### Step 8. Install the host [PC, BOX]
+### Step 8. Build the release and install the host [PC, BOX]
 
-**[PC]**
+**[PC]** Give the box the public key whose signature it will obey, and the
+script that does the rest. From here on, that key decides what runs on the box
+as root:
 
 ```bash
-scp /workspace/build/betterflash-releases/bfs-release-<id>.tar.gz root@bfs-host.netbird.cloud:/root/
+server/deploy/vultr/scripts/deploy-tag.sh signer \
+  | ssh root@bfs-host.netbird.cloud 'install -D -m 644 /dev/stdin /etc/bfs/deploy-signers'
+scp -r server/deploy/vultr/scripts root@bfs-host.netbird.cloud:/root/bfs-setup
 ```
 
-**[BOX]** First check the copy, with the line `build-release.sh` printed. It
-must answer `OK`: everything after this runs the tarball's scripts as root.
+**[BOX]**
 
 ```bash
-echo '<sha256>  /root/bfs-release-<id>.tar.gz' | sha256sum -c -
-mkdir -p /root/rel/<id> && tar -xzf /root/bfs-release-<id>.tar.gz -C /root/rel/<id>
-/root/rel/<id>/deploy/scripts/bootstrap.sh host
+/root/bfs-setup/bfs-deploy            # builds the tagged release, then sets up the host
+rm -r /root/bfs-setup                 # bfs-deploy is now an installed command
 passwd                                # new diceware password; only for the web console
 dnf -y upgrade
 dnf needs-restarting -r || reboot     # reboots only if an update needs it
 ```
+
+The first line compiles Caddy on the box, which takes the longest and prints
+nothing meanwhile. It names the tag and the commit first: check that they are
+yours. It ends with `the host is set up and the release is built`, and leaves
+the release unpacked in `/opt/bfs/builds/unpacked`. It runs that release's
+`bootstrap.sh host`.
 
 `bootstrap.sh host` is safe to rerun. It installs packages, rebuilds the
 firewall and SSH settings and stops if either did not take effect, turns off
@@ -374,8 +382,8 @@ core dumps, has updates that carry a security advisory installed daily without
 automatic reboots, and installs the commands, units and Caddy. It warns that
 `host.env` and `healthchecks.env` need editing; steps 9 and 11 do that.
 
-**If it fails:** `sha256sum` answering `FAILED` means the copy is damaged or
-is another file: `scp` it again. `bootstrap.sh host` announces each stage, so
+**If it fails:** before it builds anything, `bfs-deploy` says which check the
+tag did not pass (section 6). `bootstrap.sh host` announces each stage, so
 when it stops it has said where; its last message names the command that
 failed and what to check. Fix that and run the same line again. After the
 `reboot`, reconnect in about a minute; nothing needs unlocking yet.
@@ -387,7 +395,7 @@ the journal, and `bfs-log` reads it back (section 9).
 
 ```bash
 getenforce                                   # Enforcing
-systemctl list-timers 'bfs-*' --no-pager     # six timers
+systemctl list-timers 'bfs-*' --no-pager     # seven timers
 ```
 
 Then prove from the PC that the VPN reaches SSH and nothing else. **[BOX]**
@@ -451,7 +459,7 @@ shred -u /root/luks-header-bfs-data.img
 ip -4 -o addr show wt0        # the address for BFS_BIND_IP
 vi /etc/bfs/host.env          # BFS_HOSTNAME, BFS_BIND_IP, BFS_LUKS_DEVICE=/dev/disk/by-uuid/<uuid>
 bfs-unlock --no-start         # already open, so it only mounts
-/root/rel/<id>/deploy/scripts/bootstrap.sh volume
+/opt/bfs/builds/unpacked/deploy/scripts/bootstrap.sh volume
 ```
 
 **Verify:** `findmnt /srv/bfs` shows `/dev/mapper/bfs-data`, and
@@ -494,9 +502,9 @@ umask 077; cd /srv/bfs/secrets
 read -rs -p 'Porkbun API key: ' v && printf 'PORKBUN_API_KEY=%s\n' "$v" > caddy.env; echo
 read -rs -p 'Porkbun secret key: ' v && printf 'PORKBUN_API_SECRET_KEY=%s\n' "$v" >> caddy.env; echo
 read -rs -p 'restic password: ' v && printf '%s\n' "$v" > restic-password; echo; unset v
-cp /root/rel/<id>/deploy/env/backup.env.example backup.env
+cp /opt/bfs/builds/unpacked/deploy/env/backup.env.example backup.env
 vi backup.env                       # bucket URL, B2 keyID and applicationKey
-vi /etc/bfs/healthchecks.env        # the six ping URLs
+vi /etc/bfs/healthchecks.env        # the seven ping URLs
 ( set -a; . ./backup.env; restic init )
 cd /root; umask 022
 ```
@@ -532,7 +540,7 @@ only, because the line may hold a secret and every message is recorded.
 ### Step 12. Install the server and create the accounts [BOX]
 
 ```bash
-bfs-release install /root/bfs-release-<id>.tar.gz <sha256>
+bfs-deploy                            # installs the release step 8 built
 bfs-account create rehearsal
 bfs-account add-device rehearsal pc
 bfs-account add-device rehearsal phone
@@ -556,12 +564,13 @@ costs nothing.
 curl https://flashcards.example.com/health      # {"ok":true}
 ```
 
-`bfs-release install` waits for the first certificate, which takes a minute
+`bfs-deploy` waits for the first certificate, which takes a minute
 or two, and ends with the health checks. **If it fails:**
 
 - Before it switches anything it says "Nothing was switched": fix what it
   names and run the same line again.
-- If the checks at its end fail, the release is installed and each line says
+- If the checks at its end fail, it says that the release `is live and answers
+  on this box`: the release is installed and each line says
   what to look at. On a new box that is nearly always the proxy: read
   `journalctl -u caddy -n 50`. The usual causes are API Access left off for
   the domain, a mistyped key in `caddy.env`, or a typo in `BFS_HOSTNAME`.
@@ -581,10 +590,10 @@ bfs-check-jobs
 It starts each job through its unit, as the timers do, and prints one line
 for each. The weekly check and the drill read from B2 and take a few minutes.
 
-**Verify:** it ends with `all 6 job(s) passed`. The drill's line reads
+**Verify:** it ends with `all 7 job(s) passed`. The drill's line reads
 `restore OK: 2 account(s) verified and served`, the weekly check's ends with
 `the storage key can only read and upload`, the update check's says
-`nothing overdue`, the health check's `all checks passed`, and all six
+`nothing overdue`, the health check's `all checks passed`, and all seven
 Healthchecks.io checks are green.
 
 **If a job fails:** its whole output is printed under `FAILED`, and the last
@@ -694,12 +703,70 @@ does not protect a running, unlocked machine from its host.
 
 ## 6. Deploying a new version
 
+**[PC]** Tag the commit. Nothing else is needed:
+
+```bash
+server/deploy/vultr/scripts/deploy-tag.sh            # the tip of origin/main
+server/deploy/vultr/scripts/deploy-tag.sh <commit>   # or another commit on main
+```
+
+Every day at 10:30 UTC `bfs-deploy.timer` looks for a new deploy tag, and
+builds and installs its commit. To deploy right away, **[BOX]** run
+`bfs-deploy`; `bfs-deploy --check` says what it would do. **Verify:**
+`deploy-... is live`, a green `bfs-deploy` check, and `/health` answers from
+the PC.
+
+What the box requires before it runs anything from the repository:
+
+| Check | Otherwise |
+|---|---|
+| Every `deploy-*` tag in the repository is signed by a key in `/etc/bfs/deploy-signers`, under the name it was signed with | It deploys nothing and alerts. A tag you made without `deploy-tag.sh` has to be deleted: `git push origin :refs/tags/<tag>`. A tag you did not make means that someone else can push. |
+| The newest tag, by its signed time, is newer than the last one handled | `nothing new`. Deleting a tag never brings an older one back. |
+| The commit's "Sync server" workflow succeeded in a push run | It waits for the next day while the run is unfinished, and alerts if it failed. `bfs-deploy --without-ci` skips this check. |
+
+GitHub, and whoever can push to the repository without your key, can therefore
+delay a deploy but not cause one. To change the key, write the new line of
+`deploy-tag.sh signer` to `/etc/bfs/deploy-signers`, then delete the tags that
+the old key signed.
+
+What happens when a step fails:
+
+| Where it stops | State | Next |
+|---|---|---|
+| Checks, build, or `bootstrap.sh host` | The old release still serves | Tried again the next day, or now with `bfs-deploy` |
+| The new release does not start on this box | The old release still serves | The same |
+| It starts but does not answer | It is rolled back at once, and sync works | That tag is not tried again. Fix the cause and tag the corrected commit. |
+| It answers, but the closing health checks fail | The new release is live | `bfs-health` names what to fix, usually outside the release |
+| The volume is locked | Nothing was touched | `bfs-unlock`, then `bfs-deploy` |
+
+The release is built on the box. Caddy is compiled only when its version
+changed, with a memory limit that keeps the compiler from crowding out the
+server, and is taken from the live release otherwise. The clone is in
+`/opt/bfs/source`, the last build in `/opt/bfs/builds`, and the last tag
+handled in `/var/lib/bfs/deployed`. Rebuilding a tag that was handled already:
+`rm /var/lib/bfs/deployed`, then `bfs-deploy`. To stop automatic deploys:
+`systemctl disable --now bfs-deploy.timer`; the next `bootstrap.sh host`
+turns them on again.
+
+### Building and installing by hand
+
+This path needs no tag, no CI and no access from the box to GitHub.
+
 **[PC]** On an up-to-date `main`:
 
 ```bash
 server/deploy/vultr/scripts/build-release.sh
 scp /workspace/build/betterflash-releases/bfs-release-<id>.tar.gz root@bfs-host.netbird.cloud:/root/
 ```
+
+It packs the server from the current commit, the deployment files, the Pillow
+wheel that `server/deploy/vultr/requirements.txt` pins by SHA-256, and a Caddy
+binary with the Porkbun DNS module, built from the versions pinned at the top
+of the script. Uncommitted changes are not included. Fetching the wheel and
+building Caddy take a few minutes and print nothing meanwhile. **Verify:** it
+prints the tarball path under `/workspace/build/betterflash-releases/`, its
+sha256, and the commands for the box with the release id and the sha256
+filled in.
 
 **[BOX]** `build-release.sh` prints these four lines with the id and the
 sha256 filled in. The first must answer `OK` before anything is unpacked.
@@ -722,6 +789,11 @@ starts on this box, pauses sync, snapshots every account, switches and waits
 for health, then runs the health checks. **Verify:** `release <id> is live`,
 then `all checks passed`, and `/health` answers from the PC.
 
+On a new box, run the first three lines at step 8, use `/root/rel/<id>` where
+steps 9 and 11 say `/opt/bfs/builds/unpacked`, and run the last line at step 12.
+A newer deploy tag still replaces a release installed by hand; an older one
+that the box has not handled yet does too, so deploy or delete it first.
+
 **If it fails:**
 
 | Where it stops | State | Do |
@@ -741,8 +813,10 @@ deploy left on the boot disk: `rm -rf /root/rel/<old id>
 /root/bfs-release-<old id>.tar.gz`. `rollback` does not need them; installing
 that release again would need the tarball, which the workstation still has.
 
-If the protocol version changed, sync every device first, then upgrade the
-server and all devices together. Older clients are refused, not corrupted.
+### Protocol changes, rollback and host updates
+
+If the protocol version changed, sync every device before you push the tag,
+then upgrade the server and all devices together. Older clients are refused, not corrupted.
 
 **Rolling back:** `bfs-release rollback` returns to the previous code and leaves
 account data alone. It is not safe after a release that changed the stored
@@ -789,7 +863,7 @@ grep '^pillow=' /opt/bfs/current/RELEASE
 ```
 
 The repository's audit workflow checks the pinned Pillow against published
-advisories twice a week. A box installed before releases carried Pillow still
+advisories every night. A box installed before releases carried Pillow still
 has EPEL's package; remove it with `dnf remove python3-pillow` once no release
 without a `pillow=` line in its `RELEASE` is one you would roll back to.
 
@@ -881,18 +955,19 @@ affected.
    chown -R bfs:bfs /srv/bfs/state && chown -R caddy:caddy /srv/bfs/caddy
    chown -R root:root /srv/bfs/secrets /srv/bfs/restic-cache /srv/bfs/restore
    rm -rf /srv/bfs/backup/{nightly,nightly.new,pre-deploy}
-   /root/rel/<id>/deploy/scripts/bootstrap.sh volume
+   /opt/bfs/builds/unpacked/deploy/scripts/bootstrap.sh volume
    ```
 
 3. Step 10 with the new address, `healthchecks.env` from step 11, the
-   `bfs-release install` line of step 12, then steps 13 and 15.
+   `bfs-deploy` line of step 12, then steps 13 and 15.
 
 **Volume gone.** Steps 2 to 10 with a new volume. In step 11 write only
 `restic-password`, `backup.env` and `healthchecks.env`, and do **not** run
 `restic init`. Then:
 
 ```bash
-bfs-release install /root/bfs-release-<id>.tar.gz <sha256>    # Caddy cannot start yet
+t=$(ls /opt/bfs/builds/bfs-release-*.tar.gz)         # what step 8 built
+bfs-release install "$t" "$(sha256sum "$t" | cut -d' ' -f1)"    # Caddy cannot start yet
 bfs-restore                                          # brings back accounts, registry and caddy.env
 ```
 
@@ -1025,6 +1100,7 @@ device tokens that `bfs-account` prints and every key an editor shows.
 | `bfs-verify` | pruning or the repository check fails, or the B2 key on the box can do more than read and upload |
 | `bfs-drill` | a restored account fails verification, or the server cannot start on it |
 | `bfs-cert` | the certificate does not verify, or has under 21 days left |
+| `bfs-deploy` | a deploy tag is not trusted or its CI failed, the release could not be built or installed, or it was rolled back |
 | `bfs-updates` | an update has stayed pending too long, a reboot or a service restart is due, or a newer Caddy or Pillow is released (section 6, Host updates) |
 
 A job that stops running looks like silence, and silence also alerts. The
@@ -1165,6 +1241,13 @@ file, the hidden key prompt with the output sent to a file, and Ctrl-C.
 systemd credentials needed a stand-in there, and Caddy, firewalld and restic
 were absent, so the messages about them were read, not provoked.
 
+Rehearsed by CI on every commit to `main` (`server/ci/rehearse-deploy.sh`), in
+an AlmaLinux 10 container with systemd and a real LUKS volume: `bfs-deploy`
+from an empty box to the first release, an upgrade, the rollback of a release
+that does not serve, a locked volume, and tags that are unsigned, signed by
+another key, renamed, older, or without a CI result. SELinux and NetBird have
+stand-ins there, and no public certificate can be had.
+
 First exercised on the real box: LUKS, SELinux enforcement, NetBird enrolment,
 certificate issuance, swap, systemd credentials, and B2.
 
@@ -1173,7 +1256,7 @@ NetBird client, `bfs-health` asking firewalld about it under SELinux
 enforcement, the storage key check against a real B2 key, `bfs-update-check`
 against the NetBird repository, and the bundled Pillow's libraries loading
 under SELinux enforcement. Also not yet exercised there: the journal record
-of each command and `bfs-log`, `bfs-check-jobs` against the six real units,
+of each command and `bfs-log`, `bfs-check-jobs` against the seven real units,
 the health checks that now close `bfs-unlock` and `bfs-release`, and the
 remedies printed for restic, LUKS, swap and Caddy failures. After the first
 deploy that brings them, run step 13 and the probes of steps 7 and 12 again.

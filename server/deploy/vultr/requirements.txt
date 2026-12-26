@@ -4,7 +4,7 @@
 # build-release.sh downloads exactly this file and unpacks it beside the
 # server's modules, so the server never uses a Pillow from the box's package
 # repositories. The audit workflow checks this pin against the published
-# advisories twice a week, and bfs-update-check on the box reports a newer
+# advisories every night, and bfs-update-check on the box reports a newer
 # release.
 #
 # To update: set the version, and the sha256 that
