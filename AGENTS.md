@@ -113,6 +113,9 @@ pinned, actions visible, and lists bounded.
 
 Keep behavior notes close to the implementation in `docs/`. Update the relevant
 document when a public workflow or compatibility constraint changes. The main
-entrypoint is [README.md](README.md). The Android setup and staged plan are in
-[docs/android-plan.md](docs/android-plan.md); the existing implementation draft
-is [docs/android.md](docs/android.md).
+entrypoint is [README.md](README.md). Android setup for any machine is in
+[docs/android-setup.md](docs/android-setup.md), the staged plan is in
+[docs/android-plan.md](docs/android-plan.md), and the existing implementation
+draft is [docs/android.md](docs/android.md). Record the paths and state of a
+particular machine only in
+[docs/development-machines.md](docs/development-machines.md).

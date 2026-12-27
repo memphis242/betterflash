@@ -138,7 +138,7 @@ else
 fi
 
 if [[ -z "${ANDROID_OPENSSL_LIB_DIR:-}" || ! -f "${ANDROID_OPENSSL_LIB_DIR}/libcrypto_3.so" || ! -f "${ANDROID_OPENSSL_LIB_DIR}/libssl_3.so" ]]; then
-    missing 'ANDROID_OPENSSL_MISSING: Set ANDROID_OPENSSL_LIB_DIR to arm64-v8a libcrypto_3.so and libssl_3.so for HTTPS. See docs/android.md.'
+    missing 'ANDROID_OPENSSL_MISSING: Set ANDROID_OPENSSL_LIB_DIR to arm64-v8a libcrypto_3.so and libssl_3.so for HTTPS. See docs/android-setup.md.'
 fi
 
 if [[ "$android_highlighting_indexer" != /* || ! -x "$android_highlighting_indexer" ]]; then
@@ -146,7 +146,7 @@ if [[ "$android_highlighting_indexer" != /* || ! -x "$android_highlighting_index
 fi
 
 if (( android_missing > 0 )); then
-    printf 'ANDROID_ENVIRONMENT_INCOMPLETE: %d prerequisites need attention. See docs/android.md.\n' "$android_missing" >&2
+    printf 'ANDROID_ENVIRONMENT_INCOMPLETE: %d prerequisites need attention. See docs/android-setup.md.\n' "$android_missing" >&2
     exit 2
 fi
 

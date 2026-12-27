@@ -171,9 +171,10 @@ microphone permissions, audio lifecycle, model loading, and synchronization.
 Background voice is not ready.
 
 The current manifest and draft build script are in `android/` and
-`scripts/build-android.sh`. The setup, compatibility questions, device steps,
-and staged implementation plan are in [docs/android-plan.md](docs/android-plan.md)
-and [the Android draft notes](docs/android.md). Deployment to the VPS is out of
+`scripts/build-android.sh`. To prepare a machine and phone, follow
+[Android environment setup](docs/android-setup.md). Building and app behavior are
+in [Android development](docs/android.md), and the staged work is in the
+[implementation plan](docs/android-plan.md). Deployment to the VPS is out of
 scope for the initial client work.
 
 ## Documentation map

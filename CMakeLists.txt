@@ -128,7 +128,7 @@ if(ANDROID)
     set(BETTERFLASH_ANDROID_OPENSSL_LIB_DIR "" CACHE PATH "Directory containing Android arm64 OpenSSL 3 libraries")
     foreach(library libcrypto_3.so libssl_3.so)
         if(NOT EXISTS "${BETTERFLASH_ANDROID_OPENSSL_LIB_DIR}/${library}")
-            message(FATAL_ERROR "Android HTTPS requires ${library}. Set BETTERFLASH_ANDROID_OPENSSL_LIB_DIR to the matching arm64 OpenSSL 3 directory; see docs/android.md.")
+            message(FATAL_ERROR "Android HTTPS requires ${library}. Set BETTERFLASH_ANDROID_OPENSSL_LIB_DIR to the matching arm64 OpenSSL 3 directory; see docs/android-setup.md.")
         endif()
     endforeach()
     set_property(TARGET betterflash APPEND PROPERTY QT_ANDROID_EXTRA_LIBS

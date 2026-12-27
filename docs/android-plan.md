@@ -2,9 +2,10 @@
 
 Status: implementation in progress, authorized **2026-11-10**. Initial research recorded **2026-10-19**.
 
-The installed Qt 6.12.0/JDK 25/NDK r27c environment passes preflight.
-See [Android build and device workflow](android.md) for current build commands,
-phone layout behavior and remaining device-validation work.
+- [Android environment setup](android-setup.md): prepare a machine and phone.
+- [Development machines](development-machines.md): what each machine has installed.
+- [Android development](android.md): build commands, phone layout behavior and
+  remaining device-validation work.
 
 ## Start here
 
@@ -15,13 +16,13 @@ phone layout behavior and remaining device-validation work.
 - The user authorized Android implementation on 2026-11-10.
 - Pair automated checks with package inspection and manual device validation.
 - The user authorized consolidating completed branches into `main` and removing
-  redundant branches/worktrees. Start future work from the primary checkout at
-  `/home/aalmo/projects/betterflash`, inspect Git state, and read `AGENTS.md`.
+  redundant branches/worktrees. Start future work from the primary checkout,
+  inspect Git state, and read `AGENTS.md`.
   Do not rely on former feature-worktree paths or old launch commands.
 - Follow the current `AGENTS.md` authorization to work on primary `main`.
   Keep the Android build directory separate from the desktop CMake cache.
-- Recheck online toolchain requirements at implementation time. Versions below
-  are researched choices, not proof that the current build script accepts them.
+- Recheck online toolchain requirements at implementation time. The versions
+  the build script accepts are in [the setup guide](android-setup.md).
 
 ## Product and architecture decisions
 
@@ -39,123 +40,29 @@ The first target is one arm64 phone. Emulator coverage, other Android hardware,
 Windows and iOS follow useful physical-device milestones. Windows remains after
 Android, with iOS after Windows. VPS deployment details remain deferred.
 
-## Environment audit
+## Toolchain direction
 
-Observed on the Fedora development PC on 2026-10-19:
+The required versions and installation steps are in
+[Android environment setup](android-setup.md).
 
-| Component | Observed state |
-| --- | --- |
-| Desktop Qt | Fedora Qt 6.11.2 development packages installed |
-| CMake / Ninja | Installed |
-| Java | OpenJDK 25 runtime present; `javac` not on PATH |
-| Full JDK 21 | `java-21-openjdk-devel` not installed |
-| ADB | Not on PATH; Fedora `android-tools` not installed |
-| Android Qt kit | Not configured/found by preflight |
-| SDK / NDK | Not configured/found by preflight |
-| Android OpenSSL | Not configured/found by preflight |
-| Native syntax indexer | Available from the desktop build used for inspection |
-
-`scripts/build-android.sh --check` reported six missing prerequisite groups:
-Android Qt kit, matching host Qt, full JDK, SDK, NDK and arm64 OpenSSL. A missing
-configured path is not proof that a package exists nowhere on the filesystem.
-Do not install duplicate toolchains without checking user-provided locations.
-
-### Toolchain selection
-
-Install **Qt 6.12.0** side by side with the existing desktop setup. It was
-released on 2026-09-30. Select matching Linux `gcc_64` host tools and Android
-`arm64-v8a`, plus Core, Concurrent, Gui, Quick, Quick Controls, Sql, Network,
-Multimedia and TextToSpeech. Qt Creator is useful for its Android setup wizard;
-Android Studio is optional for this CMake-based project.
-
-Both Qt 6.11 and Qt 6.12 published support tables currently stop at Android 16,
-API 36. Running on Android 17 is therefore an early compatibility milestone,
-not an established support claim. A newer Qt release alone does not resolve it.
-
-| Component | Planned starting configuration |
-| --- | --- |
-| Qt | 6.12.0 host + Android arm64 kits, exactly matching versions |
-| JDK | Full JDK 25, selected explicitly for Android builds |
-| NDK | r27c, `27.2.12479018`, matching Qt's published configuration |
-| SDK platforms | API 36 for initial Qt configuration; API 37 for Android 17 |
-| Build Tools | 36.0.0 initially; revisit with the API 37 transition |
-| Platform Tools | Current ADB and related tools |
-| HTTPS | Android arm64 OpenSSL `libcrypto_3.so` and `libssl_3.so` |
-
-Keep compile SDK, target SDK and minimum supported runtime distinct. The draft
+Keep compile SDK, target SDK and minimum supported runtime distinct. The app
 uses minimum API 28 and target API 36. An API 36-targeted application can be
 attempted on an Android 17 device; that does not establish compatibility with
 all API 37-targeted behavior. Move to target API 37 after reviewing those changes.
 There is no current requirement to drop older runtime compatibility merely
 because the first device uses Android 17.
 
-### User setup steps
+Qt's 6.12 support table, as read on 2026-12-26, covers Android 9 to 17 (API 28
+to 37). Running BetterFlash on Android 17 is still an early compatibility
+milestone until the phone confirms it.
 
-1. Install Fedora development/device tools:
-
-   ```bash
-   sudo dnf install java-25-openjdk-devel
-   ```
-
-2. Use the Qt installer to select the matching Qt host/Android kits and Qt
-   Creator. Qt Creator's Android setup wizard can manage the SDK, NDK and
-   Android OpenSSL. Leave the existing Fedora desktop Qt installation intact.
-3. Install SDK platforms/tools. With Google's command-line tools configured:
-
-   ```bash
-   sdkmanager \
-     "platform-tools" \
-     "platforms;android-36" \
-     "platforms;android-37" \
-     "build-tools;36.0.0" \
-     "ndk;27.2.12479018"
-   ```
-
-4. Review and accept the SDK licenses when prompted. Do not automatically
-   accept terms on the user's behalf.
-5. Provide the installed paths. The build environment needs:
-
-   - `JAVA_HOME`: full JDK 21 or later, containing both `java` and `javac`.
-     This machine uses `/usr/lib/jvm/java-25-openjdk`.
-   - `QT_HOST_ROOT`: matching Qt Linux host installation.
-   - `QT_ANDROID_ROOT`: Qt Android arm64 installation.
-   - `ANDROID_HOME` and the script's `ANDROID_SDK_ROOT`: the same SDK directory.
-   - `ANDROID_NDK_ROOT`: SDK's `ndk/27.2.12479018` directory.
-   - `ANDROID_OPENSSL_LIB_DIR`: directory containing the Android arm64 libraries.
-
-Use `/workspace` for persistent SDKs, Qt kits, build trees and model caches.
-Reserve roughly 30 GB initially as a planning allowance, not a measured package
-size. An emulator and its system images are optional initially.
-
-The agent can handle project configuration and OpenSSL integration after the
-paths and necessary user-controlled setup are available. Do not ask the user to
-manually resolve source-level porting work.
-
-### Phone setup
-
-1. Settings > About phone > Software information > tap Build number seven times.
-2. Enable USB debugging in Developer options.
-3. Connect a data-capable USB cable and accept the computer authorization prompt.
-4. If USB commands/debugging are blocked, inspect Samsung Auto Blocker settings.
-   Adjust only what is needed for development; do not assume every device has
-   the same policy or requires broad security changes.
-5. Inspect the actual device:
-
-   ```bash
-   adb devices -l
-   adb shell getprop ro.build.version.release
-   adb shell getprop ro.build.version.sdk
-   adb shell getprop ro.product.cpu.abilist
-   adb shell getconf PAGE_SIZE
-   ```
-
-Use a single selected ADB installation consistently if both Fedora and the SDK
-provide it. Address Fedora USB device permissions if needed; do not routinely
-run the application or ADB server as root. Wireless debugging can be added later.
+The agent can handle project configuration and OpenSSL integration once a
+machine is set up. Do not ask the user to manually resolve source-level porting
+work.
 
 ## Existing implementation and concrete gaps
 
-Read `docs/android.md` for the draft and the following source boundaries:
+Read [Android development](android.md) for the draft and the following source boundaries:
 
 | Area | Existing work | Gap / first investigation |
 | --- | --- | --- |
@@ -317,21 +224,14 @@ automated test suite. The user will request the broader test/bug-hunt phase.
 
 ## Official research sources
 
-Consulted 2026-10-19. Revalidate before installing or changing versions.
+Consulted 2026-10-19. Revalidate before changing versions. Setup references are
+in [the setup guide](android-setup.md#references).
 
 - [Qt 6.12 release](https://www.qt.io/blog/qt-6.12-released)
 - [Qt 6.12 Android supported configurations](https://doc.qt.io/qt-6.12/android.html)
-- [Qt 6.11 Android prerequisites](https://doc.qt.io/qt-6.11/android-configure-dev-environment.html)
-- [Qt Android OpenSSL](https://doc.qt.io/qt-6.11/android-openssl-support.html)
-- [Android 17 SDK setup](https://developer.android.com/about/versions/17/setup-sdk)
 - [Android 17 changes affecting all apps](https://developer.android.com/about/versions/17/behavior-changes-all)
 - [Android 17 target-specific changes](https://developer.android.com/about/versions/17/behavior-changes-17)
 - [16 KB page-size compatibility](https://developer.android.com/guide/practices/page-sizes)
-- [Android hardware-device setup](https://developer.android.com/studio/run/device)
-- [Samsung Developer options](https://developer.samsung.com/health/data/guide/phone-developer-options.html)
-- [Samsung Auto Blocker](https://www.samsung.com/us/support/answer/ANS10003636/)
-- [Fedora full JDK 21](https://packages.fedoraproject.org/pkgs/java-21-openjdk/java-21-openjdk-devel/)
-- [Fedora Android tools](https://packages.fedoraproject.org/pkgs/android-tools/android-tools/)
 - [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
 - [Android document access](https://developer.android.com/guide/topics/providers/document-provider)
 - [Foreground-service types](https://developer.android.com/develop/background-work/services/fgs/service-types)

@@ -1,44 +1,27 @@
 # Android development
 
-For the next-session handoff, target device, researched setup and phased work,
-start with [Android implementation plan](android-plan.md). This document describes
-the Qt 6.12/API 36 implementation. Android 17/API 37 runtime compatibility
-and physical-device behavior still require verification.
+This document describes the Qt 6.12/API 36 implementation, its build and its
+device commands. To prepare a machine, follow
+[Android environment setup](android-setup.md). For the target device and phased
+work, see the [Android implementation plan](android-plan.md). Android 17/API 37
+runtime compatibility and physical-device behavior still require verification.
 
 The Android target shares the desktop C++ data, scheduling, Markdown, network, and voice modules with the QML interface. Its minimum Android version is API 28 and target version is API 36. The custom manifest retains the Qt Application, Activity, native library placeholders, configuration handling, and FileProvider needed for a Qt package. It declares network and microphone access, treats a microphone as optional, and includes the visibility query for system speech engines.
 
 Microphone permission is requested through `QCoreApplication::requestPermission(QMicrophonePermission{}, ...)` only when voice is enabled. Declaring the permission never starts recording. Voice is disabled when the Android application leaves the foreground. Foreground review is the initial scope; locked-screen or background review still needs a microphone foreground service, notification controls, audio focus handling, Bluetooth route testing, and lifecycle recovery. Sync and provider credentials are encrypted using an Android Keystore key and stored in app-private preferences. Android backup is disabled. If secure storage fails, the app reports the failure and retains a newly entered key only for the current session. Physical-device verification is still required.
 
-The desktop Qt development packages do not include an Android Qt kit. The build preflight reports missing pieces before doing any compilation:
+## Build
+
+Set up the toolchain and environment variables using
+[Android environment setup](android-setup.md), then run:
 
 ```sh
-./scripts/build-android.sh --check
-```
-
-Install a Qt 6.12 arm64 Android kit with Core, Concurrent, GUI, Quick, Quick Controls, SQL, Network, Multimedia, and Text to Speech modules, plus the matching desktop Qt host tools. Use a full JDK 21 or later and set `JAVA_HOME`; a Java runtime alone cannot compile Android code. The checked SDK components are platform 36, Build Tools 36.0.0, platform tools, and NDK r27c `27.2.12479018`. [Qt 6.12 supported configurations](https://doc.qt.io/qt-6.12/android.html), [Qt Android prerequisites](https://doc.qt.io/qt-6.12/android-configure-dev-environment.html)
-
-With Android command line tools installed, the SDK packages are:
-
-```sh
-sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
-```
-
-For Groq and HTTPS sync, package arm64-v8a OpenSSL libraries named `libcrypto_3.so` and `libssl_3.so`. Qt Creator's Android setup can download the supported libraries, or they can be built using Qt's documented procedure. Qt's Android kit alone does not bundle them. [Qt Android OpenSSL setup](https://doc.qt.io/qt-6.12/android-openssl-support.html)
-
-Set paths to the installed tools and libraries, then run:
-
-```sh
-export QT_ANDROID_ROOT=/path/to/Qt/6.12.0/android_arm64_v8a
-export QT_HOST_ROOT=/path/to/Qt/6.12.0/gcc_64
-export ANDROID_SDK_ROOT=/path/to/Android/Sdk
-export ANDROID_HOME="$ANDROID_SDK_ROOT"
-export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
-export JAVA_HOME=/path/to/full/jdk
-export ANDROID_OPENSSL_LIB_DIR=/path/to/openssl/arm64-v8a
 ./scripts/build-desktop.sh
 ./scripts/build-android.sh --check
 ./scripts/build-android.sh --debug
 ```
+
+`--check` reports missing prerequisites without compiling anything.
 
 The script derives its persistent build directory under `/workspace/betterflash-build` from the complete worktree path and a SHA-256 path prefix, sets native API 28, and requests Qt's `apk` target with parallel compilation. `BETTERFLASH_ANDROID_BUILD_DIR` overrides the build location; an existing CMake cache must point at this worktree. `--release` prepares a release build in a separate directory with a `-release` suffix; device deployment and signing are separate actions. With Fedora's system host Qt, `QT_HOST_ROOT=/usr` is accepted when its version matches the Android kit.
 
@@ -48,14 +31,12 @@ language servers are disabled on Android. Its build needs the desktop build's
 this tool in the same worktree's desktop build, honoring `BETTERFLASH_BUILD_DIR`.
 Set `KATEHIGHLIGHTINGINDEXER_EXECUTABLE` to an absolute path to override it.
 
-The installed environment is Qt 6.12.0 at `/workspace/Qt`, JDK 25 at
-`/usr/lib/jvm/java-25-openjdk`, and SDK at `/workspace/Android/Sdk`. The NDK is
-`ndk/27.2.12479018` and OpenSSL is `android_openssl/ssl_3/arm64-v8a` under the SDK.
-SDK 37 is also installed; this build explicitly compiles and targets API 36.
-Physical-device startup, permissions, audio, lifecycle and two-device sync remain
-acceptance gates.
+The build explicitly compiles and targets API 36, even when a newer SDK platform
+is installed. Physical-device startup, permissions, audio, lifecycle and
+two-device sync remain acceptance gates.
 
-On 2026-11-10, the arm64 debug APK built successfully with this toolchain. Its
+On 2026-11-10, the arm64 debug APK built successfully with Qt 6.12.0, JDK 25 and
+NDK r27c. Its
 103 packaged native libraries passed ELF 16 KiB alignment and native dependency
 inspection against the API 28 system stubs; APK ZIP alignment also passed.
 The desktop target compiled and isolated 412 x 915 previews rendered the review
@@ -122,19 +103,25 @@ and data there. The daily-use package is `org.betterflash.app`. Both builds
 disable development reset actions. For each new release, increase
 `BETTERFLASH_ANDROID_VERSION_CODE` (default 2) and build with `--release`.
 
+### Release signing
+
+BetterFlash has one release signing identity, shared by every machine that signs
+releases. [Development machines](development-machines.md) records where it is.
 Run `scripts/sign-android-release.sh --initialize` only when creating a new
-signing identity. This machine already has one. Back up the private
+signing identity, never to set up an additional machine. Back up the private
 `~/.local/share/betterflash/signing/release.p12` and its matching BetterFlash
 Android release signing password from the desktop keyring securely. Both are
 needed for future updates. Set ANDROID_SDK_ROOT and run
 `scripts/sign-android-release.sh /path/to/release/android-build-release-unsigned.apk`.
 The script verifies the signed APK and places it one level above release/.
 
+## Install and inspect on a device
+
 Once USB debugging is authorized, select the phone explicitly (especially if
 an emulator is running):
 
 ```sh
-ADB=/workspace/Android/Sdk/platform-tools/adb
+ADB="$ANDROID_SDK_ROOT/platform-tools/adb"
 "$ADB" devices -l
 # Replace SERIAL and /path/to/betterflash.apk with the selected device and build.
 "$ADB" -s SERIAL shell getprop ro.build.version.sdk
@@ -147,7 +134,8 @@ ADB=/workspace/Android/Sdk/platform-tools/adb
 "$ADB" -s SERIAL logcat --pid=PID -d
 ```
 
-A debug APK uses the development signing key. Keep it for in-place updates;
+A debug APK uses the building machine's development signing key. Keep it for
+in-place updates, including [from another machine](android-setup.md#working-from-more-than-one-machine);
 changing the signing key requires an explicit migration or uninstall, which
 removes app-private data. Never uninstall automatically to bypass an install
 error. `--release` does not configure a distribution signing key.
