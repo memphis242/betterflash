@@ -24,7 +24,7 @@ read again after its terminal is gone. [Section 9](#9-records-checks-and-trouble
 lists where each record is and what the usual failures mean.
 
 Placeholders: `flashcards.example.com` is the sync hostname, `100.x.y.z` the
-box's NetBird address, `203.0.113.10` its public IPv4, `<id>` a release id.
+box's NetBird address, `<public-ipv4>` its public IPv4, `<id>` a release id.
 This repository is public: never commit real values.
 
 ## Contents
@@ -337,14 +337,20 @@ closed, and step 8 rebuilds the host firewall and checks it.
    (step 6 has the remedies), and step 8 rebuilds the firewall and the SSH
    settings and stops with the difference if they do not take.
 
-3. **[PC]** Probe the public address. Both must **time out**:
+3. **[PC]** Probe the box's public address. Put the IPv4 that `apply` printed
+   in place of `<public-ipv4>` (`vultr-provision.sh verify` prints it again),
+   not the NetBird address. The first line must **connect** twice, which shows
+   that your network lets such probes out. The other two lines must **time out**:
 
    ```bash
-   nc -vz -w 5 203.0.113.10 22
-   nc -vz -w 5 203.0.113.10 443
+   nc -vz -w 5 github.com 22; nc -vz -w 5 github.com 443
+   nc -vz -w 5 <public-ipv4> 22
+   nc -vz -w 5 <public-ipv4> 443
    ```
 
-   "Connection refused" means a packet reached the box. Find the missing
+   A wrong address times out too, so check it before you trust the result. If
+   the first line fails, probe from another network. "Connection refused"
+   from the box means a packet reached it. Find the missing
    firewall layer before going on.
 4. **[PC]** Delete the filled-in user-data:
    `shred -u ~/.cache/bfs-deploy/user-data.yaml`.
