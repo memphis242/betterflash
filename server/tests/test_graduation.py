@@ -50,6 +50,80 @@ class GraduationTests(unittest.TestCase):
                   "reviewedAt": "2026-11-08T00:00:00Z", "due": due}
         return self.event(device, "review.add", {"review": review, "variant": variant})
 
+    def test_late_offline_miss_is_ninth_review_even_when_uploaded_first(self):
+        start = self.sync(self.pc)["cursor"]
+        daily = [self.review(self.pc, True, count) for count in range(4, 9)]
+        miss = self.review(self.phone, False, 4)
+        for hour, event in enumerate([*daily, miss]):
+            event["payload"]["readingBudgetSeconds"] = 8.0
+            event["payload"]["review"]["reviewedAt"] = f"2026-11-08T0{hour}:00:00Z"
+        self.sync(self.phone, [miss], start)
+        self.store = main.Store(self.store.path, self.store.media)
+        page = self.sync(self.pc, daily, start)
+        final = page["events"][-1]["event"]["payload"]["variant"]
+        self.assertEqual(final["reviewCount"], 9)
+        self.assertTrue(final["graduated"])
+        self.assertAlmostEqual(final["difficulty"], 0.31)
+        self.assertEqual(final["due"], "2026-11-11T05:00:00.000Z")
+        self.assertEqual(page["conflictSummary"]["open"], 0)
+        self.assertEqual(self.sync(self.pc, daily, start)["cursor"], page["cursor"])
+
+    def test_manual_merge_preserves_rated_direction_and_future_reviews(self):
+        start = self.sync(self.pc)["cursor"]
+        first = self.review(self.pc, True, 4)
+        first["payload"]["readingBudgetSeconds"] = 4
+        pc = dict(self.card, front="PC front")
+        phone = dict(self.card, back="Phone answer")
+        self.sync(self.pc, [first, self.event(self.pc, "card.upsert", {"card": pc, "variants": [self.variant]})], start)
+        page = self.sync(self.phone, [self.event(self.phone, "card.upsert", {"card": phone, "variants": [self.variant]})], start)
+        request = {"deviceId": self.phone, "cursor": page["cursor"], "events": [],
+                   "collectionId": self.store.collection_id, "conflictReview": {"status": "open", "offset": 0}}
+        view = self.store.sync(request)["conflictReview"]
+        request["conflictReview"]["decision"] = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        request["conflictReview"]["decision"].update(choice="merge-earlier", edits={"back": phone["back"]})
+        result = self.store.sync(request)
+        chosen = result["events"][-1]["event"]["payload"]
+        self.assertEqual(chosen["card"]["front"], pc["front"])
+        self.assertEqual(chosen["card"]["back"], phone["back"])
+        self.assertEqual(chosen["card"]["id"], self.card["id"])
+        self.assertEqual(chosen["variants"][0]["reviewCount"], 4)
+        self.assertEqual(chosen["freshVariantIds"], [])
+        later = self.review(self.phone, False, 4)
+        later["payload"]["review"]["reviewedAt"] = "2026-11-09T00:00:00Z"
+        final = self.sync(self.phone, [later], result["cursor"])
+        self.assertEqual(final["events"][-1]["event"]["payload"]["variant"]["reviewCount"], 5)
+
+    def test_rating_order_uses_utc_then_identity_and_corrections_replace_one_grade(self):
+        start = self.sync(self.pc)["cursor"]
+        first = self.review(self.pc, True, 4)
+        second = self.review(self.phone, False, 4)
+        for index, event in enumerate((first, second), 1):
+            event["payload"]["readingBudgetSeconds"] = 6
+            event["payload"]["review"]["id"] = str(UUID(int=index, version=4))
+        first["payload"]["review"]["reviewedAt"] = "2026-11-08T01:00:00+01:00"
+        self.sync(self.phone, [second], start)
+        page = self.sync(self.pc, [first], start)
+        final = page["events"][-1]["event"]["payload"]["variant"]
+        self.assertEqual(final["reviewCount"], 5)
+        self.assertTrue(final["graduated"])
+        self.assertAlmostEqual(final["difficulty"], 0.59)
+        prior = first["payload"]
+        correction = self.event(self.pc, "review.correct", {
+            **prior, "previousVariant": prior["variant"], "previousReview": prior["review"],
+            "review": {**prior["review"], "grade": 0, "recallFraction": 0}})
+        page = self.sync(self.pc, [correction], page["cursor"])
+        final = page["events"][-1]["event"]["payload"]["variant"]
+        self.assertEqual(final["reviewCount"], 5)
+        self.assertFalse(final["graduated"])
+        self.assertAlmostEqual(final["difficulty"], 0.82)
+        self.assertEqual(final["due"], "2026-11-08T00:10:00.000Z")
+        reset = {**self.variant, "reviewCount": 0, "stability": 1 / 144}
+        self.sync(self.pc, [self.event(self.pc, "variant.upsert", {"variant": reset, "reset": True})], page["cursor"])
+        next_grade = self.review(self.pc, True, 4)
+        next_grade["payload"]["readingBudgetSeconds"] = 6
+        result = self.sync(self.pc, [next_grade])
+        self.assertEqual(result["events"][-1]["event"]["payload"]["variant"]["reviewCount"], 1)
+
     def test_conflicting_learning_review_gets_authoritative_daily_repair(self):
         initial = self.sync(self.pc)["cursor"]
         graduation = self.review(self.pc, True, 4)

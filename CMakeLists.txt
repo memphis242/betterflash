@@ -17,7 +17,13 @@ include(cmake/LocalSpeech.cmake)
 include(GNUInstallDirs)
 
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
-add_library(betterflash_core STATIC ${CORE_SOURCES})
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/adaptive.inc"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate-scheduler.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/server/scheduler.py" "${CMAKE_CURRENT_BINARY_DIR}/adaptive.inc"
+    DEPENDS scripts/generate-scheduler.py server/scheduler.py VERBATIM)
+add_library(betterflash_core STATIC ${CORE_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/adaptive.inc")
+target_include_directories(betterflash_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 option(BETTERFLASH_DEVELOPMENT_TOOLS "Enable development-only review reset controls" OFF)
 if(BETTERFLASH_DEVELOPMENT_TOOLS)
     target_compile_definitions(betterflash_core PUBLIC BETTERFLASH_DEVELOPMENT_TOOLS)
@@ -222,7 +228,6 @@ if(BUILD_TESTING AND NOT ANDROID)
         add_test(NAME providers COMMAND provider_test)
         set_tests_properties(providers PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME sync-server COMMAND "${Python3_EXECUTABLE}" -W error::ResourceWarning
         -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/server/tests")
     set_tests_properties(sync-server PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")

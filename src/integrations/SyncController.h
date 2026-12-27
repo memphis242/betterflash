@@ -47,7 +47,7 @@ public:
     Q_INVOKABLE void clearToken();
     Q_INVOKABLE void synchronize();
     Q_INVOKABLE void reviewConflicts(const QString &status, qint64 offset);
-    Q_INVOKABLE void resolveConflict(const QString &choice);
+    Q_INVOKABLE void resolveConflict(const QString &choice, const QVariantMap &edits = {});
     Q_INVOKABLE void closeConflictReview();
     Q_INVOKABLE void cancel();
 signals:

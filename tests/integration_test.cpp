@@ -75,6 +75,7 @@ public:
                         QVariantList capabilities{QStringLiteral("independent-schedules"), QStringLiteral("hierarchy-repair")};
                         if (m_protocolVersion >= 4) capabilities.append(QStringLiteral("short-interval-schedules"));
                         if (m_protocolVersion >= 5) capabilities.append(QStringLiteral("numbered-cloze-markers"));
+                        capabilities.append(QStringLiteral("review-timeline"));
                         const QByteArray body = QJsonDocument::fromVariant(QVariantMap{
                             {QStringLiteral("collectionId"), m_collectionId},
                             {QStringLiteral("protocolVersion"), m_protocolVersion},
@@ -869,7 +870,7 @@ private slots:
         QVERIFY(state.valid);
         const QVariantMap reviewed = desktopVariant == QStringLiteral("forward") ? state.forward : state.reverse;
         const QVariantMap untouched = desktopVariant == QStringLiteral("forward") ? state.reverse : state.forward;
-        QVERIFY(reviewed.value(QStringLiteral("reviewCount")).toInt() >= 1);
+        QCOMPARE(reviewed.value(QStringLiteral("reviewCount")).toInt(), 2);
         QVERIFY(untouched.value(QStringLiteral("reviewCount")).toInt() == 0);
         QCOMPARE(state.historyCount, 2);
         for (const AppController *device : {&desktop, &phone}) {
@@ -1384,8 +1385,16 @@ private slots:
             }
         }
     }
+    void recoverOfflineCardAsCopyAndShareDecision_data() {
+        QTest::addColumn<QString>("choice");
+        QTest::newRow("keep-both") << QStringLiteral("earlier");
+        QTest::newRow("desktop") << QStringLiteral("use-earlier");
+        QTest::newRow("phone") << QStringLiteral("use-incoming");
+        QTest::newRow("manual") << QStringLiteral("merge-earlier");
+    }
     void recoverOfflineCardAsCopyAndShareDecision() {
-        AppController desktop(m_temporary.filePath("recover-desktop")),phone(m_temporary.filePath("recover-phone"));
+        QFETCH(QString,choice);
+        AppController desktop(m_temporary.filePath("recover-desktop-"+choice)),phone(m_temporary.filePath("recover-phone-"+choice));
         QVERIFY(waitIdle(desktop)); QVERIFY(waitIdle(phone));
         const QString deck=create(desktop,"Shared");
         QVERIFY(desktop.saveCard({},deck,"reverse","Original","Answer",{},1)); QVERIFY(waitIdle(desktop));
@@ -1410,19 +1419,28 @@ private slots:
         QVERIFY(view.value("earlier").toMap().value("local").toBool());
         QCOMPARE(view.value("earlier").toMap().value("record").toMap().value("front").toString(),QStringLiteral("Desktop"));
         QCOMPARE(view.value("incoming").toMap().value("record").toMap().value("front").toString(),QStringLiteral("Phone"));
-        sync.resolveConflict("earlier"); QVERIFY2(settled(),qPrintable(sync.reviewError()));
+        const bool copyRequested=choice=="earlier";
+        const QVariantMap edits=choice=="merge-earlier" ? QVariantMap{{"front","Combined"}} : QVariantMap{};
+        sync.resolveConflict(choice,edits); QVERIFY2(settled(),qPrintable(sync.reviewError()));
         QCOMPARE(total(desktop,"open"),0);
         QCOMPARE(total(desktop,"resolved"),1);
         sync.reviewConflicts("resolved",0); QVERIFY2(settled(),qPrintable(sync.reviewError()));
         const QString copyId=sync.conflictReview().value("copyId").toString();
-        QVERIFY(betterflash::model::validUuid(copyId) && copyId!=id);
-        AppController fresh(m_temporary.filePath("recover-fresh")); QVERIFY(waitIdle(fresh));
+        QCOMPARE(sync.conflictReview().value("choice").toString(),choice);
+        if (copyRequested) QVERIFY(betterflash::model::validUuid(copyId) && copyId!=id);
+        else QVERIFY(copyId.isEmpty());
+        AppController fresh(m_temporary.filePath("recover-fresh-"+choice)); QVERIFY(waitIdle(fresh));
         QVERIFY(exchangeOneEventPages(fresh));
         for (AppController *device:{&desktop,&phone,&fresh}) {
             QVERIFY(exchange(*device));
             QCOMPARE(total(*device,"open"),0); QCOMPARE(total(*device,"resolved"),1);
-            QCOMPARE(device->cards().size(),2);
-            QCOMPARE(readSnapshot(device->storagePath(),id).front,QStringLiteral("Phone"));
+            QCOMPARE(device->cards().size(),copyRequested ? 2 : 1);
+            const QString expected=choice=="use-earlier" ? "Desktop" : choice=="merge-earlier" ? "Combined" : "Phone";
+            const struct DatabaseSnapshot original=readSnapshot(device->storagePath(),id);
+            QCOMPARE(original.front,expected);
+            QVERIFY(!original.forward.isEmpty() && !original.reverse.isEmpty());
+            QCOMPARE(outboxCount(device->storagePath()),0);
+            if (!copyRequested) continue;
             const struct DatabaseSnapshot copy=readSnapshot(device->storagePath(),copyId);
             QCOMPARE(copy.front,QStringLiteral("Desktop"));
             QVERIFY(!copy.forward.isEmpty() && !copy.reverse.isEmpty());

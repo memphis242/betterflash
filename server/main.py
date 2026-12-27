@@ -103,8 +103,8 @@ PAYLOAD_KEYS = MappingProxyType({
     "deck.delete": frozenset(("id",)),
     "card.upsert": frozenset(("card", "variants", "restore", "freshVariantIds")),
     "card.delete": frozenset(("id",)),
-    "review.add": frozenset(("review", "variant", "historyOnly")),
-    "review.correct": frozenset(("review", "variant", "previousReview", "previousVariant", "historyOnly")),
+    "review.add": frozenset(("review", "variant", "historyOnly", "readingBudgetSeconds")),
+    "review.correct": frozenset(("review", "variant", "previousReview", "previousVariant", "historyOnly", "readingBudgetSeconds")),
     "variant.upsert": frozenset(("variant", "reset")),
     "history.apply": frozenset(("changes",)),
 })
@@ -533,6 +533,8 @@ def validate_payload(kind, payload):
         case "review.add" | "review.correct":
             review = payload.get("review")
             validate_review(review)
+            if "readingBudgetSeconds" in payload:
+                number(payload, "readingBudgetSeconds", 1, 180)
             if kind == "review.correct" and payload.get("historyOnly", False):
                 raise ProtocolError("INVALID_EVENT", "A review correction must include its schedule.")
             if not payload.get("historyOnly", False):
@@ -711,6 +713,9 @@ class Store:
             database.execute("CREATE INDEX IF NOT EXISTS content_conflicts_seq ON content_conflicts(seq)")
             database.execute("CREATE UNIQUE INDEX IF NOT EXISTS content_conflicts_entity_event "
                              "ON content_conflicts(seq,entity,entity_id)")
+            database.execute("CREATE TABLE IF NOT EXISTS conflict_results("
+                             "seq INTEGER NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,"
+                             "change_id TEXT NOT NULL,request_hash TEXT NOT NULL,PRIMARY KEY(seq,entity,entity_id))")
             database.execute("CREATE TABLE IF NOT EXISTS conflict_decisions("
                              "seq INTEGER NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,"
                              "choice TEXT NOT NULL,device_id TEXT NOT NULL,decided_at TEXT NOT NULL,copy_id TEXT,"
@@ -1188,6 +1193,8 @@ class Store:
         page.update(seq=row["seq"], entity=entity, id=identifier,
                     earlier=Store.conflict_version(database, row["previous_seq"], entity, identifier),
                     incoming=Store.conflict_version(database, row["seq"], entity, identifier))
+        head = database.execute("SELECT seq FROM content_heads WHERE entity=? AND entity_id=?", (entity, identifier)).fetchone()
+        page["newer"] = bool(head and head[0] > row["seq"])
         if row["choice"]:
             page.update(choice=row["choice"], decidedAt=row["decided_at"], copyId=row["copy_id"])
         return page
@@ -1217,18 +1224,63 @@ class Store:
             append("card.upsert", {"card": card, "variants": variants, "freshVariantIds": [v["id"] for v in variants]})
         return identifier, changes
 
+    def resolve_record(self, database, entity, identifier, record, timestamp):
+        """Publish a decision on the original ID, preserving compatible schedules."""
+        def change(kind, payload):
+            event = {"id": str(uuid4()), "deviceId": self.collection_id, "createdAt": timestamp,
+                     "type": kind, "payload": payload}
+            return event, validate_event(event, self.collection_id)
+
+        if record is None:
+            if entity == "deck" and (database.execute(
+                    "SELECT 1 FROM deck_parents WHERE parent_id=? AND deleted=0", (identifier,)).fetchone()
+                    or database.execute("SELECT 1 FROM card_locations WHERE deck_id=? AND deleted=0", (identifier,)).fetchone()):
+                raise ProtocolError("CONFLICT_CHANGED", "Move the remaining cards and subdecks before selecting deletion.", 409)
+            return [change(entity + ".delete", {"id": identifier})]
+        parent = record.get("parentId", "") if entity == "deck" else record["deckId"]
+        missing = parent and not database.execute(
+            "SELECT 1 FROM deck_parents WHERE deck_id=? AND deleted=0", (parent,)).fetchone()
+        if entity == "deck":
+            if missing:
+                record = dict(record, parentId="")
+            elif parent and self.deck_would_cycle(database, identifier, parent):
+                raise ProtocolError("INVALID_DECISION", "This move would make a deck its own ancestor. Choose a different parent.")
+            return [change("deck.upsert", {"deck": record, "restore": True})]
+        changes = []
+        if missing:
+            record = dict(record, deckId=str(uuid4()))
+            changes.append(change("deck.upsert", {"deck": {"id": record["deckId"], "name": "Recovered cards",
+                                                           "description": "", "createdAt": timestamp}}))
+        variants, fresh = [], []
+        for key in card_keys(record):
+            variant_id = str(uuid5(UUID(identifier), key))
+            row = database.execute("SELECT variant_json FROM graduation_heads WHERE variant_id=?", (variant_id,)).fetchone()
+            if row:
+                variants.append(json.loads(row[0]))
+            else:
+                variants.append({"id": variant_id, "cardId": identifier, "key": key, "due": timestamp,
+                                 "reviewCount": 0, "stability": MIN_STABILITY_DAYS, "difficulty": 0.5, "graduated": False})
+                fresh.append(variant_id)
+        changes.append(change("card.upsert", {"card": record, "variants": variants,
+                                              "freshVariantIds": fresh, "restore": True}))
+        return changes
+
     def decide_conflict(self, database, decision, device, cursor, latest):
-        if (not isinstance(decision, dict) or set(decision) != {"seq", "entity", "id", "choice", "cursor"}
+        if (not isinstance(decision, dict) or set(decision) - {"edits"} != {"seq", "entity", "id", "choice", "cursor"}
                 or type(decision["seq"]) is not int or not 0 < decision["seq"] <= 9007199254740991
                 or type(decision["cursor"]) is not int or not 0 <= decision["cursor"] <= 9007199254740991
                 or decision["entity"] not in ("card", "deck") or not valid_uuid(decision["id"])
-                or decision["choice"] not in ("keep", "earlier", "incoming")):
+                or decision["choice"] not in ("keep", "earlier", "incoming", "use-earlier", "use-incoming",
+                                               "merge-earlier", "merge-incoming")
+                or ("edits" in decision) != decision["choice"].startswith("merge-")):
             raise ProtocolError("INVALID_DECISION", "Choose a valid conflict and recovery action.")
         key = (decision["seq"], decision["entity"], decision["id"])
         choice = decision["choice"]
+        digest = hashlib.sha256(json.dumps(decision, sort_keys=True).encode()).hexdigest()
         existing = database.execute("SELECT choice,device_id FROM conflict_decisions WHERE seq=? AND entity=? AND entity_id=?", key).fetchone()
         if existing is not None:
-            if tuple(existing) == (choice, device):
+            result = database.execute("SELECT request_hash FROM conflict_results WHERE seq=? AND entity=? AND entity_id=?", key).fetchone()
+            if tuple(existing) == (choice, device) and (not result or result[0] == digest):
                 return []
             raise ProtocolError("CONFLICT_CHANGED", "Another device resolved this conflict. Refresh the list.", 409)
         row = database.execute("SELECT previous_seq FROM content_conflicts WHERE seq=? AND entity=? AND entity_id=? "
@@ -1237,7 +1289,20 @@ class Store:
             raise ProtocolError("CONFLICT_CHANGED", "Sync and reopen the conflict before deciding.", 409)
         timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         copy_id, changes = None, []
-        if choice != "keep":
+        if choice.startswith(("use-", "merge-")):
+            source = row[0] if choice.endswith("-earlier") else key[0]
+            record = self.conflict_version(database, source, key[1], key[2])["record"]
+            if "edits" in decision:
+                edits = decision["edits"]
+                allowed = {"front", "back", "tags", "pointCount"} if key[1] == "card" else {"name", "description"}
+                if record is None or not isinstance(edits, dict) or not edits or not edits.keys() <= allowed:
+                    raise ProtocolError("INVALID_DECISION", "Edit the text of a saved version and try again.")
+                record = dict(record, **edits)
+                if key[1] == "card":
+                    record["modifiedAt"] = timestamp
+            changes = self.resolve_record(database, key[1], key[2], record, timestamp)
+            database.execute("INSERT INTO conflict_results VALUES(?,?,?,?,?)", (*key, changes[-1][0]["id"], digest))
+        elif choice != "keep":
             version = self.conflict_version(database, row[0] if choice == "earlier" else key[0], key[1], key[2])
             if version["record"] is None:
                 raise ProtocolError("INVALID_DECISION", "A deletion cannot be copied. Choose a saved version.")
@@ -1260,6 +1325,8 @@ class Store:
             raise ProtocolError("INVALID_REQUEST", "This device identifier is reserved for the server's own events.")
         if len(events) > EVENT_LIMIT:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
+        if "reviewTimeline" in body and type(body["reviewTimeline"]) is not bool:
+            raise ProtocolError("INVALID_REQUEST", "Review timeline support must be a boolean.")
         review = body.get("conflictReview", {})
         if "conflictReview" in body and (
                 not collection_id or not isinstance(review, dict) or not review.keys() <= {"status", "offset", "decision"}
@@ -1325,7 +1392,7 @@ class Store:
                             self.append_repairs(database, event, corrections)
                         for card_id in rejected_cards:
                             self.append_card_deletion(database, event, card_id)
-                        graduation_repair, _ = phase.consume(event, event_seq)
+                        graduation_repair = phase.apply_change(event, event_seq, body.get("reviewTimeline") is True)
                         if graduation_repair:
                             phase.append_repair(event, graduation_repair)
                     if event["id"] in batch_event_ids and event["id"] not in accepted:
@@ -1596,7 +1663,7 @@ class Handler(BaseHTTPRequestHandler):
             store = self.authorized(body=body)
             if store is not None:
                 self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
-                                     "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery"]}, body=body)
+                                     "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place"]}, body=body)
             return
         match = MEDIA_RE.fullmatch(path)
         if not match:

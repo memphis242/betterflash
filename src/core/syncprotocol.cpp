@@ -156,6 +156,13 @@ bool validateEventImpl(const QVariantMap &event, QString &detail)
             || payload.value("restoreDependency").metaType().id() != QMetaType::Bool)) {
         detail="A restore dependency must be a boolean on an explicit deck restore."; return false;
     }
+    if (payload.contains("readingBudgetSeconds")) {
+        const QJsonValue budget=QJsonValue::fromVariant(payload.value("readingBudgetSeconds"));
+        if ((type!="review.add" && type!="review.correct") || !budget.isDouble()
+            || budget.toDouble()<1 || budget.toDouble()>180) {
+            detail="A review reading allowance must be between 1 and 180 seconds."; return false;
+        }
+    }
     if (payload.contains("resolvedEventId")
         && (type != QStringLiteral("deck.upsert")
             || payload.value("resolvedEventId").metaType().id() != QMetaType::QString

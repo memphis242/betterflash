@@ -97,6 +97,34 @@ class ConflictTests(unittest.TestCase):
                                 "cursor": cursor, "events": [],
                                 "conflictReview": {"status": status, "offset": offset, **extra}})
 
+    def test_resolution_writes_one_shared_version_and_guards_retries(self):
+        for choice in ("use-earlier", "use-incoming", "merge-earlier"):
+            with self.subTest(choice=choice):
+                deck = self.deck()
+                start = self.sync([])["cursor"]
+                self.sync([self.event("deck.upsert", {"deck": deck})], start)
+                other = str(uuid4())
+                incoming = dict(deck, name="Phone")
+                self.sync([self.event("deck.upsert", {"deck": incoming}, other)], start, other)
+                page = self.review(start + 2)["conflictReview"]
+                decision = {key: page[key] for key in ("seq", "id", "entity", "cursor")}
+                decision["choice"] = choice
+                expected = incoming if choice == "use-incoming" else deck
+                if choice == "merge-earlier":
+                    decision["edits"] = {"name": "Combined"}
+                    expected = dict(deck, name="Combined")
+                    with self.assertRaises(main.ProtocolError):
+                        self.review(start + 2, decision={**decision, "edits": {"id": str(uuid4())}})
+                result = self.review(start + 2, decision=decision)
+                self.assertEqual(self.review(start + 2, decision=decision), result)
+                self.assertEqual(result["conflictSummary"]["open"], 0)
+                changes = self.sync([], start + 2, other)["events"]
+                self.assertEqual(len(changes), 1)
+                self.assertEqual(changes[0]["event"]["payload"]["deck"], expected)
+                if choice == "merge-earlier":
+                    with self.assertRaises(main.ProtocolError):
+                        self.review(start + 2, decision={**decision, "edits": {"name": "Different"}})
+
     def test_recovery_is_shared_idempotent_and_bound_to_the_preview(self):
         deck = self.deck()
         first = self.event("deck.upsert", {"deck": deck})

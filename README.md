@@ -44,7 +44,7 @@ Electron or a browser engine.
 Install the desktop prerequisites:
 
 ```sh
-sudo dnf install cmake ninja-build gcc-c++ \
+sudo dnf install cmake ninja-build gcc-c++ python3 \
   qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel \
   qt6-qtmultimedia-devel qt6-qtspeech-devel
 ```
@@ -59,9 +59,8 @@ Build and launch from this checkout:
 The first build downloads pinned native dependencies, including math/code
 rendering libraries, llama.cpp, ONNX Runtime and the desktop Whisper helper.
 Qt 6.9 or later is required for the styled text-editing context menus; a
-C++23-capable compiler is also required. The build places generated files under
-`/workspace`
-by default. Set `BETTERFLASH_BUILD_DIR` to choose another build directory.
+C++23-capable compiler and Python 3.10 or later are required to build the
+shared scheduler. The build places generated files under `/workspace` by default. Set `BETTERFLASH_BUILD_DIR` to choose another build directory.
 The run script updates the selected build before launching, which avoids
 accidentally running an older executable. The optional launcher integration is:
 

@@ -110,8 +110,10 @@ bool validReview(const QVariantMap &response, const QVariantMap &request) {
     }
     if (status=="resolved") {
         const QString choice=page.value("choice").toString();
-        if (choice!="keep" && choice!="earlier" && choice!="incoming") return false;
-        if (choice!="keep" && !betterflash::model::validUuid(page.value("copyId").toString())) return false;
+        const bool copy=choice=="earlier" || choice=="incoming";
+        if (!copy && choice!="keep" && choice!="use-earlier" && choice!="use-incoming"
+            && choice!="merge-earlier" && choice!="merge-incoming") return false;
+        if (copy && !betterflash::model::validUuid(page.value("copyId").toString())) return false;
         if (!betterflash::model::utcInstant(page.value("decidedAt").toString())) return false;
     }
     return true;
@@ -373,11 +375,16 @@ void SyncController::reviewConflicts(const QString &status, const qint64 offset)
     m_reviewRequest={{"status",status},{"offset",offset}};
     synchronize();
 }
-void SyncController::resolveConflict(const QString &choice) {
+void SyncController::resolveConflict(const QString &choice, const QVariantMap &edits) {
     if (m_busy || m_review.value("status")!="open" || !m_review.contains("seq")) return;
-    if (choice!="keep" && ((choice!="earlier" && choice!="incoming")
-        || m_review.value(choice).toMap().value("record").toMap().isEmpty())) return;
+    const bool merge=choice=="merge-earlier" || choice=="merge-incoming";
+    const bool copy=choice=="earlier" || choice=="incoming";
+    if (!merge && !copy && choice!="keep" && choice!="use-earlier" && choice!="use-incoming") return;
+    if (merge==edits.isEmpty()) return;
+    const QString side=choice.section('-',-1);
+    if ((merge || copy) && m_review.value(side).toMap().value("record").toMap().isEmpty()) return;
     QVariantMap decision{{"choice",choice}};
+    if (merge) decision.insert("edits",edits);
     for (const QString &key:{QStringLiteral("seq"),QStringLiteral("id"),QStringLiteral("entity"),QStringLiteral("cursor")})
         decision.insert(key,m_review.value(key));
     m_reviewRequest={{"status","open"},{"offset",m_review.value("offset")},{"decision",decision}};
@@ -474,11 +481,13 @@ void SyncController::identifyCollection() {
         for (const QString &required : {QStringLiteral("independent-schedules"),
                                         QStringLiteral("hierarchy-repair"),
                                         QStringLiteral("short-interval-schedules"),
-                                        QStringLiteral("numbered-cloze-markers")}) {
+                                        QStringLiteral("numbered-cloze-markers"), QStringLiteral("review-timeline")}) {
             if (!capabilities.contains(required)) missingCapabilities.append(required);
         }
         if (!m_reviewRequest.isEmpty() && !capabilities.contains("conflict-recovery"))
             missingCapabilities.append("conflict-recovery");
+        if (!m_reviewRequest.isEmpty() && !capabilities.contains("resolve-in-place"))
+            missingCapabilities.append("resolve-in-place");
         if (advertisedProtocol.value_or(0) != 5 || !missingCapabilities.isEmpty()) {
             const QString protocolText = advertisedProtocol
                 ? QString::number(*advertisedProtocol) : QStringLiteral("missing or invalid");
@@ -541,6 +550,7 @@ void SyncController::postBatch() {
     QNetworkRequest networkRequest = request(QUrl(m_endpoint));
     networkRequest.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QVariantMap outgoing = m_batch;
+    outgoing.insert("reviewTimeline",true);
     outgoing.remove(QStringLiteral("requestId"));
     outgoing.remove(QStringLiteral("hasMoreLocal"));
     outgoing.remove(QStringLiteral("syncNotices"));

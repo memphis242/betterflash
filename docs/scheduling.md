@@ -174,13 +174,20 @@ graduation field use the same rule. Their next grade uses daily scheduling;
 they cannot be mistaken for directions still learning. Unreviewed directions
 enter the 10-minute step after their first grade. A learning schedule between
 short steps is treated as the next allowed step before applying a grade.
-Conflicting offline learning reviews cannot reverse graduation. The server
-retains the graduated schedule and greatest observed review count, preserves
-both review records, and reports the affected card in retained sync notices.
-Explicit reset, fresh direction creation, and applicable undo or rating
-correction operations can deliberately restore a learning state.
-Portable backup version 6 and sync protocol 4 support short intervals. Upgrade
-the server and every device together; older clients cannot read these schedules.
+
+## Shared scheduling across devices
+
+[Adaptive v1](../server/scheduler.py) defines the arithmetic once. The server
+calls it directly. The desktop and Android builds use a host Python interpreter
+(3.10 or later) to [generate native C++](../scripts/generate-scheduler.py)
+in the build directory. Neither app needs Python on the device.
+
+Every saved rating includes the reading allowance for the prompt as shown.
+[Sync](sync.md#reviews-made-on-multiple-devices) replays independent ratings
+in review-time order. If a PC graduates a direction and the phone records a
+later miss offline, the miss counts as the next daily review, even if the phone
+uploaded first. Changing an earlier rating can change graduation and all later
+intervals. Resetting a direction starts a separate schedule generation.
 
 ## Deferral and postponement
 

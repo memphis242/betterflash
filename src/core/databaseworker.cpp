@@ -2674,7 +2674,8 @@ void DatabaseWorker::gradeCard(int grade,double recall,double seconds,const QStr
     const QString due=QDateTime::fromString(reviewedAt,Qt::ISODateWithMs).addSecs(result.interval.count()).toString(Qt::ISODateWithMs);
     const struct model::Variant schedule{old->id,old->cardId,old->key,due,baseline.reviewCount+1,result.stability,result.difficulty,result.graduated};
     const struct model::Review record{correction?previous.savedReview.id:model::uuid(),old->cardId,old->id,correction?previous.savedReview.deckName:sourceDeck->name,grade,recall,effectiveSeconds,reviewedAt,due,correction?previous.savedReview.sessionId:m_sessionId,correction?previous.savedReview.sessionDeckName:m_sessionDeckName,correction?previous.savedReview.sessionStartedAt:m_sessionStartedAt};
-    QVariantMap payload{{"review",model::toMap(record)},{"variant",model::toMap(schedule)}};
+    QVariantMap payload{{"review",model::toMap(record)},{"variant",model::toMap(schedule)},
+                        {"readingBudgetSeconds",previous.readingBudget}};
     if (correction) {payload.insert("previousReview",model::toMap(previous.savedReview));payload.insert("previousVariant",model::toMap(previous.savedSchedule));}
     bool stale=false;
     if (!mutate([&]{

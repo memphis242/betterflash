@@ -50,14 +50,26 @@ and automatic schedule repairs. Deck hierarchy repairs have their own notice.
 Totals survive restart and remain available offline. Opening a version or
 browsing resolution history syncs the device and requires the connection.
 
-- **Earlier** and **Incoming** show the versions at the conflict, ordered by
-  the master ledger. Subsequent edits may have changed the live record.
-- **Keep current** closes this conflict for the account without editing data.
-- **Recover copy** creates a separate record from the selected saved version.
-  A card retains its text, tags, images and recordings, with fresh schedules
-  and no copied reviews. It goes into its original deck when that deck exists,
-  or a new Recovered cards deck otherwise. A deck copy is a top-level folder
-  with the selected metadata. It does not duplicate descendants.
+- Tabs identify the device that made each change. **This device** means
+  the device you're using. Other devices show a short device ID. The
+  timestamps identify the saved versions, even on a third device.
+- **Use version** applies the selected version to the original ID on every
+  device. Compatible card directions keep their schedules and review history.
+  Choosing a deletion removes the record. A deck with live children must be
+  emptied before selecting deletion. Restoring a card whose deck is gone
+  puts it in a new Recovered cards deck. A missing parent puts a restored
+  deck at the top level.
+- **Merge manually** starts with the selected version. Edit the front, back
+  and tags or the deck name and description. Switch between **Compare** and
+  **Draft** to consult either version. Other fields come from the starting
+  version. No content fields are merged automatically.
+- **Keep both** keeps the incoming version on the original ID and creates
+  a separate copy of the earlier version across devices. A card copy starts
+  fresh schedules with no copied reviews. A deck copy includes only the
+  folder's metadata. When a version is a deletion or there have been newer
+  writes, **Recover copy** copies the selected saved version instead.
+- If newer changes exist, **Keep latest changes** closes the conflict without
+  rewriting the record. Selecting a historical version can replace those changes.
 - Confirm the decision, then sync the other devices. **Resolution history**
   shows the original versions and the decision. Marking notices read only
   clears this device's unread indicators.
@@ -254,7 +266,7 @@ uploads before it takes the account's write lock. Each account remembers its
 
 Upgrade the server and every synced device together to protocol 5. Clients send
 `X-BetterFlash-Protocol: 5`; the server rejects older clients with HTTP 426.
-New clients require `/v1/info` to advertise `independent-schedules`,
+New clients require `/v1/info` to advertise `review-timeline`, `independent-schedules`,
 `hierarchy-repair`, `short-interval-schedules`, and `numbered-cloze-markers`. Mixing old
 clients could overwrite review schedules with stale card snapshots.
 Media uploads require `X-BetterFlash-Collection` to match the identity obtained
@@ -297,11 +309,14 @@ A deletion has a null record. Media references remain ordinary content,
 and previews display plain text without fetching arbitrary URLs.
 
 An open review can submit a `decision` containing its preview's `seq`,
-`entity`, `id`, `cursor` and a `choice` of `keep`, `earlier` or `incoming`.
-The last two choose which version to copy. The request must have an empty
+`entity`, `id`, `cursor` and a `choice`. Servers advertising `resolve-in-place`
+accept `use-earlier` or `use-incoming` to apply a version, and `merge-earlier`
+or `merge-incoming` with an `edits` object for manual changes to the selected
+base. Plain `earlier` and `incoming` copy that version. The `keep` choice
+leaves live content unchanged. The request must have an empty
 upload batch. The server checks the preview position and accepts one
 decision per conflict. It appends a row to `conflict_decisions` and any
-required copy changes to the master ledger in the same transaction. Keep
+required content changes to the master ledger in the same transaction. Keep
 decisions have no content changes. Other devices receive the updated totals
 even when their download cursor is already current. Include the complete
 account database in backups so the decisions and ledger stay together.
@@ -358,9 +373,9 @@ Corrections cannot use `historyOnly`. A local correction requires the stored
 review and variant to match the session's last saved result. Remote corrections
 wait for pending writes and dependencies. Corrections to the same review follow
 server event order while keeping its identity, timestamp, and response duration.
-If an independent review has advanced the schedule, the historical rating is
-corrected but that newer schedule is preserved, with `SYNC_REVIEW_CONFLICT`
-reported. The cursor still advances so later sync pages can continue.
+The server replays later ratings in the same schedule generation after a
+correction. A device can report a local schedule ownership change while
+applying a correction. The authoritative schedule follows in the ledger.
 
 Install a client and server version supporting `review.correct` on every synced
 device before using corrections; older clients reject the new event type.
@@ -459,26 +474,29 @@ snapshot would overwrite progress, the server appends an authoritative
 schedule repair and a conflict notice in the same transaction. This applies
 to new uploads. Historical changes are preserved as recorded.
 
-The client retains each review in history. Rating corrections update the same
-history entry; correction events remain in the master ledger. Concurrent
-reviews preserve both records. Existing review-count and server-order guards
-choose the retained schedule; this is not a mathematical replay combining two
-offline learning sessions. A review correction cannot rewind a schedule owned
-by a subsequent review. Conflicts can require ending an active review session
-before grading that card again.
+### Reviews made on multiple devices
 
-Graduation from short learning steps is explicit schedule state. A concurrent
-offline learning review or postponement cannot replace a graduated daily
-schedule with a short interval. The server projects schedule ownership and
-appends an authoritative `variant.upsert` repair in the same transaction as the
-conflicting event. It retains the graduated schedule with the greatest observed
-review count and reports the affected card through the durable conflict notice
-mechanism. Both original events and all review records remain available. The
-repair is an ordinary schedule barrier, so author echoes, paged downloads, and
-fresh replay agree. Explicit resets, fresh variants, history compensation, and
-applicable owner corrections can intentionally restore a learning state.
-Projection initialization repairs final unresolved historical conflicts without
-overriding a later reset, deletion, or restoration.
+Each card direction or numbered cloze has one timeline across devices.
+The server sorts ratings by UTC `reviewedAt` at millisecond precision and then
+by review ID for ties. A device clock error can affect that order. The review
+time anchors the due date. One rating correction replaces the original grade
+at its original position. It does not count as another review.
+
+The server saves the schedule at the start of the timeline and the result
+after each rating. Late arrivals and corrections replay the affected suffix
+with the [shared scheduler](scheduling.md). The original change objects stay
+in the master ledger. If the submitted schedule differs, a server-authored
+`variant.upsert` publishes the result for all clients, including fresh replay.
+Ordinary rating reconciliation does not create a content conflict. Explicit
+resets, removed directions and schedule replacements from undo or restore
+start a new timeline. Imported history-only reviews never advance it.
+
+New reviews carry `readingBudgetSeconds`. Clients send `reviewTimeline: true`
+on sync so pending ratings saved before this field existed use the scheduler's
+12-second default. Existing server schedules serve as the initial baseline.
+Older clients without timeline support may use legacy graduation guards.
+Upgrade all devices before the first sync.
+
 Reset intent is never inferred solely from a zero review count: postponing a
 never-reviewed direction has that count too. Historical protocol-3 ledger entries
 without reset or graduation fields retain their original full-schedule reset

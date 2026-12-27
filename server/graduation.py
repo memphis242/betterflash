@@ -1,12 +1,15 @@
-"""Project review phases and preserve graduation across concurrent reviews."""
+"""Replay dated ratings and project the current schedule of each card direction."""
 
+from datetime import datetime, timedelta
 import json
 from uuid import uuid4
 
 
 if __package__:
+    from .scheduler import schedule
     from .storage import append_master_change
 else:
+    from scheduler import schedule
     from storage import append_master_change
 
 
@@ -23,6 +26,12 @@ class GraduationProjection:
         self.known_cards = set()
 
     def initialize(self):
+        self.database.execute("CREATE TABLE IF NOT EXISTS rating_base(variant_id TEXT PRIMARY KEY,variant_json TEXT NOT NULL)")
+        self.database.execute("CREATE TABLE IF NOT EXISTS ratings("
+                              "variant_id TEXT NOT NULL,reviewed_at TEXT NOT NULL,review_id TEXT PRIMARY KEY,"
+                              "grade INTEGER NOT NULL,recall REAL NOT NULL,latency REAL NOT NULL,"
+                              "allowance REAL NOT NULL,result TEXT)")
+        self.database.execute("CREATE INDEX IF NOT EXISTS rating_order ON ratings(variant_id,reviewed_at,review_id)")
         self.database.execute("CREATE TABLE IF NOT EXISTS graduation_heads("
                               "variant_id TEXT PRIMARY KEY,card_id TEXT NOT NULL,variant_json TEXT NOT NULL,"
                               "owner_id TEXT NOT NULL,seq INTEGER NOT NULL,event_id TEXT NOT NULL)")
@@ -74,6 +83,80 @@ class GraduationProjection:
             if self.replay:
                 self.deleted_cards.add(card_id)
                 self.known_cards.discard(card_id)
+
+    def apply_change(self, event, seq, timeline=False):
+        """Project dated ratings within the current incarnation of each direction."""
+        payload = event["payload"]
+        kind = event["type"]
+        if kind in ("review.add", "review.correct") and not payload.get("historyOnly"):
+            identifier = payload["variant"]["id"]
+            current = self.head(identifier)
+            if current and not self.deleted(payload["variant"]["cardId"]) and (
+                    timeline or "readingBudgetSeconds" in payload or self.database.execute(
+                        "SELECT 1 FROM rating_base WHERE variant_id=?", (identifier,)).fetchone()):
+                self.rate(event, seq, current)
+                return None
+        repair, barriers = self.consume(event, seq)
+        if kind != "variant.upsert" or payload.get("reset", True):
+            self.database.executemany("DELETE FROM rating_base WHERE variant_id=?", ((key,) for key in barriers))
+            self.database.executemany("DELETE FROM ratings WHERE variant_id=?", ((key,) for key in barriers))
+        return repair
+
+    def rate(self, event, seq, current):
+        payload = event["payload"]
+        review = payload["review"]
+        identifier = review["variantId"]
+        when = self.instant(review["reviewedAt"]).isoformat(timespec="milliseconds")
+        key = (identifier, when, review["id"])
+        existing = self.database.execute("SELECT variant_id,reviewed_at,latency FROM ratings WHERE review_id=?",
+                                         (review["id"],)).fetchone()
+        if event["type"] == "review.correct":
+            if not existing:
+                # The corrected grade belongs to a closed schedule generation.
+                return
+            if tuple(existing[:2]) != key[:2] or existing["latency"] != review["responseSeconds"]:
+                raise self.protocol_error("INVALID_EVENT", "A rating correction cannot change its time, duration or direction.")
+            self.database.execute("UPDATE ratings SET grade=?,recall=? WHERE review_id=?",
+                                  (review["grade"], review["recallFraction"], review["id"]))
+        else:
+            if existing:
+                raise self.protocol_error("INVALID_EVENT", "This review identifier already has a rating.")
+            self.database.execute("INSERT OR IGNORE INTO rating_base VALUES(?,?)",
+                                  (identifier, json.dumps(current["variant"])))
+            self.database.execute("INSERT INTO ratings VALUES(?,?,?,?,?,?,?,NULL)",
+                                  (*key, review["grade"], review["recallFraction"], review["responseSeconds"],
+                                   payload.get("readingBudgetSeconds", 12.0)))
+        # Only a late review or correction requires replaying a suffix.
+        prior = self.database.execute(
+            "SELECT result FROM ratings WHERE variant_id=? AND (reviewed_at,review_id)<(?,?) "
+            "ORDER BY reviewed_at DESC,review_id DESC LIMIT 1", key).fetchone()
+        if not prior:
+            prior = self.database.execute("SELECT variant_json FROM rating_base WHERE variant_id=?", (identifier,)).fetchone()
+        if not prior or not prior[0]:
+            raise self.protocol_error("STORAGE_ERROR", "The review baseline is missing. Restore the account backup.", 500)
+        variant = json.loads(prior[0])
+        owner = ""
+        for row in self.database.execute(
+                "SELECT * FROM ratings WHERE variant_id=? AND (reviewed_at,review_id)>=(?,?) "
+                "ORDER BY reviewed_at,review_id", key):
+            stability, difficulty, seconds, graduated = schedule(
+                variant["stability"], variant["difficulty"], row["grade"], row["recall"], row["latency"],
+                variant["reviewCount"], self.is_graduated(variant), row["allowance"])
+            try:
+                due = datetime.fromisoformat(row["reviewed_at"]) + timedelta(seconds=seconds)
+            except OverflowError as error:
+                raise self.protocol_error("INVALID_EVENT", "The calculated review date is outside the supported range.") from error
+            variant.update(stability=stability, difficulty=difficulty, reviewCount=variant["reviewCount"] + 1,
+                           graduated=graduated, due=due.isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+            owner = row["review_id"]
+            self.database.execute("UPDATE ratings SET result=? WHERE review_id=?", (json.dumps(variant), owner))
+        assert owner
+        if not self.same_variant(variant, payload["variant"]) or event["type"] == "review.correct":
+            change = {"id": str(uuid4()), "deviceId": self.collection_id, "type": "variant.upsert",
+                      "createdAt": event["createdAt"], "payload": {"variant": variant}}
+            seq = append_master_change(self.database, change, self.validate_event(change, self.collection_id))
+            event = change
+        self.store(variant, owner, seq, event["id"])
 
     def consume(self, event, seq):
         """Apply an ordered event; return a repair and explicit barrier identifiers."""
