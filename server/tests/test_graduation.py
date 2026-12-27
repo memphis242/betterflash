@@ -50,6 +50,40 @@ class GraduationTests(unittest.TestCase):
                   "reviewedAt": "2026-11-08T00:00:00Z", "due": due}
         return self.event(device, "review.add", {"review": review, "variant": variant})
 
+    def test_clock_offset_orders_ratings_and_stays_fixed_across_retries_and_corrections(self):
+        start = self.sync(self.pc)["cursor"]
+        desktop = self.review(self.pc, True, 4)
+        phone = self.review(self.phone, False, 4)
+        for event in (desktop, phone):
+            event["payload"]["readingBudgetSeconds"] = 6
+        phone["payload"]["review"]["reviewedAt"] = "2026-11-07T23:57:00Z"
+        request = {"deviceId": self.phone, "cursor": start, "events": [phone], "reviewClockOffsetMs": 300000}
+        self.store.sync(request)
+        self.store = main.Store(self.store.path, self.store.media)
+        self.store.sync({**request, "reviewClockOffsetMs": -60000})
+        page = self.sync(self.pc, [desktop], start)
+        final = page["events"][-1]["event"]["payload"]["variant"]
+        self.assertTrue(final["graduated"])
+        self.assertEqual(final["reviewCount"], 5)
+        self.assertEqual(final["due"], "2026-11-09T00:02:00.000Z")
+        prior = phone["payload"]
+        self.assertEqual(page["events"][0]["event"], phone)
+        correction = self.event(self.phone, "review.correct", {
+            **prior, "previousVariant": prior["variant"], "previousReview": prior["review"],
+            "review": {**prior["review"], "grade": 2, "recallFraction": 1}})
+        page = self.store.sync({**request, "cursor": page["cursor"], "events": [correction], "reviewClockOffsetMs": 0})
+        final = page["events"][-1]["event"]["payload"]["variant"]
+        self.assertEqual(final["due"], "2026-11-09T00:02:00.000Z")
+        self.assertEqual(final["reviewCount"], 5)
+        self.assertAlmostEqual(final["difficulty"], 0.42)
+
+    def test_unusable_clock_offsets_reject_the_batch(self):
+        for offset in (False, "60000", 1.5, -86400001, 86400001):
+            with self.subTest(offset=offset), self.assertRaises(main.ProtocolError):
+                self.store.sync({"deviceId": self.pc, "cursor": 2, "events": [self.review(self.pc, True, 4)],
+                                 "reviewClockOffsetMs": offset})
+        self.assertEqual(self.sync(self.pc)["cursor"], 2)
+
     def test_late_offline_miss_is_ninth_review_even_when_uploaded_first(self):
         start = self.sync(self.pc)["cursor"]
         daily = [self.review(self.pc, True, count) for count in range(4, 9)]

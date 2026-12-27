@@ -30,7 +30,9 @@ class GraduationProjection:
         self.database.execute("CREATE TABLE IF NOT EXISTS ratings("
                               "variant_id TEXT NOT NULL,reviewed_at TEXT NOT NULL,review_id TEXT PRIMARY KEY,"
                               "grade INTEGER NOT NULL,recall REAL NOT NULL,latency REAL NOT NULL,"
-                              "allowance REAL NOT NULL,result TEXT)")
+                              "allowance REAL NOT NULL,result TEXT,offset_ms INTEGER NOT NULL DEFAULT 0)")
+        if not any(row[1] == "offset_ms" for row in self.database.execute("PRAGMA table_info(ratings)")):
+            self.database.execute("ALTER TABLE ratings ADD COLUMN offset_ms INTEGER NOT NULL DEFAULT 0")
         self.database.execute("CREATE INDEX IF NOT EXISTS rating_order ON ratings(variant_id,reviewed_at,review_id)")
         self.database.execute("CREATE TABLE IF NOT EXISTS graduation_heads("
                               "variant_id TEXT PRIMARY KEY,card_id TEXT NOT NULL,variant_json TEXT NOT NULL,"
@@ -84,7 +86,7 @@ class GraduationProjection:
                 self.deleted_cards.add(card_id)
                 self.known_cards.discard(card_id)
 
-    def apply_change(self, event, seq, timeline=False):
+    def apply_change(self, event, seq, timeline=False, clock_offset_ms=0):
         """Project dated ratings within the current incarnation of each direction."""
         payload = event["payload"]
         kind = event["type"]
@@ -94,7 +96,7 @@ class GraduationProjection:
             if current and not self.deleted(payload["variant"]["cardId"]) and (
                     timeline or "readingBudgetSeconds" in payload or self.database.execute(
                         "SELECT 1 FROM rating_base WHERE variant_id=?", (identifier,)).fetchone()):
-                self.rate(event, seq, current)
+                self.rate(event, seq, current, clock_offset_ms)
                 return None
         repair, barriers = self.consume(event, seq)
         if kind != "variant.upsert" or payload.get("reset", True):
@@ -102,14 +104,19 @@ class GraduationProjection:
             self.database.executemany("DELETE FROM ratings WHERE variant_id=?", ((key,) for key in barriers))
         return repair
 
-    def rate(self, event, seq, current):
+    def rate(self, event, seq, current, clock_offset_ms):
         payload = event["payload"]
         review = payload["review"]
         identifier = review["variantId"]
-        when = self.instant(review["reviewedAt"]).isoformat(timespec="milliseconds")
-        key = (identifier, when, review["id"])
-        existing = self.database.execute("SELECT variant_id,reviewed_at,latency FROM ratings WHERE review_id=?",
+        existing = self.database.execute("SELECT variant_id,reviewed_at,latency,offset_ms FROM ratings WHERE review_id=?",
                                          (review["id"],)).fetchone()
+        # A correction keeps the clock estimate from the original rating's first admission.
+        offset = existing["offset_ms"] if existing else clock_offset_ms
+        try:
+            effective = self.instant(review["reviewedAt"]) + timedelta(milliseconds=offset)
+        except OverflowError as error:
+            raise self.protocol_error("INVALID_EVENT", "Clock adjustment puts the review outside the supported dates.") from error
+        key = (identifier, effective.isoformat(timespec="milliseconds"), review["id"])
         if event["type"] == "review.correct":
             if not existing:
                 # The corrected grade belongs to a closed schedule generation.
@@ -123,9 +130,10 @@ class GraduationProjection:
                 raise self.protocol_error("INVALID_EVENT", "This review identifier already has a rating.")
             self.database.execute("INSERT OR IGNORE INTO rating_base VALUES(?,?)",
                                   (identifier, json.dumps(current["variant"])))
-            self.database.execute("INSERT INTO ratings VALUES(?,?,?,?,?,?,?,NULL)",
+            self.database.execute("INSERT INTO ratings(variant_id,reviewed_at,review_id,grade,recall,latency,allowance,offset_ms) "
+                                  "VALUES(?,?,?,?,?,?,?,?)",
                                   (*key, review["grade"], review["recallFraction"], review["responseSeconds"],
-                                   payload.get("readingBudgetSeconds", 12.0)))
+                                   payload.get("readingBudgetSeconds", 12.0), offset))
         # Only a late review or correction requires replaying a suffix.
         prior = self.database.execute(
             "SELECT result FROM ratings WHERE variant_id=? AND (reviewed_at,review_id)<(?,?) "

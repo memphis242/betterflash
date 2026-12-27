@@ -103,6 +103,7 @@ private:
     bool m_cancelRequested = false;
     bool m_reportingAccountChange = false;
     int m_rounds = 0;
+    qint64 m_reviewClockOffsetMs = 0;
     qint64 m_contentConflicts = 0;
     qint64 m_hierarchyResolutions = 0;
     QStringList m_conflictedRecords;

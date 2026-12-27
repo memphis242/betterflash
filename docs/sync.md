@@ -477,9 +477,9 @@ to new uploads. Historical changes are preserved as recorded.
 ### Reviews made on multiple devices
 
 Each card direction or numbered cloze has one timeline across devices.
-The server sorts ratings by UTC `reviewedAt` at millisecond precision and then
-by review ID for ties. A device clock error can affect that order. The review
-time anchors the due date. One rating correction replaces the original grade
+The server sorts ratings by [clock-adjusted review time](#sync-time-clock-check)
+at millisecond precision and then by review ID for ties. The adjusted time
+anchors the due date. One rating correction replaces the original grade
 at its original position. It does not count as another review.
 
 The server saves the schedule at the start of the timeline and the result
@@ -496,6 +496,34 @@ on sync so pending ratings saved before this field existed use the scheduler's
 12-second default. Existing server schedules serve as the initial baseline.
 Older clients without timeline support may use legacy graduation guards.
 Upgrade all devices before the first sync.
+
+#### Sync-time clock check
+
+Desktop and Android use the first authenticated `GET /v1/info` of each sync.
+The server returns UTC Unix milliseconds in `serverTimeMs`. The client estimates
+server time minus device time at the midpoint of the request using a monotonic
+round-trip timer. It sends the same signed `reviewClockOffsetMs` on every
+upload batch during that sync. No extra network request is needed.
+
+The estimate is ignored if the round trip exceeds five seconds, the device
+clock jumps by more than 250 ms during the request, or the estimated difference
+exceeds one day. Differences within one second or half the round-trip time,
+whichever is greater, are treated as noise. Missing samples and older servers
+use zero adjustment. The server rejects non-integer offsets and offsets
+outside the one-day bound.
+
+The first accepted rating fixes its offset. Retries and corrections keep that
+estimate, even after a restart. The master ledger and displayed review history
+retain the original timestamp. Adjustments only affect scheduling and rating
+order. They never set a device clock or decide content conflicts.
+
+**Planned improvement.** A single sample assumes the device had the same
+clock error throughout its offline period. It cannot reconstruct clock changes
+while offline, compensate for asymmetric network delays, or correct an
+inaccurate server clock. Future work should compare multiple samples over
+time, detect clock changes and estimate uncertainty for older offline ratings.
+
+#### Reset compatibility
 
 Reset intent is never inferred solely from a zero review count: postponing a
 never-reviewed direction has that count too. Historical protocol-3 ledger entries

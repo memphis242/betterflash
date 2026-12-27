@@ -27,6 +27,7 @@
 #include <QTimer>
 #include <QtTest>
 #include <functional>
+#include <optional>
 
 namespace {
 struct HttpRequest {
@@ -76,10 +77,12 @@ public:
                         if (m_protocolVersion >= 4) capabilities.append(QStringLiteral("short-interval-schedules"));
                         if (m_protocolVersion >= 5) capabilities.append(QStringLiteral("numbered-cloze-markers"));
                         capabilities.append(QStringLiteral("review-timeline"));
-                        const QByteArray body = QJsonDocument::fromVariant(QVariantMap{
+                        QVariantMap info{
                             {QStringLiteral("collectionId"), m_collectionId},
                             {QStringLiteral("protocolVersion"), m_protocolVersion},
-                            {QStringLiteral("capabilities"), capabilities}}).toJson(QJsonDocument::Compact);
+                            {QStringLiteral("capabilities"), capabilities}};
+                        if (clockSkewMs) info.insert("serverTimeMs", QDateTime::currentMSecsSinceEpoch() + *clockSkewMs);
+                        const QByteArray body = QJsonDocument::fromVariant(info).toJson(QJsonDocument::Compact);
                         socket->write("HTTP/1.1 200 Fixture\r\nContent-Length: " + QByteArray::number(body.size())
                                       + "\r\nConnection: close\r\n\r\n" + body);
                         socket->disconnectFromHost();
@@ -112,6 +115,7 @@ public:
     QString endpoint() const { return QStringLiteral("http://127.0.0.1:%1/v1/sync").arg(m_server.serverPort()); }
     QList<struct HttpRequest> requests;
     int infoRequests = 0;
+    std::optional<qint64> clockSkewMs;
 private:
     QTcpServer m_server;
     const Handler m_handler;
@@ -1131,6 +1135,26 @@ private slots:
         QVERIFY(schedule.value(QStringLiteral("graduated")).toBool());
         QCOMPARE(schedule.value(QStringLiteral("stability")).toDouble(), 1.0);
         QCOMPARE(schedule.value(QStringLiteral("reviewCount")).toInt(), 4);
+    }
+    void clockCheckUsesOnlySignificantBoundedSkew() {
+        LocalHttpFixture server([](const struct HttpRequest &request) {
+            return HttpResponse{json(emptyResponse(request))};
+        });
+        QVERIFY(server.listen());
+        AppController app(m_temporary.filePath("clock-check"));
+        QVERIFY(waitIdle(app));
+        SyncController sync(&app, app.mediaPath());
+        configureSync(sync, server.endpoint());
+        for (const qint64 skew : {300000, -120000, 80, 90000000, 0}) {
+            if (skew) server.clockSkewMs = skew;
+            else server.clockSkewMs.reset();
+            QVERIFY2(synchronize(sync), qPrintable(sync.error()));
+            const QJsonObject batch = QJsonDocument::fromJson(server.requests.last().body).object();
+            if (skew == 300000 || skew == -120000)
+                QVERIFY(qAbs(batch.value("reviewClockOffsetMs").toInteger() - skew) < 1000);
+            else
+                QVERIFY(!batch.contains("reviewClockOffsetMs"));
+        }
     }
     void changedInfoIdentityPreventsUploads() {
         const auto acknowledge = [](const struct HttpRequest &request) {

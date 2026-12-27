@@ -1327,6 +1327,9 @@ class Store:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
         if "reviewTimeline" in body and type(body["reviewTimeline"]) is not bool:
             raise ProtocolError("INVALID_REQUEST", "Review timeline support must be a boolean.")
+        clock_offset_ms = body.get("reviewClockOffsetMs", 0)
+        if type(clock_offset_ms) is not int or abs(clock_offset_ms) > 86400000:
+            raise ProtocolError("INVALID_REQUEST", "Review clock adjustment must be whole milliseconds within one day.")
         review = body.get("conflictReview", {})
         if "conflictReview" in body and (
                 not collection_id or not isinstance(review, dict) or not review.keys() <= {"status", "offset", "decision"}
@@ -1392,7 +1395,8 @@ class Store:
                             self.append_repairs(database, event, corrections)
                         for card_id in rejected_cards:
                             self.append_card_deletion(database, event, card_id)
-                        graduation_repair = phase.apply_change(event, event_seq, body.get("reviewTimeline") is True)
+                        graduation_repair = phase.apply_change(
+                            event, event_seq, body.get("reviewTimeline") is True, clock_offset_ms)
                         if graduation_repair:
                             phase.append_repair(event, graduation_repair)
                     if event["id"] in batch_event_ids and event["id"] not in accepted:
@@ -1663,6 +1667,7 @@ class Handler(BaseHTTPRequestHandler):
             store = self.authorized(body=body)
             if store is not None:
                 self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
+                                     "serverTimeMs": time.time_ns() // 1_000_000,
                                      "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place"]}, body=body)
             return
         match = MEDIA_RE.fullmatch(path)

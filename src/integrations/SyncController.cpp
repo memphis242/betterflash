@@ -8,6 +8,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
@@ -26,6 +27,17 @@ namespace {
 inline constexpr qsizetype maxSyncImages = 64;
 inline constexpr qint64 maxResponseBytes = 32 * 1024 * 1024;
 static_assert(betterflash::model::maxMediaBytes >= betterflash::model::maxImageBytes);
+
+qint64 reviewClockOffset(const QVariant &sample, const qint64 sent, const qint64 received, const qint64 elapsed) {
+    constexpr qint64 maximumOffset = 24 * 60 * 60 * 1000;
+    const qint64 server = QJsonValue::fromVariant(sample).toInteger(-1);
+    // Ignore slow samples, wall-clock jumps during the request and network jitter.
+    if (server <= 0 || elapsed > 5000 || qAbs(received - sent - elapsed) > 250) return 0;
+    const qint64 midpoint = sent + elapsed / 2;
+    if (server < midpoint - maximumOffset || server > midpoint + maximumOffset) return 0;
+    const qint64 offset = server - midpoint;
+    return qAbs(offset) > qMax<qint64>(1000, elapsed / 2) ? offset : 0;
+}
 
 QString recovery(const int status, const QByteArray &body, const QString &fallback) {
     const QString code = QJsonDocument::fromJson(body.left(16384)).object()
@@ -404,6 +416,7 @@ void SyncController::synchronize() {
     if (!hasToken()) { fail(QStringLiteral("SYNC_TOKEN"), QStringLiteral("Add your server's access token in Sync settings.")); return; }
     m_busy = true;
     m_rounds = 0;
+    m_reviewClockOffsetMs = 0;
     beginBatch();
 }
 void SyncController::beginBatch() {
@@ -450,12 +463,18 @@ void SyncController::identifyCollection() {
     QString path = url.path();
     path.chop(4);
     url.setPath(path + QStringLiteral("info"));
-    m_reply = m_network.get(request(url));
+    const QNetworkRequest infoRequest = request(url);
+    QElapsedTimer timer;
+    timer.start();
+    const qint64 sent = QDateTime::currentMSecsSinceEpoch();
+    m_reply = m_network.get(infoRequest);
     QNetworkReply *const reply = m_reply;
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64 total) {
         if (received > 16384 || total > 16384) reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, requestId] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, requestId, sent, timer] {
+        const qint64 received = QDateTime::currentMSecsSinceEpoch();
+        const qint64 elapsed = timer.elapsed();
         if (!active(requestId, Phase::Identifying) || m_reply != reply) { reply->deleteLater(); return; }
         m_reply = nullptr;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -502,6 +521,8 @@ void SyncController::identifyCollection() {
             fail(QStringLiteral("SYNC_COLLECTION_MISMATCH"), QStringLiteral("This device is bound to a different sync collection. Restore the original endpoint and account token, or use a separate local collection."));
             return;
         }
+        if (m_rounds == 1)
+            m_reviewClockOffsetMs = reviewClockOffset(info.value("serverTimeMs"), sent, received, elapsed);
         m_collectionId = identity;
         m_batch.insert(QStringLiteral("collectionId"), identity);
         m_phase = Phase::Uploading;
@@ -551,6 +572,7 @@ void SyncController::postBatch() {
     networkRequest.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QVariantMap outgoing = m_batch;
     outgoing.insert("reviewTimeline",true);
+    if (m_reviewClockOffsetMs != 0) outgoing.insert("reviewClockOffsetMs", m_reviewClockOffsetMs);
     outgoing.remove(QStringLiteral("requestId"));
     outgoing.remove(QStringLiteral("hasMoreLocal"));
     outgoing.remove(QStringLiteral("syncNotices"));

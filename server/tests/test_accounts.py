@@ -216,6 +216,8 @@ class AccountTests(unittest.TestCase):
         status, info = self.request("GET", "/v1/info")
         self.assertEqual(status, 200)
         self.assertEqual(info["protocolVersion"], 5)
+        self.assertIs(type(info["serverTimeMs"]), int)
+        self.assertGreater(info["serverTimeMs"], 0)
         self.assertIn("short-interval-schedules", info["capabilities"])
         self.assertIn("numbered-cloze-markers", info["capabilities"])
         collection_id = info["collectionId"]
