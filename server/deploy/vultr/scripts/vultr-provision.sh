@@ -736,7 +736,7 @@ verify_state() {
   region=$(J "$inst" '.region')
   if [[ -n $REGION && $region != "$REGION" ]]; then vk fail "instance is in region $region, not $REGION"; else vk ok "region $region"; fi
   if [[ $(J "$inst" '.plan') == "$PLAN_ID" ]]; then vk ok "plan $PLAN_ID"; else vk fail "plan is $(J "$inst" '.plan'), expected $PLAN_ID"; fi
-  if [[ $(J "$inst" '(.os // "") | test("AlmaLinux 10"; "i")') == true ]]; then vk ok "image $(J "$inst" '.os')"; else vk fail "image is \"$(J "$inst" '.os // "unknown"')\", expected $OS_NAME"; fi
+  if [[ $(J "$inst" '(.os // "") | test("^Alma ?Linux 10 "; "i")') == true ]]; then vk ok "image $(J "$inst" '.os')"; else vk fail "image is \"$(J "$inst" '.os // "unknown"')\", expected $OS_NAME"; fi
 
   if [[ -n $fw_id && $(J "$inst" '.firewall_group_id // ""') == "$fw_id" ]]; then
     vk ok "instance is attached to firewall group $FW_GROUP ($fw_id)"
