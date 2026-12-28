@@ -118,6 +118,6 @@ while IFS= read -r id; do
     || bfs_die "restoring account $id failed (message above). If $BFS_STATE/$id exists, it was not confirmed as written and is not to be trusted. $HALFWAY"
 done <<<"$ids"
 bfs_fail_hint="Every account holds the snapshot's copy and sync is STOPPED; only the step that message names is left."
-restorecon -RF "$BFS_STATE" 2>/dev/null || bfs_warn "restorecon failed; check SELinux labels if the server cannot start"
+restorecon -RF "$BFS_STATE" "$BFS_SECRETS_DIR" 2>/dev/null || bfs_warn "restorecon failed; check SELinux labels if the server cannot start"
 
 bfs_log "restored snapshot $snapshot. Sync is STOPPED. Before starting it, check every device's Last sync against the snapshot time (runbook section 7). Then: systemctl start bfs.target"

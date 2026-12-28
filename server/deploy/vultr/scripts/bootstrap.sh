@@ -273,11 +273,17 @@ install_files() {
 
 setup_selinux() {
   # The swapfile needs swapfile_t or swapon fails with a bare "permission
-  # denied". Everything else runs under the default labels (/opt/bfs is bin_t
-  # and usr_t; services run as unconfined_service_t inside their systemd
-  # sandboxes).
+  # denied". systemd itself reads the account registry and caddy.env for the
+  # services, and the policy does not let it read files under /srv (var_t), so
+  # the secrets carry the label of /etc; owner and mode keep them root-only.
+  # Everything else runs under the default labels (/opt/bfs is bin_t and usr_t;
+  # services run as unconfined_service_t inside their systemd sandboxes).
   semanage fcontext -l | grep '^/srv/bfs/swapfile ' >/dev/null \
     || semanage fcontext -a -t swapfile_t /srv/bfs/swapfile
+  semanage fcontext -l | grep -F '/srv/bfs/secrets(/.*)? ' >/dev/null \
+    || semanage fcontext -a -t etc_t '/srv/bfs/secrets(/.*)?'
+  # On a new box the volume does not exist yet; bootstrap.sh volume labels it.
+  if bfs_is_unlocked && [[ -d $BFS_SECRETS_DIR ]]; then restorecon -RF "$BFS_SECRETS_DIR"; fi
   restorecon -F /usr/local/bin/caddy
   restorecon -RF /etc/caddy /opt/bfs
 }

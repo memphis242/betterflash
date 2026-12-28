@@ -1229,7 +1229,9 @@ To check the Caddy configuration by hand:
   sync fails until it is back.
 - **SELinux denials look like "permission denied".** Check
   `ausearch -m AVC -ts recent`, fix labels with `restorecon -Rv <path>`, and
-  never turn SELinux off.
+  never turn SELinux off. A service that ends with `243/CREDENTIALS` or
+  cannot load `caddy.env` has a secret that systemd may not read:
+  `ls -Z /srv/bfs/secrets` must show `etc_t`, which `bootstrap.sh host` sets.
 - **The bundled Pillow fits one Python.** It is built for CPython 3.12, the
   system Python of AlmaLinux 10. On another Python the release does not start,
   `bfs-release install` says so and leaves the live release alone; set
