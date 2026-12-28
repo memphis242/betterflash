@@ -367,15 +367,28 @@ closed, and step 8 rebuilds the host firewall and checks it.
 
 ### Step 8. Build the release and install the host [PC, BOX]
 
-**[PC]** Give the box the public key whose signature it will obey, and the
-script that does the rest. From here on, that key decides what runs on the box
-as root:
+**[PC]** Tell the box whose deploy tags to trust, and copy over the scripts
+that carry out the first deployment. `/etc/bfs/deploy-signers` lists the public
+keys that may approve a BetterFlash release: the box installs or upgrades to a
+commit only if its `deploy-*` tag is signed by the matching private key.
 
 ```bash
 printf 'deploy namespaces="git" %s\n' "$(cut -d' ' -f1,2 ~/.ssh/id_ed25519.pub)" \
   | ssh root@bfs-host.netbird.cloud 'install -D -m 644 /dev/stdin /etc/bfs/deploy-signers'
 scp -r server/deploy/vultr/scripts root@bfs-host.netbird.cloud:/root/bfs-setup
 ```
+
+BetterFlash itself does not run as root:
+
+| Part | Runs as | Privileges |
+|---|---|---|
+| Sync server (`bfs-sync`) | `bfs`, no login shell | No capabilities; writes only to `/srv/bfs/state` |
+| Caddy (`caddy`) | `caddy`, no login shell | Only the capability to listen on port 443; writes only to `/srv/bfs/caddy` |
+| Deployment (`bfs-deploy`) | root, only while it deploys | Installs packages, systemd units and firewall rules, and restarts the services |
+
+The deployment runs scripts from the tagged commit, so whoever holds a listed
+signing key can change anything on the box. Guard that key as you guard root's
+SSH key.
 
 **[BOX]**
 
