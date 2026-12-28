@@ -449,12 +449,18 @@ The health timer reports "encrypted volume is locked" until step 9.
 
 ### Step 9. Encrypt the data volume [YOU, BOX]
 
-Find the empty 20 GB disk, normally `/dev/vdb`:
+Select the empty 20 GB disk by its size, so that no command below has a disk
+name to mistype. The system disk is 50 GB and never matches:
 
 ```bash
-lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS
-wipefs -n /dev/vdb      # must print nothing
+disk=$(lsblk -bdnpo NAME,SIZE,TYPE | awk '$3 == "disk" && $2 > 19 * 1024^3 && $2 < 21 * 1024^3 { print $1 }')
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS "${disk:?no 20 GB disk found}"   # one line: 20G, no mount point
+wipefs -n "${disk:?}"      # only looks, changes nothing; must print nothing
 ```
+
+If the `lsblk` line shows anything else, stop. `$disk` lasts as long as this
+shell: after a reconnect, run the first line again. Until then `${disk:?}`
+stops each command that needs it.
 
 **If `wipefs` prints anything, stop.** A `crypto_LUKS` line means the volume
 holds an existing collection, and formatting destroys it. Go to section 7,
@@ -466,11 +472,11 @@ attaches it. With an API key at hand, `vultr-provision.sh verify` prints the
 command instead.
 
 ```bash
-cryptsetup luksFormat --type luks2 /dev/vdb      # type YES, then the passphrase twice
-uuid=$(cryptsetup luksUUID /dev/vdb); echo "$uuid"
+cryptsetup luksFormat --type luks2 "${disk:?}"   # erases the disk it names: check, type YES, then the passphrase twice
+uuid=$(cryptsetup luksUUID "${disk:?}"); echo "$uuid"
 cryptsetup open "/dev/disk/by-uuid/$uuid" bfs-data
 mkfs.ext4 -L bfs-data /dev/mapper/bfs-data
-cryptsetup luksHeaderBackup /dev/vdb --header-backup-file /root/luks-header-bfs-data.img
+cryptsetup luksHeaderBackup "${disk:?}" --header-backup-file /root/luks-header-bfs-data.img
 ```
 
 **[PC]** Fetch the header backup and attach it to the password manager entry. A
