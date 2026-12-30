@@ -84,11 +84,13 @@ Dialog {
             return value.name + "\n\n" + value.description
                 + (value.parentId ? "\n\nParent deck ID  " + value.parentId : "\n\nTop-level deck")
                 + (value.tagVocabulary?.length ? "\n\nTags  " + value.tagVocabulary.join(", ") : "")
+                + (value.localOnly ? "\n\nLocal only  Yes" : "")
         const deck = app.decks.find(d => d.id === value.deckId)
         return value.front + "\n\n" + value.back
             + "\n\nDeck  " + (deck ? deck.name : value.deckId)
             + "\nType  " + value.kind + "    Points  " + value.pointCount
             + (value.tags ? "\nTags  " + value.tags : "")
+            + (value.localOnly ? "\nLocal only  Yes" : "")
             + (value.narrations ? "\nRecordings  " + Object.keys(value.narrations).length : "")
     }
     onClosed: {

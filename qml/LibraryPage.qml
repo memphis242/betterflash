@@ -1034,6 +1034,7 @@ Item {
                             Item { visible: !treeRow.modelData.hasChildren; implicitWidth: 26; implicitHeight: 30 }
                             Icon { kind: treeRow.modelData.expanded ? "folder-open" : "folder"; width: 22; height: 22; stroke: ui.selectedDeck.id === treeRow.modelData.id ? Theme.accent : Theme.inkMuted }
                             Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: treeRow.modelData.deck.name; color: library.searchingDecks && !treeRow.modelData.actualMatch ? Theme.inkMuted : Theme.ink; font.family: Theme.contentFont; font.pixelSize: 17; elide: Text.ElideRight }
+                            LocalOnlyBadge { record: treeRow.modelData.deck; isDeck: true; compact: true }
                             Label {
                                 visible: library.searchingDecks && treeRow.modelData.actualMatch
                                 text: library.deckMatchLabel(treeRow.modelData)
@@ -1491,6 +1492,7 @@ Item {
                                 spacing: 5
                                 RowLayout { Layout.fillWidth: true; spacing: 8
                                     Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    LocalOnlyBadge { record: cardRow.modelData; compact: true }
                                     Label {
                                         visible: !!(cardRow.modelData.loadError && cardRow.modelData.loadError.code)
                                         text: "Needs repair"
