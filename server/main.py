@@ -269,8 +269,14 @@ def identifiers(record, *keys):
         raise ProtocolError("INVALID_EVENT", "A record identifier is invalid.")
 
 
+def validate_local_only(record):
+    if "localOnly" in record and type(record["localOnly"]) is not bool:
+        raise ProtocolError("INVALID_EVENT", "The localOnly mark must be true or false.")
+
+
 def card_keys(card):
     identifiers(card, "id", "deckId")
+    validate_local_only(card)
     kind = text(card, "kind", 16, True)
     front = text(card, "front", 1024 * 1024, True)
     back = text(card, "back", 1024 * 1024)
@@ -405,6 +411,7 @@ def validate_review(record):
 
 def validate_deck(record):
     identifiers(record, "id")
+    validate_local_only(record)
     text(record, "name", 256, True)
     text(record, "description", 65536)
     instant(text(record, "createdAt", 40, True))
@@ -1199,6 +1206,26 @@ class Store:
             page.update(choice=row["choice"], decidedAt=row["decided_at"], copyId=row["copy_id"])
         return page
 
+    @staticmethod
+    def local_only(database, entity, identifier):
+        """Whether the last ordered mark on a record, or on a deck above it, reserves it for local models."""
+        visited = set()
+        while identifier and (entity, identifier) not in visited:
+            visited.add((entity, identifier))
+            marked, record = False, None
+            for row in database.execute("SELECT event_json FROM events WHERE instr(event_json,?) ORDER BY seq", (identifier,)):
+                for kind, target, encoded in Store.content_targets(json.loads(row[0]), establish_deck=True):
+                    if kind == entity and target == identifier and encoded is not None:
+                        record = json.loads(encoded)
+                        marked = record.get("localOnly", marked)
+            if marked:
+                return True
+            if record is None:
+                return False
+            identifier = record.get("parentId", "") if entity == "deck" else record["deckId"]
+            entity = "deck"
+        return False
+
     def recovery_changes(self, database, entity, record, timestamp):
         """Create independent copies with fresh identifiers and schedules."""
         changes = []
@@ -1209,6 +1236,9 @@ class Store:
             changes.append((change, validate_event(change, self.collection_id)))
 
         identifier = str(uuid4())
+        # A copy leaves its deck hierarchy, so inherited protection becomes its own mark.
+        if self.local_only(database, entity, record["id"]):
+            record = dict(record, localOnly=True)
         if entity == "deck":
             deck = dict(record, id=identifier, createdAt=timestamp, parentId="")
             append("deck.upsert", {"deck": deck})
@@ -1240,6 +1270,8 @@ class Store:
         parent = record.get("parentId", "") if entity == "deck" else record["deckId"]
         missing = parent and not database.execute(
             "SELECT 1 FROM deck_parents WHERE deck_id=? AND deleted=0", (parent,)).fetchone()
+        if missing and self.local_only(database, "deck", parent):
+            record = dict(record, localOnly=True)
         if entity == "deck":
             if missing:
                 record = dict(record, parentId="")
