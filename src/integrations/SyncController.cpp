@@ -320,7 +320,7 @@ void SyncController::checkConflictStatus() {
     }
     if (!betterflash::model::validUuid(m_pollCollectionId)) {
         m_pollLookupRequestId = betterflash::model::uuid();
-        m_app->requestSyncBatch(m_pollLookupRequestId);
+        m_app->requestSyncIdentity(m_pollLookupRequestId);
         return;
     }
     QUrl url(m_endpoint);
@@ -427,6 +427,8 @@ bool SyncController::saveEndpoint(const QString &endpoint) {
     m_conflictCheckTimer.stop();
     m_status.clear();
     m_review.clear();
+    m_workspace.clear();
+    m_workspaceError.clear();
     m_endpoint = value;
     m_settings.setValue(QStringLiteral("sync/endpoint"), value);
     m_lastSync = m_settings.value(lastSyncKey(value)).toString();
@@ -520,6 +522,7 @@ bool SyncController::active(const QString &requestId, const Phase phase) const {
 void SyncController::resetPending() {
     m_requestId.clear();
     m_reviewRequest.clear();
+    clearWorkspaceRequest();
     m_phase = Phase::Idle;
     m_busy = false;
     m_cancelRequested = false;
@@ -562,6 +565,18 @@ QString SyncController::responseDetail(const QNetworkReply *reply, const QByteAr
 }
 void SyncController::fail(const QString &code, const QString &message, const QString &detail,
                           const int httpStatus, const bool transientNetwork) {
+    if (!m_workspaceRequest.isEmpty() || !m_workspaceKind.isEmpty()) {
+        m_workspaceError = code + ": " + message;
+        if (browsing()) {
+            resetPending();
+            m_status = m_workspaceError;
+            m_syncOutcome = m_conflictPaused ? "conflicts" : "idle";
+            scheduleConflictCheck(300000);
+            scheduleAutoSync(300000);
+            emit changed();
+            return;
+        }
+    }
     const bool automatic = m_operationAutomatic;
     resetPending();
     m_status = QStringLiteral("Sync interrupted. Your local changes are saved.");
@@ -632,6 +647,9 @@ void SyncController::resolveConflict(const QString &choice, const QVariantMap &e
     synchronize();
 }
 void SyncController::closeConflictReview() {
+    if (browsing()) cancel();
+    m_workspace.clear();
+    m_workspaceError.clear();
     m_review.clear();
     m_reviewRequest.clear();
     emit changed();
@@ -642,8 +660,8 @@ void SyncController::synchronize() {
     m_pollLookupRequestId.clear();
     if (m_pollReply) { m_pollReply->disconnect(this); m_pollReply->abort(); m_pollReply->deleteLater(); m_pollReply = nullptr; }
     m_operationAutomatic = m_startingAutomatic;
-    m_operationReview = !m_reviewRequest.isEmpty();
-    m_operationDecision = m_reviewRequest.contains(QStringLiteral("decision"));
+    m_operationReview = !m_reviewRequest.isEmpty() || !m_workspaceRequest.isEmpty();
+    m_operationDecision = m_reviewRequest.contains(QStringLiteral("decision")) || !m_workspaceKind.isEmpty();
     m_successTimer.stop();
     m_syncOutcome = QStringLiteral("working");
     m_error.clear(); m_errorDetail.clear();
@@ -668,15 +686,22 @@ void SyncController::beginBatch() {
     m_status = QStringLiteral("Preparing saved changes.");
     const QString requestId = m_requestId;
     emit changed();
-    if (active(requestId, Phase::Preparing)) m_app->requestSyncBatch(requestId);
+    if (!active(requestId, Phase::Preparing)) return;
+    if (browsing()) m_app->requestSyncIdentity(requestId);
+    else m_app->requestSyncBatch(requestId);
 }
 void SyncController::handleBatch(const QVariantMap &batch) {
     const QString requestId = batch.value(QStringLiteral("requestId")).toString();
     if (!active(requestId, Phase::Preparing)) return;
     if (batch.contains(QStringLiteral("syncNotices"))) setSyncNotices(batch.value(QStringLiteral("syncNotices")).toMap());
     if (!active(requestId, Phase::Preparing)) return;
-    if (!m_reviewRequest.isEmpty() && batch.value("collectionId").toString().isEmpty()) {
+    if ((!m_reviewRequest.isEmpty()||!m_workspaceRequest.isEmpty()) && batch.value("collectionId").toString().isEmpty()) {
         fail("SYNC_UNBOUND","Complete a normal sync before reviewing conflicts.");
+        return;
+    }
+    if (m_workspaceRequest.contains("operation") && (!batch.value("events").toList().isEmpty()
+        || batch.value("cursor").toLongLong()!=m_workspaceRequest.value("operation").toMap().value("cursor").toLongLong())) {
+        fail("CONFLICT_CHANGED","Sync pending changes and refresh the conflict browser before confirming.");
         return;
     }
     if (m_reviewRequest.contains("decision") && (!batch.value("events").toList().isEmpty()
@@ -741,6 +766,8 @@ void SyncController::identifyCollection() {
                                         QStringLiteral("active-conflicts")}) {
             if (!capabilities.contains(required)) missingCapabilities.append(required);
         }
+        if (!m_workspaceRequest.isEmpty() && !capabilities.contains("conflict-workspace"))
+            missingCapabilities.append("conflict-workspace");
         if (!m_reviewRequest.isEmpty() && !capabilities.contains("conflict-recovery"))
             missingCapabilities.append("conflict-recovery");
         if (!m_reviewRequest.isEmpty() && !capabilities.contains("resolve-in-place"))
@@ -815,6 +842,7 @@ void SyncController::postBatch() {
     outgoing.remove(QStringLiteral("hasMoreLocal"));
     outgoing.remove(QStringLiteral("syncNotices"));
     if (!m_reviewRequest.isEmpty()) outgoing.insert("conflictReview",m_reviewRequest);
+    if (!m_workspaceRequest.isEmpty()) outgoing.insert("conflictWorkspace",m_workspaceRequest);
     m_reply = m_network.post(networkRequest, QJsonDocument::fromVariant(outgoing).toJson(QJsonDocument::Compact));
     QNetworkReply *const reply = m_reply;
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64 total) {
@@ -845,6 +873,17 @@ void SyncController::postBatch() {
         QVariantMap response = document.object().toVariantMap();
         if (response.value(QStringLiteral("collectionId")).toString() != m_collectionId) {
             fail(QStringLiteral("SYNC_COLLECTION_MISMATCH"), QStringLiteral("The server collection changed during sync. Restore the original server database and retry.")); return;
+        }
+        if (browsing()) {
+            receiveWorkspace(response.value("conflictWorkspace").toMap());
+            return;
+        }
+        if (m_workspaceRequest.contains("operation")) {
+            if (response.value("workspaceBatchId")!=m_workspaceRequest.value("operation").toMap().value("batchId")) {
+                fail("SYNC_DECISION_ACK","The decision receipt is missing or mismatched. Sync and check resolution history before retrying.");
+                return;
+            }
+            m_workspaceRequest.clear();
         }
         QSet<QString> submitted;
         for (const QVariant &entry : m_batch.value(QStringLiteral("events")).toList())
@@ -987,6 +1026,7 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
     }
     const QString collectionId = m_collectionId;
     const bool manual = !m_operationAutomatic && !m_operationReview;
+    const QString committedKind=m_workspaceKind;
     resetPending();
     m_error.clear(); m_errorDetail.clear();
     m_automaticFailure = false;
@@ -1033,6 +1073,7 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
     m_syncOutcome = m_conflictPaused ? QStringLiteral("conflicts") : QStringLiteral("success");
     if (m_syncOutcome == QStringLiteral("success")) m_successTimer.start(3000);
     emit changed();
+    if (!committedKind.isEmpty()) emit workspaceCommitted(committedKind);
 }
 void SyncController::setSyncNotices(const QVariantMap &notices) {
     m_syncNotices = notices;

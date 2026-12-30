@@ -37,11 +37,12 @@ if not features.check("jpg") or not features.check("webp") or not {"PNG", "GIF"}
 from types import MappingProxyType
 
 if __package__:
-    from . import diagnostics, storage
+    from . import conflict_workspace, diagnostics, storage
     from .budget import StorageBudget
 else:
     import diagnostics
     import storage
+    import conflict_workspace
     from budget import StorageBudget
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
@@ -810,6 +811,7 @@ class Store:
                             repair["variant"] = head["variant"]
                             phase.append_repair(source_event, repair)
                     database.execute("INSERT INTO projection_versions(name) VALUES('graduation-v2-reset-intent')")
+                conflict_workspace.initialize(database, self.content_targets)
                 database.commit()
             except BaseException:
                 database.rollback()
@@ -1368,6 +1370,70 @@ class Store:
         clock_offset_ms = body.get("reviewClockOffsetMs", 0)
         if type(clock_offset_ms) is not int or abs(clock_offset_ms) > 86400000:
             raise ProtocolError("INVALID_REQUEST", "Review clock adjustment must be whole milliseconds within one day.")
+        workspace_operation = None
+        if "conflictWorkspace" in body:
+            workspace = body["conflictWorkspace"]
+            if (not collection_id or events or "conflictReview" in body or not isinstance(workspace, dict)
+                    or not workspace.keys() <= {"status", "offset", "limit", "target", "preview", "operation"}
+                    or workspace.get("status") not in ("open", "resolved")
+                    or type(workspace.get("offset")) is not int or not 0 <= workspace["offset"] <= 9007199254740991
+                    or type(workspace.get("limit")) is not int or not 1 <= workspace["limit"] <= 100):
+                raise ProtocolError("INVALID_WORKSPACE", "Choose a valid conflict list and sync before submitting changes.")
+            target = workspace.get("target")
+            if target is not None and (not isinstance(target, dict) or not {"entity", "id"} <= target.keys()
+                    or not target.keys() <= {"entity", "id", "seq"} or target["entity"] not in ("card", "deck")
+                    or not valid_uuid(target["id"]) or ("seq" in target and
+                    (type(target["seq"]) is not int or not 0 < target["seq"] <= 9007199254740991))):
+                raise ProtocolError("INVALID_WORKSPACE", "Choose a valid conflict record and refresh the list.")
+            preview = workspace.get("preview")
+            if preview is not None and (not target or target["entity"] != "card"
+                    or not isinstance(preview, dict) or set(preview) != {"sourceSeq", "edits", "devices"}
+                    or type(preview["sourceSeq"]) is not int or preview["sourceSeq"] <= 0
+                    or not isinstance(preview["edits"], dict) or not isinstance(preview["devices"], list)):
+                raise ProtocolError("INVALID_WORKSPACE", "Choose a valid card version and review history for the preview.")
+            if "operation" in workspace:
+                if target is not None or preview is not None or workspace["status"] != "open":
+                    raise ProtocolError("INVALID_WORKSPACE", "Resolve a batch without a separate preview target.")
+                workspace_operation = workspace["operation"]
+                if not isinstance(workspace_operation, dict):
+                    raise ProtocolError("INVALID_WORKSPACE", "The batch operation must be an object.")
+            else:
+                with closing(self.connect()) as database:
+                    database.execute("BEGIN")
+                    latest = database.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
+                    if cursor < 0 or cursor > latest:
+                        raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
+                    result = conflict_workspace.workspace(database, workspace, latest, ProtocolError)
+                    if target and target["entity"] == "card":
+                        if __package__:
+                            from . import history_selection
+                        else:
+                            import history_selection
+                        detail = result["detail"]
+                        source_seq = preview["sourceSeq"] if preview is not None else next(
+                            (version["seq"] for version in detail["versions"] if version["record"] is not None), None)
+                        source = next((version["record"] for version in detail["versions"]
+                                       if version["seq"] == source_seq), None)
+                        if preview is not None and source is None:
+                            raise ProtocolError("CONFLICT_CHANGED", "The selected saved version is unavailable. Refresh the conflict.", 409)
+                        if source is not None:
+                            changes = preview["edits"] if preview is not None else {}
+                            if not changes.keys() <= {"front", "back", "tags", "deckId", "pointCount"}:
+                                raise ProtocolError("INVALID_WORKSPACE", "The preview contains an unsupported card field.")
+                            record = dict(source, **changes)
+                            try:
+                                plan = history_selection.prepare_history(database, target["id"], record,
+                                    preview["devices"] if preview is not None else [],
+                                    datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), card_keys)
+                            except history_selection.HistorySelectionError as failure:
+                                raise ProtocolError("INVALID_WORKSPACE", str(failure)) from failure
+                            detail["history"] = [{"deviceId": item["deviceId"], "count": item["reviewCount"]}
+                                                 for item in plan["devices"]]
+                            if preview is not None:
+                                result["preview"] = {key: plan[key] for key in ("variants", "reviewCount", "warnings")}
+                    database.commit()
+                    return {"acceptedIds": [], "events": [], "cursor": cursor, "hasMore": False,
+                            "collectionId": self.collection_id, "conflictWorkspace": result}
         review = body.get("conflictReview", {})
         if "conflictReview" in body and (
                 not collection_id or not isinstance(review, dict) or not review.keys() <= {"status", "offset", "decision", "target"}
@@ -1401,6 +1467,34 @@ class Store:
                 if cursor < 0 or cursor > latest:
                     raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
                 accepted = []
+                workspace_plans = []
+                workspace_batch_id = None
+                if workspace_operation is not None:
+                    if __package__:
+                        from . import history_selection
+                    else:
+                        import history_selection
+                    workspace_batch_id = workspace_operation.get("batchId")
+                    if not valid_uuid(workspace_batch_id):
+                        raise ProtocolError("INVALID_WORKSPACE", "The batch identifier is invalid.")
+                    request_hash = hashlib.sha256(json.dumps(workspace_operation, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+                    existing = database.execute("SELECT request_hash,device_id FROM workspace_batches WHERE batch_id=?", (workspace_batch_id,)).fetchone()
+                    if existing is not None:
+                        if existing["request_hash"] != request_hash or existing["device_id"] != body["deviceId"]:
+                            raise ProtocolError("CONFLICT_CHANGED", "This batch identifier belongs to a different decision. Refresh the conflict list.", 409)
+                    else:
+                        if cursor != latest:
+                            raise ProtocolError("CONFLICT_CHANGED", "Sync and refresh the batch before confirming.", 409)
+                        timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                        validated_changes, workspace_plans, decisions, relationships = conflict_workspace.prepare_resolution(
+                            database, workspace_operation, latest, self, timestamp, ProtocolError,
+                            history_selection, card_keys, validate_event, valid_uuid)
+                        database.execute("INSERT INTO workspace_batches VALUES(?,?,?,?,?)", (workspace_batch_id, request_hash,
+                            body["deviceId"], json.dumps(workspace_operation, separators=(",", ":")), timestamp))
+                        database.executemany("INSERT INTO workspace_copies VALUES(?,?,?,?,?)", relationships)
+                        for seq, entity, identifier in decisions:
+                            database.execute("INSERT INTO conflict_decisions VALUES(?,?,?,?,?,?,?)",
+                                             (seq, entity, identifier, "workspace", body["deviceId"], timestamp, None))
                 if "decision" in review:
                     validated_changes = self.decide_conflict(database, review["decision"], body["deviceId"], cursor, latest)
                 for event, canonical in validated_changes:
@@ -1431,6 +1525,10 @@ class Store:
                                              (entity, entity_id, event_seq, event["id"], event["deviceId"], content))
                         rejected_cards = []
                         corrections = self.project_event(database, event, event_seq, rejected_cards)
+                        scope_row = database.execute("SELECT scope_json FROM deletion_scopes WHERE seq=?", (event_seq,)).fetchone()
+                        conflict_workspace.index_change(database, event_seq, event,
+                            self.content_targets(event, establish_deck=True),
+                            json.loads(scope_row[0]) if scope_row else None, origin)
                         self.record_subtree_conflicts(database, event, event_seq, base, initial_latest)
                         if corrections:
                             self.append_repairs(database, event, corrections)
@@ -1442,6 +1540,15 @@ class Store:
                             phase.append_repair(event, graduation_repair)
                     if event["id"] in batch_event_ids and event["id"] not in accepted:
                         accepted.append(event["id"])
+                for plan in workspace_plans:
+                    history_selection.install_history(database, plan, workspace_batch_id)
+                for indexed in database.execute("SELECT e.seq,e.event_json,d.scope_json FROM events e "
+                                                "LEFT JOIN deletion_scopes d ON d.seq=e.seq WHERE e.seq>? ORDER BY e.seq",
+                                                (initial_latest,)):
+                    change = json.loads(indexed["event_json"])
+                    conflict_workspace.index_change(database, indexed["seq"], change,
+                        self.content_targets(change, establish_deck=True),
+                        json.loads(indexed["scope_json"]) if indexed["scope_json"] else None)
                 outgoing, response_bytes, media_sizes = [], 0, {}
                 with closing(database.execute("SELECT seq,event_json FROM events WHERE seq>? ORDER BY seq LIMIT ?",
                                               (cursor, RESPONSE_LIMIT))) as rows:
@@ -1486,6 +1593,8 @@ class Store:
                             "media": sorted(media_sizes), "collectionId": self.collection_id,
                             "contentConflicts": conflicts, "contentConflictCount": conflict_count,
                             "hierarchyResolutionCount": hierarchy_count}
+                if workspace_batch_id is not None:
+                    response["workspaceBatchId"] = workspace_batch_id
                 summary = self.conflict_summary(database)
                 response["conflictSummary"] = summary
                 response["activeConflicts"] = self.active_conflicts(database)
@@ -1719,7 +1828,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
                                          "serverTimeMs": time.time_ns() // 1_000_000, "conflictSummary": summary,
-                                         "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place", "active-conflicts"]}, body=body)
+                                         "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place", "active-conflicts", "conflict-workspace"]}, body=body)
             return
         match = MEDIA_RE.fullmatch(path)
         if not match:

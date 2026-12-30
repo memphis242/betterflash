@@ -3302,11 +3302,17 @@ void DatabaseWorker::acknowledgeSyncNotices(const QString &revision)
     emit syncNoticesChanged(notices);
     done("Sync notices marked read");
 }
-void DatabaseWorker::requestSyncBatch(const QString &requestId)
+void DatabaseWorker::requestSyncBatch(const QString &requestId, const bool identityOnly)
 {
     if (!ready()) {emit syncBatchFailed("STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");emit syncBatchFailedForRequest(requestId,"STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");return;}
     const auto reject=[&](const QString &code,const QString &message,const QString &detail={}) {fail(code,message,detail);emit syncBatchFailed(code,message);emit syncBatchFailedForRequest(requestId,code,message);};
     if (requestId.size()>128||requestId.contains(QChar::Null)) {reject("INVALID_SYNC_REQUEST","Choose a sync request identifier of at most 128 characters.");return;}
+    if (identityOnly) {
+        emit syncBatchReady({{"deviceId",m_deviceId},{"cursor",m_cursor},{"events",QVariantList{}},
+                             {"requestId",requestId},{"collectionId",m_collectionId}});
+        done();
+        return;
+    }
     QVariantList events;QVariantMap origins;QSqlQuery q(m_db);qint64 bytes=512,mediaBytes=0;bool hasMoreLocal=false;
     QSet<QString> mediaNames;
     const QString mediaDirectory=QDir(QFileInfo(m_path).absolutePath()).filePath("media");

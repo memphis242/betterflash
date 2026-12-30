@@ -98,6 +98,86 @@ class ConflictTests(unittest.TestCase):
                                 "cursor": cursor, "events": [],
                                 "conflictReview": {"status": status, "offset": offset, **extra}})
 
+    def workspace(self, cursor, **request):
+        return self.store.sync({"deviceId": self.device, "collectionId": self.store.collection_id,
+                                "cursor": cursor, "events": [],
+                                "conflictWorkspace": {"status": "open", "offset": 0,
+                                                      "limit": 20, **request}})
+
+    def test_workspace_reads_grouped_versions_without_advancing_cursor(self):
+        deck = self.deck()
+        base = self.sync([self.event("deck.upsert", {"deck": deck})])["cursor"]
+        peer = str(uuid4())
+        edit_a = self.event("deck.upsert", {"deck": {**deck, "name": "First"}})
+        edit_b = self.event("deck.upsert", {"deck": {**deck, "name": "Second"}}, peer)
+        for event in (edit_a, edit_b):
+            self.store.sync({"deviceId": event["deviceId"], "cursor": base, "events": [event],
+                             "changeOrigins": {event["id"]: {"cursor": base}}})
+        target = {"entity": "deck", "id": deck["id"]}
+        page = self.workspace(base, target=target)
+        self.assertEqual(page["cursor"], base)
+        self.assertEqual(page["events"], [])
+        listing = page["conflictWorkspace"]
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["rows"][0]["id"], deck["id"])
+        self.assertEqual(listing["detail"]["ancestor"]["record"], deck)
+        self.assertEqual({v["record"]["name"] for v in listing["detail"]["versions"]}, {"First", "Second"})
+        revision = listing["rows"][0]["revision"]
+        update = self.event("deck.upsert", {"deck": {**deck, "name": "Third"}}, peer)
+        self.sync([update], 3, peer)
+        updated = self.workspace(base, target=target)["conflictWorkspace"]
+        self.assertNotEqual(updated["rows"][0]["revision"], revision)
+        self.assertEqual({v["record"]["name"] for v in updated["detail"]["versions"]}, {"First", "Third"})
+        restarted = main.Store(self.store.path, self.store.media)
+        self.assertEqual(restarted.sync({"deviceId": self.device, "collectionId": restarted.collection_id,
+            "cursor": base, "events": [], "conflictWorkspace": {"status": "open", "offset": 0, "limit": 20, "target": target}})["conflictWorkspace"], updated)
+
+    def test_workspace_rejects_invalid_requests_and_writes(self):
+        for workspace in (None, {}, {"status": "open", "offset": -1, "limit": 20},
+                          {"status": "open", "offset": 0, "limit": 0},
+                          {"status": "open", "offset": 0, "limit": 101},
+                          {"status": "open", "offset": 0, "limit": 1, "target": {"entity": "card", "id": "bad"}}):
+            with self.subTest(workspace=workspace), self.assertRaises(main.ProtocolError):
+                self.store.sync({"deviceId": self.device, "collectionId": self.store.collection_id,
+                                 "cursor": 0, "events": [], "conflictWorkspace": workspace})
+        event = self.event("deck.upsert", {"deck": self.deck()})
+        with self.assertRaises(main.ProtocolError):
+            self.store.sync({"deviceId": self.device, "collectionId": self.store.collection_id,
+                             "cursor": 0, "events": [event],
+                             "conflictWorkspace": {"status": "open", "offset": 0, "limit": 1}})
+        self.assertEqual(self.sync([])["cursor"], 0)
+
+    def test_workspace_batch_is_atomic_and_retries_are_idempotent(self):
+        decks = [self.deck(), self.deck()]
+        base = self.sync([self.event("deck.upsert", {"deck": deck}) for deck in decks])["cursor"]
+        other = str(uuid4())
+        self.sync([self.event("deck.upsert", {"deck": {**deck, "name": "Local"}}) for deck in decks], base)
+        for deck in decks:
+            self.sync([self.event("deck.upsert", {"deck": {**deck, "name": "Peer"}}, other)], base, other)
+        listing = self.workspace(base)["conflictWorkspace"]
+        batch = str(uuid4())
+        items = [{"seq": row["seq"], "entity": row["entity"], "id": row["id"],
+                  "revision": row["revision"], "results": [{"sourceSeq": row["versions"][0]["seq"],
+                     "edits": {}, "devices": []}]} for row in listing["rows"]]
+        operation = {"kind": "resolve", "batchId": batch, "cursor": listing["cursor"], "items": items}
+        request = {"deviceId": self.device, "collectionId": self.store.collection_id,
+                   "cursor": listing["cursor"], "events": [],
+                   "conflictWorkspace": {"status": "open", "offset": 0, "limit": 20, "operation": operation}}
+        stale = copy.deepcopy(request)
+        stale["conflictWorkspace"]["operation"]["items"][1]["revision"] = "0" * 64
+        with self.assertRaises(main.ProtocolError) as failure:
+            self.store.sync(stale)
+        self.assertEqual(failure.exception.code, "CONFLICT_CHANGED")
+        self.assertEqual(self.workspace(base)["conflictWorkspace"]["total"], 2)
+        result = self.store.sync(request)
+        self.assertEqual(result["workspaceBatchId"], batch)
+        self.assertEqual(result["conflictSummary"]["open"], 0)
+        self.assertEqual(self.store.sync(request), result)
+        changed = copy.deepcopy(request)
+        changed["conflictWorkspace"]["operation"]["items"].pop()
+        with self.assertRaises(main.ProtocolError):
+            self.store.sync(changed)
+
     def test_resolution_writes_one_shared_version_and_guards_retries(self):
         for choice in ("use-earlier", "use-incoming", "merge-earlier"):
             with self.subTest(choice=choice):

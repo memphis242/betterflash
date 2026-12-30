@@ -65,7 +65,7 @@ public:
     void loadCardTimeline(const QString &cardId, int offset = 0, const QString &requestId = {});
     void loadStudyAnalytics(const QStringList &deckIds = {}, const QString &requestId = {});
     void acknowledgeSyncNotices(const QString &revision);
-    void requestSyncBatch(const QString &requestId);
+    void requestSyncBatch(const QString &requestId, bool identityOnly=false);
     void applySyncResponse(const QVariantMap &response);
 
 signals:

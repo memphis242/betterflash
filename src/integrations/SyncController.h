@@ -21,6 +21,9 @@ class SyncController final : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY changed)
     Q_PROPERTY(QVariantMap syncNotices READ syncNotices NOTIFY changed)
+    Q_PROPERTY(QVariantMap workspace READ workspace NOTIFY changed)
+    Q_PROPERTY(QString workspaceError READ workspaceError NOTIFY changed)
+    Q_PROPERTY(QString draftError READ draftError NOTIFY draftChanged)
     Q_PROPERTY(QVariantMap conflictReview READ conflictReview NOTIFY changed)
     Q_PROPERTY(QString reviewError READ reviewError NOTIFY changed)
     Q_PROPERTY(QString lastSync READ lastSync NOTIFY changed)
@@ -44,6 +47,16 @@ public:
     QString error() const { return m_error.isEmpty() ? m_notice : m_error + (m_notice.isEmpty() ? QString() : QLatin1Char(' ') + m_notice); }
     QString errorDetail() const { return m_errorDetail; }
     QVariantMap syncNotices() const { return m_syncNotices; }
+    QVariantMap workspace() const { return m_workspace; }
+    QString workspaceError() const { return m_workspaceError; }
+    QString draftError() const { return m_draftError; }
+    Q_INVOKABLE void loadWorkspace(const QString &status, const QVariantMap &target={}, int offset=0);
+    Q_INVOKABLE void submitWorkspace(const QString &kind, qint64 cursor, const QVariantList &items);
+    Q_INVOKABLE void previewHistory(const QVariantMap &target, const QVariantMap &result);
+    Q_INVOKABLE QVariantMap readDraft(const QString &key);
+    Q_INVOKABLE bool saveDraft(const QString &key, const QVariantMap &draft);
+    Q_INVOKABLE bool restartDrafts();
+    Q_INVOKABLE QString newRecordId() const;
     QVariantMap conflictReview() const { return m_review; }
     QString reviewError() const { return m_error; }
     QString lastSync() const { return m_lastSync; }
@@ -70,6 +83,8 @@ public:
     Q_INVOKABLE void closeConflictReview();
     Q_INVOKABLE void cancel();
 signals:
+    void workspaceCommitted(const QString &kind);
+    void draftChanged();
     void configurationChanged();
     void keyChanged();
     void changed();
@@ -77,6 +92,12 @@ private:
     enum class Phase { Idle, Preparing, Identifying, Uploading, Exchanging, Downloading, ValidatingImage, Applying };
     bool active(const QString &requestId, Phase phase) const;
     void beginBatch();
+    bool browsing() const { return !m_workspaceRequest.isEmpty() && m_workspaceKind.isEmpty(); }
+    void receiveWorkspace(const QVariantMap &page);
+    QString draftDirectory() const;
+    QString draftPath(const QString &key) const;
+    bool draftFailure(const QString &message);
+    void clearWorkspaceRequest();
     void resetPending();
     void handleBatch(const QVariantMap &batch);
     void identifyCollection();
@@ -139,6 +160,12 @@ private:
     QString m_requestId;
     QString m_collectionId;
     QVariantMap m_syncNotices;
+    QVariantMap m_workspace;
+    QVariantMap m_workspaceRequest;
+    QVariantMap m_workspacePages;
+    QString m_workspaceError;
+    QString m_workspaceKind;
+    QString m_draftError;
     QVariantMap m_review;
     QVariantMap m_reviewRequest;
     QVariantMap m_batch;

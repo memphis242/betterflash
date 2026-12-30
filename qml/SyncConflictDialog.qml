@@ -1,357 +1,497 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtCore
 
 Dialog {
     id: review
     required property var ui
-    property string mergeBase: ""
-    property string draftKey: ""
-    readonly property string conflictKey: page.seq ? [page.seq, page.entity, page.id].join("/") : ""
-    onConflictKeyChanged: {
-        if (draftKey && conflictKey !== draftKey) {
-            drafting = false
-            mergeBase = ""
-            draftKey = ""
-        }
-    }
-    property bool drafting: false
-    readonly property bool merging: mergeBase.length > 0
-    readonly property bool validDraft: firstField.text.trim().length > 0
-        && (!card || page[mergeBase]?.record?.kind === "cloze" || secondField.text.trim().length > 0)
-    readonly property bool copying: pendingChoice === "earlier" || pendingChoice === "incoming"
     property string category: "open"
-    property int position: 0
-    property string pendingChoice: ""
-    readonly property var page: sync.conflictReview || ({})
-    readonly property var totals: sync.syncNotices.summary || ({})
-    readonly property int count: Number(totals[category] || 0)
-    readonly property bool available: !sync.busy && !app.busy && !sync.reviewError
-        && page.status === category && !!page.seq
-    readonly property string side: versions.currentIndex === 0 ? "earlier" : "incoming"
-    readonly property var version: page[side] || ({})
-    readonly property var record: version.record || null
-    readonly property bool card: page.entity === "card"
+    property string tab: "view"
+    property var selectedKeys: []
+    property var collapsed: ({})
+    property var comparisonSelections: ({})
+    property var comparisonInspected: ({})
+    property string focusedKey: ""
+    property string anchorKey: ""
+    property bool comparisonVisible: true
+    property bool phoneDetail: false
+    property bool pendingTarget: false
+    readonly property bool compact: parent.width < 700
+    readonly property var workspace: sync.workspace || ({})
+    readonly property var rows: workspace.rows || []
+    readonly property var detail: workspace.detail || ({})
+    readonly property var selectedRows: rows.filter(row => selectedKeys.includes(key(row)))
+    readonly property bool hasDetail: !!detail.id && !!detail.seq && focusedKey === key(detail)
+    readonly property bool showingDetails: tab === "view" && hasDetail && (!compact || phoneDetail)
+    readonly property var listRows: buildList()
 
     parent: Overlay.overlay
     modal: true
     anchors.centerIn: parent
-    width: Math.min(660, parent.width - 24)
-    height: Math.min(620, parent.height - 24)
-    padding: 16
-    closePolicy: Popup.CloseOnEscape
-    background: Rectangle { color: Theme.surface; radius: 12; border.color: Theme.rule }
+    width: compact ? parent.width : Math.min(parent.width - 32, 1500)
+    height: compact ? parent.height : Math.min(parent.height - 32, 950)
+    padding: compact ? 10 : 16
+    closePolicy: tab === "resolution" ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    background: Rectangle { color: Theme.surface; radius: review.compact ? 0 : 10; border.color: Theme.rule }
+    Overlay.modal: Rectangle { color: Theme.scrim }
 
-    function device(version) {
-        if (!version) return ""
-        return version.local ? "This device" : "Device " + String(version.deviceId || "").slice(0, 6)
+    Settings {
+        id: preferences
+        category: "syncConflictBrowser"
+        property int listWidth: 340
     }
-    function startDraft() {
-        draftKey = conflictKey
-        mergeBase = side
-        firstField.text = card ? record.front : record.name
-        secondField.text = card ? record.back : record.description
-        tagsField.text = card ? record.tags : ""
-        drafting = true
+
+    function key(row) { return [row.entity || "", row.id || "", row.seq || ""].join("/") }
+    function target(row) { return { entity: row.entity, id: row.id, seq: row.seq } }
+    function reopenTarget(row) {
+        const result = target(row)
+        if (row.batchId) result.batchId = row.batchId
+        if (row.revision !== undefined) result.revision = row.revision
+        return result
     }
-    function submit() {
-        if (pendingChoice.startsWith("merge-")) {
-            const edits = card ? { front: firstField.text, back: secondField.text, tags: tagsField.text }
-                               : { name: firstField.text, description: secondField.text }
-            sync.resolveConflict(pendingChoice, edits)
-        } else {
-            sync.resolveConflict(pendingChoice, {})
+    function deckLabel(id) {
+        const deck = (app.decks || []).find(value => value.id === id)
+        return deck ? deck.name : id ? "Deck " + String(id).slice(0, 8) : "Other conflicts"
+    }
+    function buildList() {
+        const groups = []
+        const byId = ({})
+        for (const row of rows) {
+            const deckId = String(row.deckId || (row.entity === "deck" ? row.id : ""))
+            if (!byId[deckId]) {
+                byId[deckId] = { heading: true, deckId: deckId, name: deckLabel(deckId), entries: [] }
+                groups.push(byId[deckId])
+            }
+            byId[deckId].entries.push(row)
         }
-        pendingChoice = ""
+        groups.sort((a, b) => a.name.localeCompare(b.name) || a.deckId.localeCompare(b.deckId))
+        const result = []
+        for (const group of groups) {
+            result.push(group)
+            if (!collapsed[group.deckId])
+                for (const row of group.entries) result.push({ heading: false, row: row, deckId: group.deckId })
+        }
+        return result
     }
-    function load(index) {
-        mergeBase = ""
-        drafting = false
-        pendingChoice = ""
-        draftKey = ""
-        position = index
-        versions.currentIndex = 0
-        sync.reviewConflicts(category, index)
+    function toggleDeck(deckId) {
+        const value = Object.assign({}, collapsed)
+        value[deckId] = !value[deckId]
+        collapsed = value
     }
+    function selectDeck(group) {
+        const keys = new Set(selectedKeys)
+        const all = group.entries.every(row => keys.has(key(row)))
+        for (const row of group.entries) {
+            if (all) keys.delete(key(row))
+            else keys.add(key(row))
+        }
+        selectedKeys = Array.from(keys)
+    }
+    function inspect(row) {
+        if (!row || sync.busy) return
+        focusedKey = key(row)
+        phoneDetail = true
+        sync.loadWorkspace(category, target(row), 0)
+    }
+    function select(row, modifiers) {
+        const id = key(row)
+        let selection = []
+        if (modifiers & Qt.ShiftModifier && anchorKey) {
+            const start = rows.findIndex(item => key(item) === anchorKey)
+            const end = rows.findIndex(item => key(item) === id)
+            if (start >= 0 && end >= 0)
+                selection = rows.slice(Math.min(start, end), Math.max(start, end) + 1).map(key)
+        } else if (modifiers & Qt.ControlModifier || modifiers & Qt.MetaModifier) {
+            selection = selectedKeys.slice()
+            const existing = selection.indexOf(id)
+            if (existing < 0) selection.push(id)
+            else selection.splice(existing, 1)
+            anchorKey = id
+        } else {
+            selection = [id]
+            anchorKey = id
+        }
+        selectedKeys = selection
+        inspect(row)
+    }
+    function selectAll() { selectedKeys = rows.map(key) }
     function showCategory(status, entity, id) {
         category = status
+        tab = "view"
+        selectedKeys = []
+        focusedKey = ""
+        phoneDetail = !!entity && !!id
+        pendingTarget = phoneDetail
         open()
-        if (entity && id) {
-            mergeBase = ""
-            drafting = false
-            pendingChoice = ""
-            draftKey = ""
-            versions.currentIndex = 0
-            sync.reviewRecordConflict(entity, id)
-        } else load(0)
+        sync.loadWorkspace(status, entity && id ? { entity: entity, id: id } : {}, 0)
     }
-    function describe(value) {
-        if (!value) return "This change deleted the record."
-        if (!card)
-            return value.name + "\n\n" + value.description
-                + (value.parentId ? "\n\nParent deck ID  " + value.parentId : "\n\nTop-level deck")
-                + (value.tagVocabulary?.length ? "\n\nTags  " + value.tagVocabulary.join(", ") : "")
-        const deck = app.decks.find(d => d.id === value.deckId)
-        return value.front + "\n\n" + value.back
-            + "\n\nDeck  " + (deck ? deck.name : value.deckId)
-            + "\nType  " + value.kind + "    Points  " + value.pointCount
-            + (value.tags ? "\nTags  " + value.tags : "")
-            + (value.narrations ? "\nRecordings  " + Object.keys(value.narrations).length : "")
+    function startResolution(row) {
+        if (row && !selectedKeys.includes(key(row))) selectedKeys = [key(row)]
+        if (row && key(row) !== focusedKey) inspect(row)
+        if (selectedKeys.length) tab = "resolution"
     }
-    onClosed: {
-        draftKey = ""
-        mergeBase = ""
-        drafting = false
-        pendingChoice = ""
-        sync.closeConflictReview()
+    function openHistory() {
+        category = "resolved"
+        tab = "view"
+        selectedKeys = []
+        focusedKey = ""
+        phoneDetail = false
+        pendingTarget = false
+        sync.loadWorkspace("resolved", {}, 0)
     }
-    contentItem: ColumnLayout {
-        id: panel
-        spacing: 12
-        TapHandler {
-            onTapped: eventPoint => {
-                for (const editor of [firstField, secondField, tagsField]) {
-                    if (!editor.activeFocus) continue
-                    const local = editor.mapFromItem(panel, eventPoint.position)
-                    if (!editor.contains(local)) editor.focus = false
-                }
-            }
+    function openConflicts() {
+        category = "open"
+        tab = "view"
+        selectedKeys = []
+        focusedKey = ""
+        phoneDetail = false
+        pendingTarget = false
+        sync.loadWorkspace("open", {}, 0)
+    }
+    onClosed: sync.closeConflictReview()
+    onWorkspaceChanged: {
+        if (!pendingTarget || !detail.id || !detail.seq) return
+        const row = rows.find(value => key(value) === key(detail))
+        if (!row) return
+        selectedKeys = [key(row)]
+        anchorKey = key(row)
+        focusedKey = key(row)
+        pendingTarget = false
+    }
+
+    Connections {
+        target: sync
+        function onWorkspaceCommitted(kind) {
+            if (!review.visible) return
+            review.selectedKeys = []
+            review.tab = "view"
+            review.focusedKey = ""
+            review.phoneDetail = false
+            review.pendingTarget = false
+            if (kind === "reopen") review.category = "open"
+            sync.loadWorkspace(review.category, {}, 0)
         }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 10
         RowLayout {
             Layout.fillWidth: true
+            AppButton {
+                visible: review.compact && review.phoneDetail && review.tab === "view"
+                text: "Back"
+                onClicked: review.phoneDetail = false
+            }
             Label {
                 Layout.fillWidth: true
-                text: review.category === "open" ? "Needs review" : "Resolution history"
+                text: review.category === "resolved" ? "Resolution history" : "Synchronization conflicts"
                 color: Theme.ink
                 font.bold: true
                 font.pixelSize: 18
                 elide: Text.ElideRight
             }
+            AppButton {
+                text: review.category === "open" ? "History" : "Open conflicts"
+                enabled: !sync.busy
+                onClicked: review.category === "open" ? review.openHistory() : review.openConflicts()
+            }
             AppButton { text: "Close"; onClicked: review.close() }
         }
-        Label {
-            Layout.fillWidth: true
-            visible: sync.busy || !!sync.reviewError || !review.page.seq
-            text: sync.busy ? sync.status : sync.reviewError || (review.category === "open"
-                ? "No conflicts need review." : "No saved decisions.")
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: Theme.ink
-        }
-        AppButton {
-            visible: !!sync.reviewError && !sync.busy
-            text: "Refresh"
-            onClicked: {
-                if (review.merging) sync.reviewConflicts(review.category, review.position)
-                else review.load(review.position)
-            }
-        }
         RowLayout {
-            visible: review.available
             Layout.fillWidth: true
-            enabled: !review.pendingChoice && !review.merging
+            visible: review.category === "open"
+            AppTabButton {
+                text: "View"
+                checked: review.tab === "view"
+                onClicked: review.tab = "view"
+                Layout.preferredWidth: 120
+            }
+            AppTabButton {
+                text: "Resolution"
+                checked: review.tab === "resolution"
+                enabled: review.selectedRows.length > 0
+                onClicked: review.tab = "resolution"
+                Layout.preferredWidth: 140
+            }
+            Item { Layout.fillWidth: true }
             AppButton {
-                text: "Previous"
-                enabled: Number(review.page.offset) > 0
-                onClicked: review.load(review.page.offset - 1)
+                visible: review.selectedRows.length > 1 && review.tab === "view"
+                text: "Resolve " + review.selectedRows.length
+                primary: true
+                enabled: !sync.busy
+                onClicked: review.startResolution(null)
             }
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                color: Theme.ink
-                text: (review.card ? "Card " : "Deck ") + (Number(review.page.offset || 0) + 1) + " of " + review.count
-                wrapMode: Text.Wrap
-            }
-            AppButton {
-                text: "Next"
-                enabled: Number(review.page.offset) + 1 < review.count
-                onClicked: review.load(review.page.offset + 1)
-            }
-        }
-        TabBar {
-            id: versions
-            visible: review.available && !review.drafting
-            enabled: !review.pendingChoice
-            Layout.fillWidth: true
-            background: Item {}
-            AppTabButton { text: review.device(review.page.earlier); implicitHeight: 38 }
-            AppTabButton { text: review.device(review.page.incoming); implicitHeight: 38 }
         }
         Label {
-            Layout.fillWidth: true
-            visible: review.available
+            visible: !!sync.workspaceError
+            text: sync.workspaceError
             textFormat: Text.PlainText
-            color: Theme.inkMuted
+            color: Theme.error
             wrapMode: Text.Wrap
-            text: review.drafting ? "Editing a draft based on " + review.device(review.page[review.mergeBase])
-                : review.version.createdAt ? review.device(review.version)
-                + "  ·  " + review.ui.dateTime(review.version.createdAt) + "  ·  Change " + review.version.seq : ""
+            Layout.fillWidth: true
         }
-        ScrollView {
-            id: scroll
-            visible: !review.drafting || !review.available
+        Label {
+            visible: sync.busy
+            text: "Loading synchronization conflicts..."
+            color: Theme.inkMuted
+        }
+        Label {
+            visible: !sync.busy && !sync.workspaceError && review.rows.length === 0
+            text: review.category === "open" ? "No open conflicts." : "No resolved conflicts."
+            color: Theme.inkMuted
+            Layout.fillWidth: true
+        }
+
+        RowLayout {
+            visible: review.tab === "view" && review.rows.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 0
-            clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            TextArea {
-                visible: review.available
-                readOnly: true
-                selectByMouse: true
-                textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.Wrap
-                text: review.available ? review.describe(review.record) : ""
-                onTextChanged: cursorPosition = 0
-                color: Theme.ink
-                font.pixelSize: 16
-                padding: 12
-                background: Rectangle { color: Theme.surfaceRaised; radius: 7 }
-            }
-        }
-        component DraftField: TextArea {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 110
-            wrapMode: TextEdit.Wrap
-            textFormat: TextEdit.PlainText
-            selectByMouse: true
-            readOnly: !!review.pendingChoice
-            padding: 10
-            color: Theme.ink
-            background: Rectangle {
-                color: Theme.surfaceRaised
-                border.color: parent.activeFocus ? Theme.accent : Theme.rule
-                border.width: parent.activeFocus ? 2 : 1
-                radius: 5
-            }
-            Keys.onEscapePressed: focus = false
-            Keys.onPressed: event => {
-                if (review.validDraft && event.key === Qt.Key_Return && (event.modifiers & Qt.ControlModifier)) {
-                    review.pendingChoice = "merge-" + review.mergeBase
-                    event.accepted = true
+            spacing: 0
+            ListView {
+                id: conflictList
+                visible: !review.compact || !review.phoneDetail
+                Layout.fillWidth: !review.showingDetails
+                Layout.preferredWidth: review.showingDetails ? Math.min(preferences.listWidth, parent.width * 0.45) : -1
+                Layout.fillHeight: true
+                Layout.minimumWidth: review.showingDetails ? 180 : 0
+                clip: true
+                model: review.listRows
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) {
+                        review.selectAll(); event.accepted = true
+                    } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Space) && currentIndex >= 0) {
+                        const entry = review.listRows[currentIndex]
+                        if (entry.heading) review.toggleDeck(entry.deckId)
+                        else review.select(entry.row, event.modifiers)
+                        event.accepted = true
+                    }
+                }
+                delegate: Item {
+                    id: listEntry
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width - 14
+                    height: modelData.heading ? 48 : rowContent.implicitHeight + 20
+                    Rectangle {
+                        anchors.fill: parent
+                        color: !listEntry.modelData.heading && review.selectedKeys.includes(review.key(listEntry.modelData.row))
+                            ? Theme.accentSoft : Theme.transparent
+                        border.color: !listEntry.modelData.heading && review.focusedKey === review.key(listEntry.modelData.row)
+                            ? Theme.accent : Theme.rule
+                        border.width: !listEntry.modelData.heading && review.focusedKey === review.key(listEntry.modelData.row) ? 2 : 1
+                    }
+                    RowLayout {
+                        id: rowContent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: 8
+                        spacing: 8
+                        AppButton {
+                            visible: !!listEntry.modelData.heading
+                            text: review.collapsed[listEntry.modelData.deckId] ? "+" : "-"
+                            hint: review.collapsed[listEntry.modelData.deckId] ? "Expand deck" : "Collapse deck"
+                            Accessible.name: hint
+                            implicitWidth: 38
+                            onClicked: review.toggleDeck(listEntry.modelData.deckId)
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 3
+                            Label {
+                                Layout.fillWidth: true
+                                text: listEntry.modelData.heading
+                                    ? listEntry.modelData.name + " (" + listEntry.modelData.entries.length + ")"
+                                    : String(listEntry.modelData.row.title || (listEntry.modelData.row.entity === "deck" ? "Deck" : "Card"))
+                                textFormat: Text.PlainText
+                                color: Theme.ink
+                                font.bold: !!listEntry.modelData.heading
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                visible: !listEntry.modelData.heading
+                                Layout.fillWidth: true
+                                text: listEntry.modelData.heading ? "" : (listEntry.modelData.row.deleted ? "Deletion and edit" : "Competing changes")
+                                    + "  " + String(listEntry.modelData.row.createdAt || "")
+                                color: Theme.inkMuted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                visible: !listEntry.modelData.heading
+                                Layout.fillWidth: true
+                                text: listEntry.modelData.heading ? "" : (listEntry.modelData.row.deviceIds || []).map(id =>
+                                    id === review.workspace.deviceId ? "This device" : "Device " + String(id).slice(0, 8)).join(", ")
+                                color: Theme.inkMuted
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+                        AppButton {
+                            visible: !!listEntry.modelData.heading && review.category === "open"
+                            text: "Select deck"
+                            onClicked: review.selectDeck(listEntry.modelData)
+                        }
+                        AppButton {
+                            visible: !listEntry.modelData.heading && review.category === "open" && !review.showingDetails
+                            text: "Resolve"
+                            enabled: !sync.busy
+                            onClicked: { review.select(listEntry.modelData.row, Qt.NoModifier); review.startResolution(listEntry.modelData.row) }
+                        }
+                    }
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        onTapped: (point, button) => {
+                            conflictList.currentIndex = listEntry.index
+                            conflictList.forceActiveFocus()
+                            if (listEntry.modelData.heading) review.toggleDeck(listEntry.modelData.deckId)
+                            else review.select(listEntry.modelData.row, Qt.application.keyboardModifiers)
+                        }
+                        onLongPressed: {
+                            if (!listEntry.modelData.heading) review.select(listEntry.modelData.row, Qt.ControlModifier)
+                        }
+                    }
                 }
             }
-        }
-        ScrollView {
-            id: draftScroll
-            visible: review.drafting && review.available
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 0
-            clip: true
-            contentWidth: availableWidth
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Rectangle {
+                visible: review.showingDetails && !review.compact
+                Layout.fillHeight: true
+                Layout.preferredWidth: 8
+                color: dividerHover.hovered ? Theme.accent : Theme.rule
+                HoverHandler { id: dividerHover; cursorShape: Qt.SplitHCursor }
+                DragHandler {
+                    id: dividerDrag
+                    target: null
+                    property real initialWidth: 0
+                    onActiveChanged: if (active) initialWidth = preferences.listWidth
+                    onTranslationChanged: if (active)
+                        preferences.listWidth = Math.max(180, Math.min(650, initialWidth + translation.x))
+                }
+                focus: true
+                Keys.onLeftPressed: preferences.listWidth = Math.max(180, preferences.listWidth - 20)
+                Keys.onRightPressed: preferences.listWidth = Math.min(650, preferences.listWidth + 20)
+                Accessible.name: "Resize conflict list"
+            }
             ColumnLayout {
-                width: draftScroll.availableWidth
-                spacing: 6
-                Label { text: review.card ? "Front" : "Deck name"; color: Theme.ink }
-                DraftField { id: firstField; Layout.preferredHeight: Math.max(70, implicitHeight) }
-                Label { text: review.card ? "Back" : "Description"; color: Theme.ink }
-                DraftField { id: secondField; Layout.preferredHeight: Math.max(70, implicitHeight) }
-                Label { visible: review.card; text: "Tags"; color: Theme.ink }
-                DraftField { id: tagsField; visible: review.card; Layout.preferredHeight: Math.max(42, implicitHeight) }
-            }
-        }
-        Label {
-            visible: review.available
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: Theme.inkMuted
-            text: {
-                if (review.category === "resolved") {
-                    const action = review.page.choice || ""
-                    const source = review.device(review.page[action.split("-").pop()])
-                    const label = action === "keep" ? "Kept the current record."
-                        : action.startsWith("merge-") ? "Applied a manual merge based on " + source + "."
-                        : action.startsWith("use-") ? "Applied the version from " + source + "."
-                        : "Saved a separate copy from " + source + "."
-                    return label + "  " + (review.page.decidedAt ? review.ui.dateTime(review.page.decidedAt) : "")
+                visible: review.showingDetails
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: String(review.detail.entity === "deck" ? "Deck" : "Card")
+                        color: Theme.ink
+                        font.bold: true
+                    }
+                    AppButton {
+                        visible: review.category === "open"
+                        text: "Resolve"
+                        primary: true
+                        enabled: !sync.busy && review.selectedRows.length > 0
+                        onClicked: review.startResolution(null)
+                    }
+                    AppButton {
+                        visible: review.category === "resolved"
+                        text: review.selectedRows.length > 1 ? "Reopen selected" : "Reopen conflict"
+                        enabled: !sync.busy
+                        onClicked: reopenConfirmation.open()
+                    }
+                    AppButton {
+                        visible: review.category === "resolved" && !!review.detail.batchId
+                        text: "Select batch"
+                        hint: "Select all resolutions from this batch"
+                        onClicked: review.selectedKeys = review.rows.filter(row => row.batchId === review.detail.batchId).map(review.key)
+                    }
                 }
-                if (review.copying) return review.card
-                    ? "Keep the current record and add a separate card with fresh schedules on all devices?"
-                    : "Keep the current record and copy the deck details only, without its contents?"
-                if (review.pendingChoice === "keep") return "Keep the latest record and close this conflict on all devices?"
-                if (review.pendingChoice) {
-                    const warning = review.page.newer ? "This will replace newer changes. " : ""
-                    if (!review.record && !review.drafting) return warning + "Apply this deletion on all devices?"
-                    return warning + "Apply this " + (review.drafting ? "draft" : "version") + " to the original record on all devices?"
+                SyncConflictComparison {
+                    id: comparison
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 0
+                    detail: review.detail
+                    deviceId: String(review.workspace.deviceId || "")
+                    compact: review.compact
+                    selections: review.comparisonSelections
+                    inspected: review.comparisonInspected
                 }
-                if (review.drafting && !review.validDraft)
-                    return review.card ? "Enter a question and an answer, or use a cloze prompt." : "Enter a deck name."
-                if (review.merging) return "The draft keeps other settings from the selected starting version."
-                return review.page.newer ? "This record has newer changes. Keep them or recover a separate copy of a displayed version."
-                    : "Choose a device version or start a manual merge from the selected version."
             }
         }
         ColumnLayout {
+            visible: review.tab === "resolution" && review.category === "open"
             Layout.fillWidth: true
-            visible: review.available && review.category === "open" && !review.pendingChoice && !review.merging
-            AppButton {
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            spacing: 8
+            RowLayout {
                 Layout.fillWidth: true
-                primary: true
-                text: (review.record ? "Use version from " : "Use deletion from ")
-                      + (review.version.local ? "this device" : review.device(review.version))
-                enabled: !review.page.newer
-                onClicked: review.pendingChoice = "use-" + review.side
+                Label { text: "Comparison"; color: Theme.ink; font.bold: true; Layout.fillWidth: true }
+                AppButton {
+                    text: review.comparisonVisible ? "Collapse" : "Expand"
+                    onClicked: review.comparisonVisible = !review.comparisonVisible
+                }
+            }
+            SyncConflictComparison {
+                visible: review.comparisonVisible && review.hasDetail
+                Layout.fillWidth: true
+                Layout.preferredHeight: review.comparisonVisible ? Math.max(160, parent.height * 0.42) : 0
+                Layout.minimumHeight: 0
+                detail: review.detail
+                deviceId: String(review.workspace.deviceId || "")
+                compact: review.compact
+                selections: review.comparisonSelections
+                inspected: review.comparisonInspected
+            }
+            ResolutionPane {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 0
+                ui: review.ui
+                rows: review.selectedRows
+                detail: review.detail
+                onFinished: review.tab = "view"
+                onInspectRequested: row => review.inspect(row)
+            }
+        }
+    }
+
+    Dialog {
+        id: reopenConfirmation
+        parent: Overlay.overlay
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(520, parent.width - 24)
+        padding: 16
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { color: Theme.surface; radius: 8; border.color: Theme.rule }
+        contentItem: ColumnLayout {
+            Label { text: "Reopen conflict?"; color: Theme.ink; font.bold: true; font.pixelSize: 17 }
+            Label {
+                Layout.fillWidth: true
+                text: (review.selectedRows.length > 1 ? review.selectedRows.length + " conflicts will reopen. " : "")
+                    + "Existing results, independent copies, later edits and reviews remain available. Conflicted cards leave the review queue until resolved."
+                color: Theme.ink
+                wrapMode: Text.Wrap
             }
             RowLayout {
                 Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton { text: "Cancel"; onClicked: reopenConfirmation.close() }
                 AppButton {
-                    Layout.fillWidth: true
-                    text: "Merge manually"
-                    enabled: !!review.record && !review.page.newer
-                    onClicked: review.startDraft()
+                    text: "Reopen conflict"
+                    primary: true
+                    onClicked: {
+                        sync.submitWorkspace("reopen", review.workspace.cursor,
+                            review.selectedRows.map(review.reopenTarget))
+                        reopenConfirmation.close()
+                    }
                 }
-                AppButton {
-                    Layout.fillWidth: true
-                    readonly property bool both: !!review.page.earlier?.record && !!review.page.incoming?.record && !review.page.newer
-                    text: both ? "Keep both" : "Recover copy"
-                    enabled: !!review.record || both
-                    onClicked: review.pendingChoice = both ? "earlier" : review.side
-                }
-            }
-            AppButton {
-                visible: !!review.page.newer
-                Layout.fillWidth: true
-                text: "Keep latest changes"
-                onClicked: review.pendingChoice = "keep"
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: review.available && review.merging && !review.pendingChoice
-            AppButton {
-                Layout.fillWidth: true
-                text: review.drafting ? "Compare" : "Draft"
-                onClicked: review.drafting = !review.drafting
-            }
-            AppButton {
-                Layout.fillWidth: true
-                text: "Cancel"
-                onClicked: { review.mergeBase = ""; review.drafting = false; review.draftKey = "" }
-            }
-            AppButton {
-                Layout.fillWidth: true
-                primary: true
-                enabled: review.drafting && review.validDraft
-                text: "Apply"
-                onClicked: review.pendingChoice = "merge-" + review.mergeBase
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: review.available && !!review.pendingChoice
-            AppButton {
-                Layout.fillWidth: true
-                text: "Cancel"
-                onClicked: review.pendingChoice = ""
-            }
-            AppButton {
-                Layout.fillWidth: true
-                primary: true
-                text: review.copying ? "Create copy" : "Confirm"
-                onClicked: review.submit()
             }
         }
     }

@@ -612,6 +612,7 @@ void AppController::setSpokenAnswer(const QString &answer)
 {m_spokenAnswer=answer.left(1024*1024);emit spokenAnswerChanged();}
 void AppController::refresh() {invoke([](DatabaseWorker *worker){worker->snapshot();});}
 void AppController::acknowledgeSyncNotices(const QString &revision) {invoke([revision](DatabaseWorker *worker){worker->acknowledgeSyncNotices(revision);});}
+void AppController::requestSyncIdentity(const QString &requestId) {invoke([=](DatabaseWorker *worker){worker->requestSyncBatch(requestId,true);});}
 void AppController::requestSyncBatch(const QString &requestId) {invoke([=](DatabaseWorker *worker){worker->requestSyncBatch(requestId);});}
 void AppController::applySyncResponse(const QVariantMap &response)
 {invoke([=](DatabaseWorker *worker){worker->applySyncResponse(response);});}
