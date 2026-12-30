@@ -112,7 +112,7 @@ std::expected<struct checkpoints::Snapshot, QString> readCurrentSnapshot(QSqlDat
     if (!model::validUuid(rootId))
         return std::unexpected(QStringLiteral("Choose an existing deck before opening checkpoints."));
     QSqlQuery decks(database);
-    decks.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT d.id,d.name,d.description,d.created_at,d.parent_id,d.tag_vocabulary,d.local_only FROM decks d JOIN subtree s ON s.id=d.id ORDER BY d.id"));
+    decks.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT d.id,d.name,d.description,d.created_at,d.parent_id,d.tag_vocabulary,d.local_only IS NOT 0 FROM decks d JOIN subtree s ON s.id=d.id ORDER BY d.id"));
     decks.addBindValue(rootId);
     if (!decks.exec()) return std::unexpected(decks.lastError().text());
     QVariantList deckMaps;
@@ -137,7 +137,7 @@ std::expected<struct checkpoints::Snapshot, QString> readCurrentSnapshot(QSqlDat
     if (deckMaps.isEmpty())
         return std::unexpected(QStringLiteral("This deck no longer exists. Refresh the library."));
     QSqlQuery cards(database);
-    cards.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT n.id,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,n.created_at,n.modified_at,n.local_only FROM notes n JOIN subtree s ON s.id=n.deck_id ORDER BY n.id"));
+    cards.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT n.id,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,n.created_at,n.modified_at,n.local_only IS NOT 0 FROM notes n JOIN subtree s ON s.id=n.deck_id ORDER BY n.id"));
     cards.addBindValue(rootId);
     if (!cards.exec()) return std::unexpected(cards.lastError().text());
     QVariantList cardMaps;
@@ -220,19 +220,34 @@ QVariantMap checkpointMetadata(const struct StoredCheckpoint &record)
     return result;
 }
 
-struct checkpoints::Snapshot restoredAtCurrentParent(const struct checkpoints::Snapshot &current,
-                                                     const struct checkpoints::Snapshot &target)
+// Decks protected by a mark inside the snapshot; marks above its root apply
+// equally before and after a restore.
+QSet<QString> protectedDecks(const struct checkpoints::Snapshot &snapshot)
+{
+    QList<struct model::Deck> decks = snapshot.decks;
+    for (struct model::Deck &record : decks) if (record.id == snapshot.rootId) record.parentId.clear();
+    return model::effectiveLocalOnlyDecks(decks);
+}
+
+std::expected<struct checkpoints::Snapshot, QString> restoredAtCurrentParent(const QSqlDatabase &database,
+                                                                           const struct checkpoints::Snapshot &current,
+                                                                           const struct checkpoints::Snapshot &target)
 {
     assert(current.rootId == target.rootId);
     const auto root = std::find_if(current.decks.cbegin(), current.decks.cend(), [&](const struct model::Deck &entry) { return entry.id == current.rootId; });
     assert(root != current.decks.cend());
+    QSet<QString> deletedMarks;
+    QSqlQuery marks(database);
+    if (!marks.exec("SELECT entity_id FROM deleted_local_only WHERE local_only<>0")) return std::unexpected(marks.lastError().text());
+    while (marks.next()) deletedMarks.insert(marks.value(0).toString());
+    if (marks.lastError().isValid()) return std::unexpected(marks.lastError().text());
     struct checkpoints::Snapshot result = target;
     for (struct model::Deck &record : result.decks) {
         if (record.id == result.rootId) record.parentId = root->parentId;
         // Restoring earlier content never opens a protected record to remote services.
         const auto live=std::find_if(current.decks.cbegin(),current.decks.cend(),
             [&](const struct model::Deck &entry) { return entry.id == record.id; });
-        if (live!=current.decks.cend()) record.localOnly=record.localOnly || live->localOnly;
+        record.localOnly = record.localOnly || (live!=current.decks.cend() ? live->localOnly : deletedMarks.contains(record.id));
         if (result.decksWithoutVocabulary.contains(record.id)) {
             const auto existing=std::find_if(current.decks.cbegin(),current.decks.cend(),
                 [&](const struct model::Deck &entry) { return entry.id == record.id; });
@@ -242,7 +257,17 @@ struct checkpoints::Snapshot restoredAtCurrentParent(const struct checkpoints::S
     result.decksWithoutVocabulary.clear();
     QHash<QString, bool> cardMarks;
     for (const struct model::Card &record : current.cards) cardMarks.insert(record.id, record.localOnly);
-    for (struct model::Card &record : result.cards) record.localOnly = record.localOnly || cardMarks.value(record.id);
+    for (struct model::Card &record : result.cards)
+        record.localOnly = record.localOnly || cardMarks.value(record.id, deletedMarks.contains(record.id));
+    // A record leaving a protected subdeck keeps that protection as its own mark.
+    const QSet<QString> protectedBefore = protectedDecks(current);
+    for (struct model::Deck &record : result.decks)
+        if (protectedBefore.contains(record.id) && !protectedDecks(result).contains(record.id)) record.localOnly = true;
+    const QSet<QString> protectedAfter = protectedDecks(result);
+    QSet<QString> protectedCards;
+    for (const struct model::Card &record : current.cards) if (protectedBefore.contains(record.deckId)) protectedCards.insert(record.id);
+    for (struct model::Card &record : result.cards)
+        if (protectedCards.contains(record.id) && !protectedAfter.contains(record.deckId)) record.localOnly = true;
     result.recordsWithoutLocalOnly.clear();
     return result;
 }
@@ -280,7 +305,7 @@ std::expected<QList<struct model::Deck>, QString> readAncestors(QSqlDatabase &da
             return std::unexpected(QStringLiteral("The deck's ancestor chain is cyclic or exceeds its record limit. Repair the hierarchy before restoring."));
         seen.insert(parent);
         QSqlQuery query(database);
-        query.prepare("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks WHERE id=?");
+        query.prepare("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only IS NOT 0 FROM decks WHERE id=?");
         query.addBindValue(parent);
         if (!query.exec()) return std::unexpected(query.lastError().text());
         if (!query.next()) return std::unexpected(QStringLiteral("A parent deck is missing. Move this deck to an existing parent before restoring."));
@@ -597,7 +622,9 @@ void DatabaseWorker::loadCheckpointChanges(const QString &deckId, const QString 
     if (!current) { reject(current.error()); return; }
     if (!target) { reject(target.error()); return; }
     if (!*target) { reject(QStringLiteral("This checkpoint no longer exists. Refresh the checkpoint timeline.")); return; }
-    const struct checkpoints::Snapshot restored = restoredAtCurrentParent(*current, (*target)->snapshot);
+    const auto planned = restoredAtCurrentParent(m_db, *current, (*target)->snapshot);
+    if (!planned) { reject(planned.error()); return; }
+    const struct checkpoints::Snapshot &restored = *planned;
     QVariantMap result = checkpoints::diff(*current, restored);
     result.insert("ok", true);
     result.insert("token", contentToken(*current, *target, QStringLiteral("restore")));
@@ -678,7 +705,9 @@ void DatabaseWorker::restoreDeckCheckpoint(const QString &deckId, const QString 
     if (expectedToken.isEmpty() || expectedToken != contentToken(*current, *target, QStringLiteral("restore"))) {
         reject("CHECKPOINT_STALE", "The deck or selected checkpoint changed. Refresh the restore preview and try again."); return;
     }
-    const struct checkpoints::Snapshot restored = restoredAtCurrentParent(*current, (*target)->snapshot);
+    const auto planned = restoredAtCurrentParent(m_db, *current, (*target)->snapshot);
+    if (!planned) { reject("CHECKPOINT_STORAGE", "Could not read which deleted records are local only. No deck records changed. Check storage and try again.", planned.error()); return; }
+    const struct checkpoints::Snapshot &restored = *planned;
     QSet<QString> currentDeckIds;
     QSet<QString> currentCardIds;
     for (const struct model::Deck &record : current->decks) currentDeckIds.insert(record.id);

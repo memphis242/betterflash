@@ -366,6 +366,7 @@ Dialog {
                             onClicked: cardMenu.open()
                             CardActionsMenu {
                                 id: cardMenu
+                                objectName: "cardDetailActionsMenu"
                                 y: parent.height
                                 ui: detail.ui
                                 cardId: detail.cardId

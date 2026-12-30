@@ -1207,17 +1207,23 @@ class Store:
         return page
 
     @staticmethod
+    def own_mark(database, entity, identifier):
+        """The last ordered mark on a record, surviving its deletion, and its last saved content."""
+        marked, record = False, None
+        for row in database.execute("SELECT event_json FROM events WHERE instr(event_json,?) ORDER BY seq", (identifier,)):
+            for kind, target, encoded in Store.content_targets(json.loads(row[0]), establish_deck=True):
+                if kind == entity and target == identifier and encoded is not None:
+                    record = json.loads(encoded)
+                    marked = record.get("localOnly", marked)
+        return marked, record
+
+    @staticmethod
     def local_only(database, entity, identifier):
         """Whether the last ordered mark on a record, or on a deck above it, reserves it for local models."""
         visited = set()
         while identifier and (entity, identifier) not in visited:
             visited.add((entity, identifier))
-            marked, record = False, None
-            for row in database.execute("SELECT event_json FROM events WHERE instr(event_json,?) ORDER BY seq", (identifier,)):
-                for kind, target, encoded in Store.content_targets(json.loads(row[0]), establish_deck=True):
-                    if kind == entity and target == identifier and encoded is not None:
-                        record = json.loads(encoded)
-                        marked = record.get("localOnly", marked)
+            marked, record = Store.own_mark(database, entity, identifier)
             if marked:
                 return True
             if record is None:
@@ -1270,7 +1276,10 @@ class Store:
         parent = record.get("parentId", "") if entity == "deck" else record["deckId"]
         missing = parent and not database.execute(
             "SELECT 1 FROM deck_parents WHERE deck_id=? AND deleted=0", (parent,)).fetchone()
-        if missing and self.local_only(database, "deck", parent):
+        # The chosen version decides the content, never the mark: an old version may
+        # predate it, and devices that applied a deletion need the event to carry it.
+        record = {key: value for key, value in record.items() if key != "localOnly"}
+        if self.own_mark(database, entity, identifier)[0] or (missing and self.local_only(database, "deck", parent)):
             record = dict(record, localOnly=True)
         if entity == "deck":
             if missing:

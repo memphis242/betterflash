@@ -40,7 +40,10 @@ private:
 // inherited from a parent deck.
 class LocalOnlyIndex final {
 public:
-    // Without a collection nothing can be confirmed, so attributed content is restricted.
+    // Until a collection is loaded nothing can be confirmed, so attributed content is restricted.
+    LocalOnlyIndex() = default;
+    LocalOnlyIndex(const QVariantList &decks, const QVariantList &cards);
+    // The index the application keeps for its current snapshot; copies share its data.
     explicit LocalOnlyIndex(const AppController *app);
 
     [[nodiscard]] bool anyMarked() const { return !m_collectionAvailable || !m_markedCards.isEmpty() || !m_markedDecks.isEmpty(); }

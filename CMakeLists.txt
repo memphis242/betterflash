@@ -189,7 +189,12 @@ if(BUILD_TESTING AND NOT ANDROID)
             "-DBETTERFLASH_ARTIFACT_DIR=${CMAKE_CURRENT_BINARY_DIR}/artifacts/gui-utc14"
             "-DBETTERFLASH_SWEEP_TIMEZONE=Pacific/Kiritimati"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GuiSweep.cmake")
-        set_tests_properties(gui gui-utc14 PROPERTIES TIMEOUT 200)
+        add_test(NAME gui-local-only COMMAND "${CMAKE_COMMAND}"
+            "-DBETTERFLASH_EXECUTABLE=$<TARGET_FILE:betterflash>"
+            "-DBETTERFLASH_ARTIFACT_DIR=${CMAKE_CURRENT_BINARY_DIR}/artifacts/gui-local-only"
+            "-DBETTERFLASH_GUI_CASE=local-only"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GuiSweep.cmake")
+        set_tests_properties(gui gui-utc14 gui-local-only PROPERTIES TIMEOUT 200)
     endif()
     foreach(test_name core voice search)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test_name}_test.cpp")
@@ -204,6 +209,12 @@ if(BUILD_TESTING AND NOT ANDROID)
         target_link_libraries(due_refresh_test PRIVATE betterflash_core Qt6::Test)
         add_test(NAME due-refresh COMMAND due_refresh_test)
         set_tests_properties(due-refresh PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_only_test.cpp")
+        qt_add_executable(local_only_test tests/local_only_test.cpp)
+        target_link_libraries(local_only_test PRIVATE betterflash_core Qt6::Test)
+        add_test(NAME local-only COMMAND local_only_test)
+        set_tests_properties(local-only PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
     qt_add_executable(collection_resilience_test tests/collection_resilience_test.cpp)
     target_link_libraries(collection_resilience_test PRIVATE betterflash_core Qt6::Test)
@@ -228,6 +239,10 @@ if(BUILD_TESTING AND NOT ANDROID)
         add_test(NAME providers COMMAND provider_test)
         set_tests_properties(providers PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
+    qt_add_executable(local_only_outbound_test tests/local_only_outbound_test.cpp)
+    target_link_libraries(local_only_outbound_test PRIVATE betterflash_voice betterflash_search betterflash_integrations Qt6::Test)
+    add_test(NAME local-only-outbound COMMAND local_only_outbound_test)
+    set_tests_properties(local-only-outbound PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_test(NAME sync-server COMMAND "${Python3_EXECUTABLE}" -W error::ResourceWarning
         -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/server/tests")
     set_tests_properties(sync-server PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")

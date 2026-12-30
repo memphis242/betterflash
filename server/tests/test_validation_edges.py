@@ -29,6 +29,21 @@ class ValidationEdgeTests(unittest.TestCase):
             with self.subTest(tags=tags): self.reject(lambda: main.validate_deck(dict(deck, tagVocabulary=tags)))
         self.reject(lambda: main.validate_deck(dict(deck, parentId=deck['id'])))
 
+    def test_local_only_mark_must_be_a_boolean(self):
+        deck = {'id': str(uuid4()), 'name': 'deck', 'description': '', 'createdAt': '2026-01-01T00:00:00Z'}
+        card = {'id': str(uuid4()), 'deckId': deck['id'], 'kind': 'basic', 'front': 'question', 'back': 'answer',
+                'tags': '', 'pointCount': 1}
+        for mark in (True, False):
+            main.validate_deck(dict(deck, localOnly=mark))
+            main.card_keys(dict(card, localOnly=mark))
+        for mark in (None, 0, 1, '', 'true', [], {}):
+            with self.subTest(mark=mark):
+                self.reject(lambda: main.validate_deck(dict(deck, localOnly=mark)))
+                self.reject(lambda: main.card_keys(dict(card, localOnly=mark)))
+                for entity, record in (('deck', deck), ('card', card)):
+                    self.reject(lambda: main.validate_history({'changes': [
+                        {'entity': entity, 'id': record['id'], 'before': None, 'after': dict(record, localOnly=mark)}]}))
+
     def test_variant_and_session_validation(self):
         card = str(uuid4())
         variant = {'id': str(uuid5(UUID(card), 'forward')), 'cardId': card, 'key': 'forward', 'due': '2026-01-01T00:00:00Z', 'reviewCount': 1, 'stability': 1, 'difficulty': .5, 'graduated': True}

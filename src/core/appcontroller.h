@@ -1,4 +1,5 @@
 #pragma once
+#include "contentscope.h"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -50,6 +51,7 @@ public:
     explicit AppController(const QString &storageDir, QObject *parent = nullptr);
     ~AppController() override;
 
+    const LocalOnlyIndex &localOnlyIndex() const { return m_localOnlyIndex; }
     QVariantList decks() const { return m_decks; }
     QVariantList collectionIssues() const { return m_collectionIssues; }
     bool collectionLoaded() const { return m_collectionLoaded; }
@@ -223,6 +225,7 @@ private:
     QString m_reviewCursorVariantId;
     QVariantList m_decks,m_cards,m_history,m_reviewSessions,m_pendingCards,m_reviewCards;
     QVariantList m_collectionIssues;
+    LocalOnlyIndex m_localOnlyIndex{};
     bool m_collectionLoaded = false;
     QVariantMap m_syncNotices;
     QVariantMap m_currentCard,m_lastError,m_pendingGradeCorrection;

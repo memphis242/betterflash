@@ -955,6 +955,7 @@ void VoiceController::setEnabled(const bool enabled) {
     setMicrophoneArmed(m_wantsListening);
     if (m_retiringWorkerThread) m_workerRestartPending = true;
     if (!m_lastError.isEmpty()) { m_lastError.clear(); m_lastErrorDetail.clear(); emit lastErrorChanged(); }
+    if (m_wantsListening && remoteSttRestricted()) reportCaptureWithheld();
 #ifdef Q_OS_ANDROID
     const QMicrophonePermission permission;
     auto *const application = QCoreApplication::instance();

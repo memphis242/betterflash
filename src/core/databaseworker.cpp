@@ -419,6 +419,11 @@ bool DatabaseWorker::migrate()
                 if (!hasMark && !execute(QStringLiteral("ALTER TABLE %1 ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0 CHECK(local_only IN (0,1))").arg(table))) return false;
             }
         }
+        // A deletion remembers whether the record was marked, so that restoring it
+        // from any source cannot open it to remote services. Cascades are included.
+        if (!execute("CREATE TABLE IF NOT EXISTS deleted_local_only(entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,local_only INTEGER NOT NULL,PRIMARY KEY(entity_type,entity_id))")
+            || !execute("CREATE TRIGGER IF NOT EXISTS remember_deck_local_only AFTER DELETE ON decks BEGIN INSERT OR REPLACE INTO deleted_local_only VALUES('deck',OLD.id,OLD.local_only IS NOT 0); END")
+            || !execute("CREATE TRIGGER IF NOT EXISTS remember_card_local_only AFTER DELETE ON notes BEGIN INSERT OR REPLACE INTO deleted_local_only VALUES('card',OLD.id,OLD.local_only IS NOT 0); END")) return false;
         if (!execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('device_id',?)",{model::uuid()})
             || !execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('sync_cursor','0')")) return false;
         QSqlQuery device(m_db);
@@ -2959,6 +2964,15 @@ bool DatabaseWorker::pendingLocalOnly(const QString &entity,const QString &id)
     if (!query.exec()) {m_sqlDetail=query.lastError().text();return false;}
     return query.next();
 }
+bool DatabaseWorker::deletedLocalOnly(const QString &entity,const QString &id)
+{
+    assert(entity==QStringLiteral("deck") || entity==QStringLiteral("card"));
+    QSqlQuery query(m_db);
+    query.prepare("SELECT local_only FROM deleted_local_only WHERE entity_type=? AND entity_id=?");
+    query.addBindValue(entity);query.addBindValue(id);
+    if (!query.exec()) {m_sqlDetail=query.lastError().text();return true;}
+    return query.next() && query.value(0).toInt()!=0;
+}
 // The mark has its own server order, independent of the rest of the record. It
 // therefore survives a later edit that omits it, and takes effect immediately
 // even while the record's other content waits for a pending local change.
@@ -2974,7 +2988,9 @@ bool DatabaseWorker::applyLocalOnly(const QString &entity,const QVariantMap &rec
         if (!m_sqlDetail.isEmpty()) return false;
         const bool exists=entity==QStringLiteral("deck")?deck(id).has_value():card(id).has_value();
         if (!m_sqlDetail.isEmpty()) return false;
-        if (!exists) return true;
+        // The caller applies the mark again if this event creates the record.
+        if (!exists) return execute("UPDATE deleted_local_only SET local_only=? WHERE entity_type=? AND entity_id=?",
+                                    {record.value("localOnly").toBool()?1:0,entity,id});
         if (!execute(entity==QStringLiteral("deck")?QStringLiteral("UPDATE decks SET local_only=? WHERE id=?")
                                                    :QStringLiteral("UPDATE notes SET local_only=? WHERE id=?"),
                      {record.value("localOnly").toBool()?1:0,id})) return false;
@@ -3006,7 +3022,8 @@ bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool execu
         if (!applyLocalOnly(QStringLiteral("deck"),incomingDeck,seq,executeEffects)) return false;
         const auto current=deck(record.id);
         if (!m_sqlDetail.isEmpty()) return false;
-        if (current) record.localOnly=current->localOnly;
+        record.localOnly=current?current->localOnly:deletedLocalOnly(QStringLiteral("deck"),record.id);
+        if (!m_sqlDetail.isEmpty()) return false;
         if (!incomingDeck.contains("tagVocabulary")) {
             if (current) { record.tagVocabulary=current->tagVocabulary; record.tagVocabularyError=current->tagVocabularyError; }
         }
@@ -3051,7 +3068,8 @@ bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool execu
         if (!applyLocalOnly(QStringLiteral("card"),incomingCardMap,seq,executeEffects)) return false;
         const auto stored = card(record.id);
         if (!m_sqlDetail.isEmpty()) return false;
-        if (stored) record.localOnly=stored->localOnly;
+        record.localOnly=stored?stored->localOnly:deletedLocalOnly(QStringLiteral("card"),record.id);
+        if (!m_sqlDetail.isEmpty()) return false;
         if (!incomingCardMap.contains(QStringLiteral("narrations"))) {
             if (stored) {
                 const auto keys=model::variantKeys(record);
@@ -3632,14 +3650,25 @@ bool DatabaseWorker::importRecords(const struct model::Collection &records)
         for (auto it=pendingDecks.begin();it!=pendingDecks.end();) {
             const struct model::Deck &record=*it;
             if (!record.parentId.isEmpty()&&!deck(record.parentId)) {++it;continue;}
-            if (!deck(record.id)&&(!upsertDeck(record)||!appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}}))) return false;
+            auto existing=deck(record.id);
+            if (!existing&&(!upsertDeck(record)||!appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}}))) return false;
+            // An imported mark protects an otherwise identical saved record.
+            if (existing&&record.localOnly&&!existing->localOnly) {
+                existing->localOnly=true;
+                if (!upsertDeck(*existing)||!appendLocalChange("deck.upsert",{{"deck",model::toMap(*existing)}},LocalOnlyIntent::Explicit)) return false;
+            }
             it=pendingDecks.erase(it);progressed=true;
         }
         if (!progressed) {m_sqlDetail="Deck hierarchy dependencies could not be resolved.";return false;}
     }
     QSet<QString> addedCards;
     for (const struct model::Card &record : records.cards) {
-        if (!card(record.id)) {if (!upsertCard(record)) return false;addedCards.insert(record.id);}
+        auto existing=card(record.id);
+        if (!existing) {if (!upsertCard(record)) return false;addedCards.insert(record.id);}
+        else if (record.localOnly&&!existing->localOnly) {
+            existing->localOnly=true;
+            if (!upsertCard(*existing)||!appendLocalChange("card.upsert",cardPayload(*existing),LocalOnlyIntent::Explicit)) return false;
+        }
     }
     for (const struct model::Variant &record : records.variants) {
         if (!variant(record.id)&&!upsertVariant(record)) return false;

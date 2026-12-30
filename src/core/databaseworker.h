@@ -259,6 +259,8 @@ private:
     enum class LocalOnlyIntent { Unchanged, Explicit };
     bool appendLocalChange(const QString &type, const QVariantMap &payload,
                            LocalOnlyIntent intent = LocalOnlyIntent::Unchanged);
+    // Whether a deleted record was marked when it was deleted; true if that cannot be read.
+    bool deletedLocalOnly(const QString &entity, const QString &id);
     bool pendingLocalOnly(const QString &entity, const QString &id);
     bool applyLocalOnly(const QString &entity, const QVariantMap &record, qint64 seq, bool executeEffects);
     bool validateMedia(const struct betterflash::model::Card &record);

@@ -41,9 +41,13 @@ ContentScope ContentScope::united(const ContentScope &other) const
     return scope;
 }
 
-LocalOnlyIndex::LocalOnlyIndex(const AppController *const app) : m_collectionAvailable(app != nullptr)
+LocalOnlyIndex::LocalOnlyIndex(const AppController *const app)
 {
-    if (!app) return;
+    if (app) *this = app->localOnlyIndex();
+}
+
+LocalOnlyIndex::LocalOnlyIndex(const QVariantList &decks, const QVariantList &cards) : m_collectionAvailable(true)
+{
     const auto collect = [](const QVariantList &records, QSet<QString> &known, QSet<QString> &marked) {
         for (const QVariant &value : records) {
             const QVariantMap record = value.toMap();
@@ -53,8 +57,8 @@ LocalOnlyIndex::LocalOnlyIndex(const AppController *const app) : m_collectionAva
             if (record.value(QStringLiteral("localOnlyEffective"), true).toBool()) marked.insert(id);
         }
     };
-    collect(app->decks(), m_decks, m_markedDecks);
-    collect(app->cards(), m_cards, m_markedCards);
+    collect(decks, m_decks, m_markedDecks);
+    collect(cards, m_cards, m_markedCards);
 }
 
 bool LocalOnlyIndex::restrictsCard(const QString &id) const

@@ -416,6 +416,6 @@ void TagAssistant::clear() {
     ++m_generation;
     m_cards.clear(); m_results.clear(); m_currentCards.clear(); m_vocabulary.clear(); m_suggestedVocabulary.clear();
     m_scopeName.clear(); m_status.clear(); m_mode.clear(); m_errorInfo.clear();
-    m_completed = 0; m_vocabularyStale = false;
+    m_completed = 0; m_skipped.clear(); m_vocabularyStale = false;
     emit changed();
 }

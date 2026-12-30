@@ -906,7 +906,7 @@ Item {
                     }
                     GlyphButton {
                         glyph: "more"; hint: "Deck actions"; onClicked: deckMenu.open()
-                        DeckActionsMenu { id: deckMenu; ui: library.ui; deckId: library.ui.selectedDeck.id || ""; headerMode: true }
+                        DeckActionsMenu { id: deckMenu; objectName: "libraryDeckActionsMenu"; ui: library.ui; deckId: library.ui.selectedDeck.id || ""; headerMode: true }
                     }
                 }
                 ColumnLayout {

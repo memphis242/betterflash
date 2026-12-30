@@ -666,6 +666,7 @@ void AppController::handleSnapshot(const QVariantList &decks,const QVariantList 
     const bool historySnapshotChanged=m_history!=history;
     const bool sessionsChanged=m_reviewSessions!=reviewSessions;
     m_decks=decks;m_cards=cards;m_history=history;m_reviewSessions=reviewSessions;
+    m_localOnlyIndex=LocalOnlyIndex(m_decks,m_cards);
     emit decksSnapshotChanged();emit cardsSnapshotChanged();
     if (decksContentChanged) emit decksChanged();
     if (cardsContentChanged) emit cardsChanged();
