@@ -205,6 +205,7 @@ Dialog {
             Label {
                 visible: dialog.started
                 text: deckChecker.completed + " of " + deckChecker.total + " processed; " + dialog.rows.length + " need attention"
+                    + (deckChecker.skipped > 0 ? "; " + deckChecker.skipped + " local only skipped" : "")
                 color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true
             }
         }

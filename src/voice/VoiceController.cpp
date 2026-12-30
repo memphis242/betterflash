@@ -398,6 +398,7 @@ void VoiceController::setSttProvider(const QString &provider) {
     if (m_sttProvider == value) return;
     if (m_sttTestBusy) finishSttTest(false, QStringLiteral("Validation canceled"), QStringLiteral("Speech provider changed."));
     m_sttProvider = value;
+    refreshContentPolicy();
     resetSttTestReport();
     persistConfiguration();
     emit sttProviderChanged();
@@ -847,6 +848,7 @@ void VoiceController::beginTtsTest() {
     m_pendingTtsTest = false;
     m_ttsTestStatus = QStringLiteral("Synthesizing and playing a spoken sample");
     setModelTestState(true, m_ttsTestStatus);
+    m_pendingSpeechScope = ContentScope::withoutCollection();
     m_pendingSpeech = QStringLiteral("BetterFlash speech test. Your next card is ready.");
     m_ttsStarted = false;
     m_ttsIssued = false;
@@ -1107,9 +1109,51 @@ void VoiceController::restartWorker() {
     }
 }
 
+void VoiceController::attachCollection(const AppController *const app) {
+    m_collection = app;
+    refreshContentPolicy();
+}
+
+void VoiceController::setCaptureScope(const ContentScope &scope) {
+    m_captureScope = scope;
+    refreshContentPolicy();
+}
+
+bool VoiceController::remoteSttRestricted() const {
+    return m_sttProvider == QStringLiteral("groq") && LocalOnlyIndex(m_collection).restricts(m_captureScope);
+}
+
+bool VoiceController::maySpeak(const ContentScope &scope) const {
+    return m_ttsProvider != QStringLiteral("remote") || !LocalOnlyIndex(m_collection).restricts(scope);
+}
+
+void VoiceController::reportCaptureWithheld() {
+    setError(betterflash::localonly::errorCode(), QStringLiteral(
+        "This card is marked local only, so the microphone is off while speech recognition uses Groq. "
+        "Select local speech recognition in Settings > Voice Control, or continue with the keyboard."));
+}
+
+void VoiceController::refreshContentPolicy() {
+    const bool withheld = remoteSttRestricted();
+    if (withheld != m_captureWithheld) {
+        m_captureWithheld = withheld;
+        if (withheld) {
+            // A new epoch discards audio and transcripts that are still in progress.
+            cancelTranscriptCorrection();
+            ++m_captureEpoch;
+            m_processing = false;
+            setListeningState(false);
+            if (m_enabled && m_wantsListening) reportCaptureWithheld();
+        }
+        emit captureWithheldChanged();
+    }
+    updateCapture();
+}
+
 void VoiceController::updateCapture() {
     if (!m_worker || !m_ready) return;
-    const bool shouldListen = m_enabled && m_wantsListening && !m_speaking && !m_echoTail && !m_narrationSession;
+    const bool shouldListen = m_enabled && m_wantsListening && !m_speaking && !m_echoTail && !m_narrationSession
+        && !remoteSttRestricted();
     const quint64 epoch = m_captureEpoch;
     const QPointer<VoiceWorker> worker = m_worker;
     QMetaObject::invokeMethod(worker, [worker, shouldListen, epoch] {
@@ -1133,6 +1177,7 @@ void VoiceController::startListening() {
     if (m_narrationSession) return;
     if (!m_enabled) return;
     if (m_reviewMode == QStringLiteral("trigger")) return;
+    if (remoteSttRestricted()) reportCaptureWithheld();
     m_wantsListening = true;
     setMicrophoneArmed(true);
     updateCapture();
@@ -1159,9 +1204,11 @@ void VoiceController::triggerMicrophone() {
     if (m_reviewMode != QStringLiteral("trigger")) {
         m_wantsListening = !m_wantsListening;
         setMicrophoneArmed(m_wantsListening);
+        if (m_wantsListening && remoteSttRestricted()) reportCaptureWithheld();
         updateCapture();
         return;
     }
+    if (!m_wantsListening && remoteSttRestricted()) { reportCaptureWithheld(); return; }
     cancelTranscriptCorrection();
     ++m_captureEpoch;
     m_processing = false;
@@ -1205,7 +1252,7 @@ void VoiceController::processTranscript(const QString &transcript) {
         m_processing = true;
         updateCapture();
         const quint64 generation = m_correctionGeneration;
-        m_correctionJob = m_corrector->correct(text, this, [this, generation, text](std::expected<QString, struct ProviderError> result) {
+        m_correctionJob = m_corrector->correct(text, m_captureScope, this, [this, generation, text](std::expected<QString, struct ProviderError> result) {
             if (!m_correctionPending || generation != m_correctionGeneration) return;
             m_correctionPending = false;
             m_correctionJob = 0;
@@ -1225,8 +1272,15 @@ void VoiceController::processTranscript(const QString &transcript) {
     } else emit answerRecognized(text);
 }
 
-void VoiceController::speak(const QString &text) {
+void VoiceController::speak(const QString &text, const ContentScope &scope) {
     if (!m_enabled || m_modelTestBusy || m_narrationSession || text.trimmed().isEmpty()) return;
+    if (!maySpeak(scope)) {
+        stopSpeaking();
+        setError(betterflash::localonly::errorCode(), QStringLiteral(
+            "This content is marked local only, so it was not sent to the remote voice. "
+            "Select a local or system voice in Settings > Voice Control to hear it."));
+        return;
+    }
     if (m_reviewMode == QStringLiteral("trigger")) {
         m_wantsListening = false;
         setMicrophoneArmed(false);
@@ -1235,6 +1289,7 @@ void VoiceController::speak(const QString &text) {
     stopSpeaking();
     m_echoTail = false;
     m_pendingSpeech = text.trimmed();
+    m_pendingSpeechScope = scope;
     m_ttsStarted = false;
     m_ttsIssued = false;
     setSpeakingState(true);
@@ -1344,6 +1399,11 @@ void VoiceController::beginSpeech() {
     if ((!m_enabled && !m_ttsTestBusy) || m_pendingSpeech.isEmpty() || m_narrationSession) return;
     if (m_ttsProvider == QStringLiteral("local")) { beginLocalSpeech(); return; }
     if (m_ttsProvider == QStringLiteral("remote")) {
+        // The provider or a mark can change while speech waits for the microphone.
+        if (!maySpeak(m_pendingSpeechScope)) {
+            speechError(QStringLiteral("This content is marked local only, so it was not sent to the remote voice."));
+            return;
+        }
         if (!m_remoteTts->ready()) { speechError(m_remoteTts->status()); return; }
         m_ttsIssued = true;
         const quint64 request = ++m_speechGeneration;

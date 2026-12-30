@@ -227,10 +227,11 @@ bool SearchWorker::save(const QString &scope, const QString &key, const QVector<
 }
 
 void SearchWorker::semantic(int channel, quint64 epoch, const QString &profile, const QString &directory,
-                            const QString &scope, bool remote) {
+                            const QString &scope, bool remote, const QSet<QString> &excluded) {
     if (!current(channel, epoch)) return;
     struct QueryState &work = state(channel);
-    if (work.epoch != epoch || work.documents.isEmpty()) {
+    if (work.epoch != epoch || std::all_of(work.documents.cbegin(), work.documents.cend(),
+            [&excluded](const struct betterflash::search::SearchDocument &doc) { return excluded.contains(doc.id); })) {
         emit semanticReady(channel, epoch, {});
         return;
     }
@@ -250,6 +251,7 @@ void SearchWorker::semantic(int channel, quint64 epoch, const QString &profile, 
     work.queryKey = enqueue(work.query, true);
     for (const struct betterflash::search::SearchDocument &doc : work.documents) {
         if (!current(channel, epoch)) return;
+        if (excluded.contains(doc.id)) continue;
         QStringList keys;
         for (const QString &text : chunks(doc.embeddingText)) keys.append(enqueue(text, false));
         work.documentKeys.insert(doc.id, keys);

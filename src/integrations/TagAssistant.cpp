@@ -60,7 +60,7 @@ TagAssistant::TagAssistant(AppController *app, Summarizer *provider, QObject *pa
         }
         if (m_mode == QStringLiteral("vocabulary")) {
             for (int i = 0; i < m_completed; ++i)
-                if (!cardCurrent(m_cards.at(i).toMap())) { m_vocabularyStale = true; break; }
+                if (!m_skipped.contains(m_cards.at(i).toMap().value(QStringLiteral("id")).toString()) && !cardCurrent(m_cards.at(i).toMap())) { m_vocabularyStale = true; break; }
         }
         emit changed();
     });
@@ -165,7 +165,7 @@ void TagAssistant::start(const QString &mode, const QStringList &vocabulary) {
     m_mode = mode;
     m_vocabulary = checked;
     m_suggestedVocabulary.clear();
-    m_results.clear(); m_errorInfo.clear();
+    m_results.clear(); m_errorInfo.clear(); m_skipped.clear();
     m_vocabularyStale = false; m_completed = 0; m_busy = true;
     refreshCurrent();
     m_status = mode == QStringLiteral("tagging") ? QStringLiteral("Preparing card tagging...") : QStringLiteral("Preparing deck scan...");
@@ -177,6 +177,12 @@ void TagAssistant::start(const QString &mode, const QStringList &vocabulary) {
 void TagAssistant::advance() {
     if (!m_busy) return;
     Q_ASSERT(m_completed >= 0 && m_completed <= m_cards.size());
+    if (m_completed == m_cards.size() && m_skipped.size() == m_cards.size()) {
+        fail(betterflash::localonly::errorCode(), m_cards.size() == 1 ? betterflash::localonly::modelMessage()
+                 : QStringLiteral("Every card in this scope is marked local only, so nothing was sent to the remote language model."),
+             betterflash::localonly::modelAction());
+        return;
+    }
     if (m_completed == m_cards.size()) {
         m_busy = false;
         m_status = m_mode == QStringLiteral("tagging") ? QStringLiteral("Card tag suggestions are ready to review.")
@@ -189,6 +195,15 @@ void TagAssistant::advance() {
     if (!card.value(QStringLiteral("loadError")).toMap().isEmpty() || !cardCurrent(card)) {
         fail(QStringLiteral("TAG_CARD_UNAVAILABLE"), QStringLiteral("A card is unreadable, changed, or no longer exists."),
              QStringLiteral("Review completed suggestions, then refresh the scope and try again."), QStringLiteral("Card ID: %1").arg(cardId));
+        return;
+    }
+    const ContentScope scope = ContentScope::of({cardId}, {card.value(QStringLiteral("deckId")).toString()});
+    if (m_provider && m_provider->contentRestriction(scope)) {
+        m_skipped.insert(cardId);
+        ++m_completed;
+        emit changed();
+        const quint64 generation = m_generation;
+        QTimer::singleShot(0, this, [this, generation] { if (generation == m_generation) advance(); });
         return;
     }
     const bool vocabularyMode = m_mode == QStringLiteral("vocabulary");
@@ -234,7 +249,7 @@ void TagAssistant::advance() {
     const quint64 generation = m_generation;
     emit changed();
     if (!m_busy || generation != m_generation || !m_provider) return;
-    m_job = m_provider->complete(payload, this, [this, generation](std::expected<QString, struct ProviderError> response) {
+    m_job = m_provider->complete(payload, scope, this, [this, generation](std::expected<QString, struct ProviderError> response) {
         if (generation != m_generation || !m_busy) return;
         m_job = 0;
         if (!response) {

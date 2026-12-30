@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/contentscope.h"
 #include <QObject>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -17,6 +18,7 @@ class CardChecker final : public QObject {
     Q_PROPERTY(QString mode READ mode NOTIFY changed)
     Q_PROPERTY(QVariantMap errorInfo READ errorInfo NOTIFY changed)
     Q_PROPERTY(QVariantMap result READ result NOTIFY changed)
+    Q_PROPERTY(bool webSearchWithheld READ webSearchWithheld NOTIFY changed)
 public:
     CardChecker(AppController *app, Summarizer *provider, WebSearch *search, QObject *parent = nullptr, QObject *cachePolicyContext = nullptr);
     ~CardChecker() override;
@@ -25,9 +27,12 @@ public:
     QString mode() const { return m_mode; }
     QVariantMap errorInfo() const { return m_errorInfo; }
     QVariantMap result() const { return m_result; }
+    // Web search was requested and enabled, but the content is local only.
+    bool webSearchWithheld() const { return m_webSearchWithheld; }
+    // For unsaved text, draft names its origin: id, deckId, and localOnly.
     Q_INVOKABLE void check(const QString &mode, const QString &front, const QString &back, const QString &kind,
                            bool allowWebSearch = true, const QString &cardId = {},
-                           const QVariantMap &expectedSavedCard = {});
+                           const QVariantMap &expectedSavedCard = {}, const QVariantMap &draft = {});
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clear();
 signals:
@@ -49,6 +54,8 @@ private:
     quint64 m_generation = 0;
     bool m_busy = false;
     bool m_searchEnabled = false;
+    bool m_webSearchWithheld = false;
+    ContentScope m_scope = ContentScope::unattributed();
     bool m_evidenceTruncated = false;
     bool m_formatting = false;
     int m_toolCorrections = 0;

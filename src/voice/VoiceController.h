@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/contentscope.h"
 #include "integrations/ApiKeyBinding.h"
 #include <QObject>
 #include <QPointer>
@@ -12,6 +13,7 @@
 #include <memory>
 
 class ApiKeyRegistry;
+class AppController;
 class QTextToSpeech;
 class QThread;
 class QTimer;
@@ -74,6 +76,7 @@ class VoiceController final : public QObject {
     Q_PROPERTY(QObject *apiKey READ apiKey CONSTANT)
     Q_PROPERTY(QObject *customSttTests READ customSttTests CONSTANT)
     Q_PROPERTY(QObject *remoteTts READ remoteTts CONSTANT)
+    Q_PROPERTY(bool captureWithheld READ captureWithheld NOTIFY captureWithheldChanged)
 public:
     explicit VoiceController(QObject *parent = nullptr, ApiKeyRegistry *registry = nullptr);
     ~VoiceController() override;
@@ -146,7 +149,16 @@ public:
     Q_INVOKABLE void startListening();
     Q_INVOKABLE void stopListening();
     Q_INVOKABLE void triggerMicrophone();
-    Q_INVOKABLE void speak(const QString &text);
+    // Speaks text unless a remote voice would receive local only content.
+    void speak(const QString &text, const ContentScope &scope);
+    [[nodiscard]] bool maySpeak(const ContentScope &scope) const;
+    // Marks are read from this collection. Without one, study content stays local.
+    void attachCollection(const AppController *app);
+    // The saved content that spoken answers refer to.
+    void setCaptureScope(const ContentScope &scope);
+    // Applies changed marks to the microphone and pending correction.
+    void refreshContentPolicy();
+    [[nodiscard]] bool captureWithheld() const { return m_captureWithheld; }
     bool playRecordedPcm(const QByteArray &pcm);
     void reportNarrationError(const QString &message);
     bool beginNarrationSession();
@@ -186,6 +198,7 @@ signals:
     void commandRecognized(const QString &command, const QVariant &argument);
     void answerRecognized(const QString &answer);
     void utteranceFinished();
+    void captureWithheldChanged();
     void errorOccurred(const QString &code, const QString &message);
 
 private:
@@ -193,6 +206,8 @@ private:
     void retireWorker();
     void restartWorker();
     void updateCapture();
+    [[nodiscard]] bool remoteSttRestricted() const;
+    void reportCaptureWithheld();
     void beginSpeech();
     void finishSpeech();
     void speechError(const QString &message, const QString &detail = {});
@@ -283,6 +298,10 @@ private:
     std::shared_ptr<std::atomic_bool> m_synthesisCancelled = std::make_shared<std::atomic_bool>(false);
     quint64 m_testGeneration = 0;
     QString m_pendingSpeech;
+    ContentScope m_pendingSpeechScope = ContentScope::withoutCollection();
+    ContentScope m_captureScope = ContentScope::withoutCollection();
+    const AppController *m_collection = nullptr;
+    bool m_captureWithheld = false;
     QString m_lastKey;
     ApiKeyBinding *const m_secret;
     QTextToSpeech *m_speech = nullptr;

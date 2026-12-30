@@ -1,6 +1,7 @@
 #include "SearchController.h"
 #include "SearchWorker.h"
 #include "core/appcontroller.h"
+#include "core/contentscope.h"
 #include "core/DiagnosticLog.h"
 #include "integrations/ApiKeyBinding.h"
 #include "integrations/ApiKeyRegistry.h"
@@ -89,7 +90,11 @@ SearchController::SearchController(AppController *app, Summarizer *ai, const QSt
     connect(m_worker, &SearchWorker::semanticReady, this, [this](int channel, quint64 epoch, const QVariantList &hits) {
         struct QueryState &search = state(channel);
         if (epoch != search.epoch->load()) return;
-        search.semantic = hits; publish(channel); search.busy = false; search.status.clear(); notify(channel);
+        search.semantic = hits; publish(channel); search.busy = false;
+        search.status = search.textOnly == 0 ? QString()
+            : QStringLiteral("%1 local only %2 matched by text only").arg(search.textOnly)
+                .arg(search.textOnly == 1 ? QStringLiteral("card was") : QStringLiteral("cards were"));
+        notify(channel);
     });
     connect(m_worker, &SearchWorker::progress, this, [this](int channel, quint64 epoch, int complete, int total) {
         struct QueryState &search = state(channel);
@@ -567,8 +572,17 @@ void SearchController::runSemantic(int channel) {
         for (const struct ModelAsset &asset : spec.assets) identity += QString::fromLatin1(asset.sha256);
         scope = QStringLiteral("local-cls-v1:") + digest(identity);
     }
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, channel, epoch, profile, directory, scope, remote] {
-        worker->semantic(channel, epoch, profile, directory, scope, remote);
+    // Mark changes emit cardsChanged or decksChanged, which restart the search
+    // under a new epoch before another batch can be requested.
+    QSet<QString> excluded;
+    if (remote) {
+        const LocalOnlyIndex marks(m_app);
+        for (auto it = search.cards.cbegin(); it != search.cards.cend(); ++it)
+            if (marks.restrictsCard(it.key())) excluded.insert(it.key());
+    }
+    search.textOnly = excluded.size();
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, channel, epoch, profile, directory, scope, remote, excluded] {
+        worker->semantic(channel, epoch, profile, directory, scope, remote, excluded);
     }, Qt::QueuedConnection);
 }
 void SearchController::setFailure(const QString &message, int channel, const QString &detail) {

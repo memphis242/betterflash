@@ -334,11 +334,21 @@ void CardChat::startTurn() {
     m_provider->beginDiagnosticOperation(this);
     m_toolCorrections = 0; m_lastToolDiagnostic.clear();
     if (stale()) { fail(QStringLiteral("CARD_CHAT_STALE"), QStringLiteral("The card has changed since this chat was started."), QStringLiteral("Start a new chat to use the updated card.")); return; }
+    m_turnSources.clear();
+    const ContentScope scope = turnScope();
+    if (const auto restriction = m_provider->contentRestriction(scope)) {
+        const bool ownCard = m_provider->contentRestriction(ContentScope::of({m_cardId})).has_value();
+        fail(restriction->code, ownCard ? betterflash::localonly::modelMessage()
+                 : QStringLiteral("Earlier answers in this chat used cards marked local only, so the chat was not sent to the remote language model."),
+             ownCard ? betterflash::localonly::modelAction()
+                 : QStringLiteral("Start a new chat, or select the local provider in Settings > Language model and retry."), restriction->detail); return;
+    }
     if (m_provider->provider() != QStringLiteral("local")) {
         const auto configured = m_provider->configuredRequest();
         if (!configured) { fail(configured.error().code, QStringLiteral("The chat request could not start."), configured.error().message); return; }
     }
-    m_searchEnabled = m_search->enabled();
+    m_webSearchWithheld = m_search->enabled() && m_provider->localOnlyIndex().restricts(scope);
+    m_searchEnabled = m_search->enabled() && !m_webSearchWithheld;
     if (m_searchEnabled && !m_search->hasApiKey()) {
         fail(QStringLiteral("WEB_SEARCH_KEY"), QStringLiteral("Web search is enabled but no Tavily API key is available."),
              QStringLiteral("Add a key or disable web search in Settings, then retry the question.")); return;
@@ -398,6 +408,12 @@ void CardChat::startTurn() {
         first -= 2; selected = candidate;
     }
     m_contextNotice = first > 0 ? QStringLiteral("Earlier messages were omitted from this model request to fit its context; they remain in the chat.") : QString();
+    const auto addNotice = [this](const QString &note) {
+        m_contextNotice += (m_contextNotice.isEmpty() ? QString() : QStringLiteral(" ")) + note;
+    };
+    if (m_webSearchWithheld) addNotice(QStringLiteral("Web search is not used because this chat includes local only content."));
+    if (m_provider->remote() && m_provider->localOnlyIndex().anyMarked())
+        addNotice(QStringLiteral("Cards marked local only are left out of card searches with a remote model."));
     m_turnMessages = selected; m_turnSources.clear(); m_turnToolCalls.clear(); m_activeToolCall.clear();
     m_turnCount = 0; m_toolCount = 0; m_webCount = 0; m_sourceSequence = 0;
     m_usedSourceIds.clear();
@@ -410,6 +426,15 @@ void CardChat::startTurn() {
     const quint64 generation = m_generation;
     emit changed();
     if (m_busy && generation == m_generation) requestTurn();
+}
+ContentScope CardChat::turnScope() const {
+    QStringList cardIds{m_cardId};
+    const auto cite = [&cardIds](const QString &id) { if (!id.isEmpty()) cardIds.append(id); };
+    for (const QJsonValue &entry : currentThread().value(QStringLiteral("messages")).toArray())
+        for (const QJsonValue &source : entry.toObject().value(QStringLiteral("sources")).toArray())
+            cite(source.toObject().value(QStringLiteral("cardId")).toString());
+    for (const QVariant &source : m_turnSources) cite(source.toMap().value(QStringLiteral("cardId")).toString());
+    return ContentScope::of(cardIds);
 }
 void CardChat::requestTurn() {
     Q_ASSERT(m_busy && m_turnCount < maxTurns + m_toolCorrections);
@@ -452,7 +477,7 @@ void CardChat::requestTurn() {
         payload.insert(QStringLiteral("parallel_tool_calls"), false);
     }
     const quint64 generation = m_generation;
-    m_job = m_provider->completeMessage(payload, this, [this, generation](std::expected<QJsonObject, struct ProviderError> result) {
+    m_job = m_provider->completeMessage(payload, turnScope(), this, [this, generation](std::expected<QJsonObject, struct ProviderError> result) {
         if (generation != m_generation || !m_busy) return;
         m_job = 0;
         if (!result) {
@@ -610,6 +635,11 @@ void CardChat::runTool(const QString &name, const QJsonObject &arguments,
             correctToolCall(assistant, toolId, QStringLiteral("Tool %1 received an unsupported argument field.").arg(name), !toolId.isEmpty() && offeredTool); return;
         }
     }
+    // Evidence retrieved earlier in this turn can bring in local only content.
+    if (web && m_searchEnabled && m_provider->localOnlyIndex().restricts(turnScope())) {
+        m_searchEnabled = false;
+        m_webSearchWithheld = true;
+    }
     if (web && (!m_searchEnabled || m_webCount >= maxWebSearches)) {
         correctToolCall(assistant, toolId, QStringLiteral("Web search is unavailable or its per-question limit has been reached."), false); return;
     }
@@ -640,7 +670,7 @@ void CardChat::runTool(const QString &name, const QJsonObject &arguments,
         emit changed();
         if (!m_busy || generation != m_generation) return;
         m_provider->acceptModelResponse(this);
-        m_search->search(raw.toString(), this, [this, generation, assistant, toolId](std::expected<QVariantList, struct ProviderError> result) {
+        m_search->search(raw.toString(), turnScope(), this, [this, generation, assistant, toolId](std::expected<QVariantList, struct ProviderError> result) {
             if (generation != m_generation || !m_busy) return;
             if (!result) {
                 fail(result.error().code, QStringLiteral("The web search for this chat failed."), result.error().message,
@@ -673,11 +703,18 @@ void CardChat::runTool(const QString &name, const QJsonObject &arguments,
     if (readCard) {
         const QVariantMap card = savedCard(value);
         QVariantList cards;
-        if (!card.isEmpty() && card.value(QStringLiteral("loadError")).toMap().isEmpty()) cards.append(card);
+        if (!card.isEmpty() && card.value(QStringLiteral("loadError")).toMap().isEmpty()
+            && !m_provider->contentRestriction(ContentScope::of({value}))) cards.append(card);
         addCardEvidence(cards, true, assistant, toolId, focus.toString());
         return;
     }
-    const QVariantList collection = m_app->cards();
+    QVariantList collection = m_app->cards();
+    if (m_provider->remote()) {
+        const LocalOnlyIndex marks = m_provider->localOnlyIndex();
+        collection.removeIf([&marks](const QVariant &entry) {
+            return marks.restrictsCard(entry.toMap().value(QStringLiteral("id")).toString());
+        });
+    }
     const auto canceled = std::make_shared<std::atomic_bool>(false);
     m_retrievalCanceled = canceled;
     const quint64 generation = m_generation;

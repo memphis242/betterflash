@@ -41,7 +41,7 @@ DeckChecker::DeckChecker(AppController *app, Summarizer *provider, WebSearch *se
         for (int index = 0; index < m_completed; ++index) {
             const QVariantMap card = m_cards.at(index).toMap();
             const QString id = card.value(QStringLiteral("id")).toString();
-            if (!recorded.contains(id) && !cardCurrent(card)) {
+            if (!recorded.contains(id) && !m_skipped.contains(id) && !cardCurrent(card)) {
                 recorded.insert(id);
                 appendResult(card, {}, error(QStringLiteral("DECK_CHECK_CARD_CHANGED"),
                     QStringLiteral("This card changed or became unavailable after it was checked."),
@@ -128,6 +128,12 @@ void DeckChecker::advance() {
     if (!m_busy) return;
     Q_ASSERT(m_completed >= 0 && m_completed <= m_cards.size());
     if (m_completed == m_cards.size()) {
+        if (m_skipped.size() == m_cards.size()) {
+            stopWithError(error(betterflash::localonly::errorCode(),
+                QStringLiteral("Every card in this deck is marked local only, so nothing was sent to the remote language model."),
+                betterflash::localonly::modelAction()));
+            return;
+        }
         m_busy = false;
         m_status = QStringLiteral("Deck snapshot check complete.");
         emit changed();
@@ -156,11 +162,20 @@ void DeckChecker::advance() {
         QTimer::singleShot(0, this, [this, generation] { if (generation == m_generation) advance(); });
         return;
     }
+    const QString id = card.value(QStringLiteral("id")).toString();
+    if (m_provider->contentRestriction(ContentScope::of({id}, {card.value(QStringLiteral("deckId")).toString()}))) {
+        m_skipped.insert(id);
+        ++m_completed;
+        emit changed();
+        const quint64 generation = m_generation;
+        QTimer::singleShot(0, this, [this, generation] { if (generation == m_generation) advance(); });
+        return;
+    }
     m_waiting = true;
     m_starting = true;
     m_checker->check(m_mode, card.value(QStringLiteral("front")).toString(),
                      card.value(QStringLiteral("back")).toString(), card.value(QStringLiteral("kind")).toString(),
-                     true, card.value(QStringLiteral("id")).toString(), card);
+                     true, id, card);
     m_starting = false;
     checkerChanged();
 }
@@ -238,6 +253,6 @@ void DeckChecker::clear() {
     ++m_generation;
     m_completed = 0;
     m_mode.clear(); m_deckName.clear(); m_status.clear();
-    m_cards.clear(); m_results.clear(); m_errorInfo.clear(); m_currentCards.clear();
+    m_cards.clear(); m_skipped.clear(); m_results.clear(); m_errorInfo.clear(); m_currentCards.clear();
     emit changed();
 }

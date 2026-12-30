@@ -142,7 +142,7 @@ void TranscriptCorrector::attachSummarizer(Summarizer *summarizer) {
     emit readyChanged();
 }
 
-quint64 TranscriptCorrector::correct(const QString &raw, QObject *context, Completion callback, const bool requireLive) {
+quint64 TranscriptCorrector::correct(const QString &raw, const ContentScope &scope, QObject *context, Completion callback, const bool requireLive) {
     Q_ASSERT(context && callback && QThread::currentThread() == thread());
     const quint64 id = ++m_sequence;
     Job job{};
@@ -203,7 +203,7 @@ quint64 TranscriptCorrector::correct(const QString &raw, QObject *context, Compl
     m_summarizer->beginDiagnosticOperation(modelContext, this, false, requireLive);
     if (!m_jobs.contains(id) || !m_summarizer) { modelContext->deleteLater(); return id; }
     const QJsonObject payload = buildPayload(value);
-    const quint64 summarizerId = m_summarizer->complete(payload, modelContext,
+    const quint64 summarizerId = m_summarizer->complete(payload, scope, modelContext,
         [this, id, value, guardedModelContext = QPointer<QObject>(modelContext)](std::expected<QString, ProviderError> result) {
             if (!result) {
                 finish(id, std::unexpected(result.error()));

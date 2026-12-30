@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QHash>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
@@ -20,6 +21,7 @@ class TagAssistant final : public QObject {
     Q_PROPERTY(bool vocabularyStale READ vocabularyStale NOTIFY changed)
     Q_PROPERTY(int total READ total NOTIFY changed)
     Q_PROPERTY(int completed READ completed NOTIFY changed)
+    Q_PROPERTY(int skipped READ skipped NOTIFY changed)
     Q_PROPERTY(QString scopeName READ scopeName NOTIFY changed)
 public:
     TagAssistant(AppController *app, Summarizer *provider, QObject *parent = nullptr);
@@ -32,6 +34,8 @@ public:
     [[nodiscard]] bool vocabularyStale() const { return m_vocabularyStale; }
     [[nodiscard]] int total() const { return int(m_cards.size()); }
     [[nodiscard]] int completed() const { return m_completed; }
+    // Local only cards left out because the selected model is remote.
+    [[nodiscard]] int skipped() const { return int(m_skipped.size()); }
     [[nodiscard]] QString scopeName() const { return m_scopeName; }
     Q_INVOKABLE void prepare(const QString &deckId, const QString &cardId, bool includeSubdecks);
     Q_INVOKABLE void startVocabulary(const QStringList &existingVocabulary);
@@ -60,6 +64,7 @@ private:
     QString m_mode{};
     QVariantMap m_errorInfo{};
     QVariantList m_cards{};
+    QSet<QString> m_skipped{};
     QVariantList m_results{};
     QStringList m_vocabulary{};
     QStringList m_suggestedVocabulary{};

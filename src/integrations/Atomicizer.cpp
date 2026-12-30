@@ -297,7 +297,9 @@ void Atomicizer::propose(const QString &cardId, const QString &userInstructions)
         {QStringLiteral("messages"), messages}};
     m_busy = true;
     m_status = QStringLiteral("Checking whether the saved card contains independent concepts...");
-    m_job = m_provider->complete(payload, this, [this](std::expected<QString, struct ProviderError> result) {
+    const ContentScope scope = ContentScope::of({m_source.value(QStringLiteral("id")).toString()},
+        {m_source.value(QStringLiteral("deckId")).toString()});
+    m_job = m_provider->complete(payload, scope, this, [this](std::expected<QString, struct ProviderError> result) {
         m_job = 0;
         if (!result) {
             const struct ProviderError providerError = result.error();

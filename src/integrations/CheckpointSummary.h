@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/contentscope.h"
 #include <QObject>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -17,6 +18,7 @@ class CheckpointSummary final : public QObject {
     Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY changed)
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(int skipped READ skipped NOTIFY changed)
 public:
     explicit CheckpointSummary(Summarizer *summarizer, QObject *parent = nullptr);
     ~CheckpointSummary() override;
@@ -26,8 +28,10 @@ public:
     [[nodiscard]] QString errorDetail() const { return m_errorDetail; }
     [[nodiscard]] QString summary() const { return m_summary; }
     [[nodiscard]] QString status() const { return m_status; }
+    // Local only changes left out because the selected model is remote.
+    [[nodiscard]] int skipped() const { return m_skipped; }
 
-    Q_INVOKABLE void generate(const QVariantMap &preview, const QString &deckName);
+    Q_INVOKABLE void generate(const QVariantMap &preview, const QString &deckName, const QString &deckId);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void clear();
 
@@ -39,6 +43,9 @@ private:
     void configurationChanged();
     [[nodiscard]] bool prepareBatches(const QJsonArray &items, bool merging);
     void startNextBatch(quint64 generation);
+    // Removes marked changes for a remote model and records what remains.
+    // Returns false after reporting that nothing may be sent.
+    [[nodiscard]] bool withholdLocalOnly(QJsonArray &cardChanges, QJsonArray &metadataChanges, const QString &deckId);
     [[nodiscard]] QString prompt(const QJsonArray &items, bool merging) const;
 
     QPointer<Summarizer> m_summarizer{};
@@ -58,4 +65,6 @@ private:
     int m_nextBatch = 0;
     int m_calls = 0;
     int m_round = 0;
+    int m_skipped = 0;
+    ContentScope m_contentScope = ContentScope::unattributed();
 };
