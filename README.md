@@ -33,6 +33,8 @@ Electron or a browser engine.
   speech transcripts only after an explicit user action.
 - Create and restore deck checkpoints with deterministic change summaries and
   optional language-model annotations.
+- Mark cards or decks local only to keep them away from remote models and services.
+  See [local only content](docs/local-only.md).
 - Undo and redo the last five saved application actions with Ctrl+Z, Ctrl+Y, or
   Ctrl+Shift+Z. New changes discard the unused redo branch.
 - Sync collection content, review schedules, history, and managed media across
