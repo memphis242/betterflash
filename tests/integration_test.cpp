@@ -1227,7 +1227,7 @@ private slots:
         const QString backup = m_temporary.filePath(QStringLiteral("numbered-cloze-backup.json"));
         source.exportCollection(backup); QVERIFY(waitIdle(source));
         QFile file(backup); QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().value("version").toInt(), 7);
+        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().value("version").toInt(), 8);
         AppController restored(m_temporary.filePath(QStringLiteral("numbered-cloze-restored")));
         QVERIFY(waitIdle(restored)); restored.importCollection(backup); QVERIFY(waitIdle(restored));
         QCOMPARE(restored.cards().size(), 1);

@@ -383,7 +383,7 @@ void CoreTest::deckHierarchyMigratesFromV2()
         QVERIFY(!app.cards().isEmpty());QVERIFY(app.cards().first().toMap().value("id").toString()==cardId);
         QVariantMap found;for (const QVariant &value:app.decks()) if (value.toMap().value("id")==deckId) found=value.toMap();
         QCOMPARE(found.value("parentId").toString(),QString());QVERIFY(variant(found.isEmpty()?QVariantMap{}:card(app,cardId),QStringLiteral("forward")).value("id")==variantId);
-        struct DatabaseAccess db(app.storagePath());QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),8);QVERIFY(db.run("SELECT parent_id FROM decks WHERE id='"+deckId+"'"));
+        struct DatabaseAccess db(app.storagePath());QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),11);QVERIFY(db.run("SELECT parent_id FROM decks WHERE id='"+deckId+"'"));
     }
 }
 void CoreTest::schemaSevenMigrationPreservesShortScheduleAndHistory()
@@ -419,7 +419,7 @@ void CoreTest::schemaSevenMigrationPreservesShortScheduleAndHistory()
         QCOMPARE(migrated.value("stability").toDouble(),0.25);
         QCOMPARE(app.history(),history);
         struct DatabaseAccess db(app.storagePath());
-        QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),8);
+        QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),11);
         QCOMPARE(db.count("reviews"),1);QCOMPARE(db.count("sync_outbox"),outboxCount);
         QCOMPARE(db.count("review_variants"),1);
         app.startReview(deckId);QVERIFY(idle(app));QCOMPARE(app.queueCount(),1);
@@ -746,7 +746,7 @@ void CoreTest::exportImportAndValidation()
     QVERIFY(!addCard(source,deckId,"cloze","[cloze1:One] and [cloze2:Two]",{},2).isEmpty());
     source.startReview(deckId);QVERIFY(idle(source));source.revealAnswer();QVERIFY(idle(source));source.grade(1,.5);QVERIFY(idle(source));
     const QString exportPath=sourceDirectory.filePath("collection.json");source.exportCollection(exportPath);QVERIFY(idle(source));QVERIFY(source.lastError().isEmpty());
-    const QJsonObject valid=readJson(exportPath);QCOMPARE(valid.value("version").toInt(),7);QCOMPARE(valid.value("variants").toArray().size(),4);
+    const QJsonObject valid=readJson(exportPath);QCOMPARE(valid.value("version").toInt(),8);QCOMPARE(valid.value("variants").toArray().size(),4);
     destination.importCollection(exportPath);QVERIFY(idle(destination));QVERIFY2(destination.lastError().isEmpty(),qPrintable(destination.lastError().value("detail").toString()));
     QCOMPARE(destination.cards(),source.cards());QCOMPARE(destination.history(),source.history());QCOMPARE(destination.decks(),source.decks());
     const QVariantList originalEvents=batch(destination).value("events").toList();

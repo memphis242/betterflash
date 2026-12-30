@@ -21,6 +21,7 @@ public:
     void snapshot();
     void createDeck(const QString &name, const QString &description, const QString &parentId);
     void updateDeck(const QString &id, const QString &name, const QString &description, const QString &parentId);
+    void setLocalOnly(const QString &entity, const QString &id, bool localOnly);
     void setDeckTagVocabulary(const QString &deckId, const QStringList &tags, const QString &requestId, const QStringList &expectedVocabulary);
     void applySuggestedTags(const QVariantList &proposals, const QString &requestId, const QString &deckId, const QStringList &expectedVocabulary);
     void moveDeck(const QString &id, const QString &parentId);
@@ -34,7 +35,7 @@ public:
     void deleteDeckCheckpoint(const QString &deckId, const QString &checkpointId, const QString &requestId);
     void saveCard(const QString &id, const QString &deckId, const QString &kind,
                   const QString &front, const QString &back, const QString &tags, int points,
-                  const QString &requestId = {});
+                  const QString &requestId = {}, bool localOnly = false);
     void setCardNarration(const QString &cardId, const QString &variantKey, const QString &side,
                           const QString &mediaName, const QString &requestId, const QString &fingerprint = {});
     void confirmCardNarration(const QString &cardId, const QString &variantKey, const QString &side,
@@ -223,6 +224,8 @@ private:
     };
     QHash<QString, struct HistoryFrame> m_historyFrames;
     QStringList m_historyOrder;
+    // Decks that are marked local-only themselves or through an ancestor.
+    QSet<QString> m_localOnlyDecks;
     QString m_historyLabel;
     struct HistorySession m_historyBeforeSession;
     bool m_historyCapturing = false;
@@ -252,7 +255,12 @@ private:
     bool ready();
     bool execute(const QString &sql, const QVariantList &parameters = {});
     bool mutate(const std::function<bool()> &work);
-    bool appendLocalChange(const QString &type, const QVariantMap &payload);
+    // Whether an outgoing record deliberately sets its local-only mark.
+    enum class LocalOnlyIntent { Unchanged, Explicit };
+    bool appendLocalChange(const QString &type, const QVariantMap &payload,
+                           LocalOnlyIntent intent = LocalOnlyIntent::Unchanged);
+    bool pendingLocalOnly(const QString &entity, const QString &id);
+    bool applyLocalOnly(const QString &entity, const QVariantMap &record, qint64 seq, bool executeEffects);
     bool validateMedia(const struct betterflash::model::Card &record);
     void fail(const QString &code, const QString &message, const QString &detail = {});
     void done(const QString &message = {});

@@ -181,6 +181,10 @@ void AppController::createDeck(const QString &name,const QString &description,co
 { invoke([=](DatabaseWorker *worker){worker->createDeck(name,description,parentId);}); }
 void AppController::updateDeck(const QString &id,const QString &name,const QString &description,const QString &parentId)
 { invoke([=](DatabaseWorker *worker){worker->updateDeck(id,name,description,parentId);}); }
+void AppController::setDeckLocalOnly(const QString &id,const bool localOnly)
+{ invoke([=](DatabaseWorker *worker){worker->setLocalOnly(QStringLiteral("deck"),id,localOnly);}); }
+void AppController::setCardLocalOnly(const QString &id,const bool localOnly)
+{ invoke([=](DatabaseWorker *worker){worker->setLocalOnly(QStringLiteral("card"),id,localOnly);}); }
 bool AppController::setDeckTagVocabulary(const QString &deckId, const QStringList &tags, const QString &requestId, const QStringList &expectedVocabulary)
 {
     if (m_busy) {
@@ -259,7 +263,7 @@ bool AppController::restoreDeckCheckpoint(const QString &deckId, const QString &
         worker->restoreDeckCheckpoint(deckId, checkpointId, expectedToken, requestId);
     });
 }
-bool AppController::saveCard(const QString &id,const QString &deckId,const QString &kind,const QString &front,const QString &back,const QString &tags,int points,const QString &requestId)
+bool AppController::saveCard(const QString &id,const QString &deckId,const QString &kind,const QString &front,const QString &back,const QString &tags,int points,const QString &requestId,const bool localOnly)
 {
     const QString savedTags=id.isEmpty()?tags:betterflash::checkfollowup::withoutTags(tags);
     const struct betterflash::model::Card candidate{id.isEmpty()?betterflash::model::uuid():id,deckId,kind,front,back,savedTags,points};
@@ -269,7 +273,7 @@ bool AppController::saveCard(const QString &id,const QString &deckId,const QStri
         emit cardSaved(id,requestId,false);
         return false;
     }
-    const bool queued = invoke([=](DatabaseWorker *worker){worker->saveCard(id,deckId,kind,front,back,savedTags,points,requestId);});
+    const bool queued = invoke([=](DatabaseWorker *worker){worker->saveCard(id,deckId,kind,front,back,savedTags,points,requestId,localOnly);});
     if (!queued) emit cardSaved(id,requestId,false);
     return queued;
 }

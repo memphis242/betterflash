@@ -229,9 +229,39 @@ QString gradeLabel(int grade)
     return QStringList{QStringLiteral("Missed"), QStringLiteral("Partial"), QStringLiteral("Hard"), QStringLiteral("Good"), QStringLiteral("Easy")}.at(grade);
 }
 QVariantMap toMap(const struct Deck &r)
-{ return {{"id",r.id},{"name",r.name},{"description",r.description},{"createdAt",r.createdAt},{"parentId",r.parentId},{"tagVocabulary",QJsonArray::fromStringList(r.tagVocabulary).toVariantList()}}; }
+{ return {{"id",r.id},{"name",r.name},{"description",r.description},{"createdAt",r.createdAt},{"parentId",r.parentId},{"tagVocabulary",QJsonArray::fromStringList(r.tagVocabulary).toVariantList()},{"localOnly",r.localOnly}}; }
 QVariantMap toMap(const struct Card &r)
-{ return {{"id",r.id},{"deckId",r.deckId},{"kind",r.kind},{"front",r.front},{"back",r.back},{"tags",r.tags},{"pointCount",r.pointCount},{"narrations",r.narrations},{"narrationFingerprints",r.narrationFingerprints},{"createdAt",r.createdAt.isNull()?QStringLiteral(""):r.createdAt},{"modifiedAt",r.modifiedAt.isNull()?QStringLiteral(""):r.modifiedAt}}; }
+{ return {{"id",r.id},{"deckId",r.deckId},{"kind",r.kind},{"front",r.front},{"back",r.back},{"tags",r.tags},{"pointCount",r.pointCount},{"narrations",r.narrations},{"narrationFingerprints",r.narrationFingerprints},{"createdAt",r.createdAt.isNull()?QStringLiteral(""):r.createdAt},{"modifiedAt",r.modifiedAt.isNull()?QStringLiteral(""):r.modifiedAt},{"localOnly",r.localOnly}}; }
+bool sameDeckContent(const struct Deck &left, const struct Deck &right)
+{
+    return left.id==right.id && left.name==right.name && left.description==right.description
+        && left.createdAt==right.createdAt && left.parentId==right.parentId
+        && left.tagVocabulary==right.tagVocabulary;
+}
+QSet<QString> effectiveLocalOnlyDecks(const QList<struct Deck> &decks)
+{
+    QHash<QString,const struct Deck *> records;
+    bool anyMarked=false;
+    for (const struct Deck &deck : decks) { records.insert(deck.id,&deck); anyMarked|=deck.localOnly; }
+    QSet<QString> result;
+    if (!anyMarked) return result;
+    QSet<QString> open;
+    for (const struct Deck &deck : decks) {
+        QStringList path;
+        QSet<QString> seen;
+        QString current=deck.id;
+        bool marked=false;
+        while (!current.isEmpty() && !open.contains(current)) {
+            const struct Deck *const record=records.value(current);
+            if (!record || seen.contains(current) || record->localOnly || result.contains(current)) { marked=true; break; }
+            seen.insert(current); path.append(current); current=record->parentId;
+        }
+        if (marked) result.insert(deck.id);
+        // Only an unmarked chain proves the same outcome for every deck on it.
+        else for (const QString &id : path) open.insert(id);
+    }
+    return result;
+}
 bool sameCardContent(const struct Card &left, const struct Card &right)
 {
     return left.id==right.id && left.deckId==right.deckId && left.kind==right.kind
@@ -298,7 +328,9 @@ std::expected<struct Deck, QString> deckFromMap(const QVariantMap &m)
     const auto vocabulary = m.contains("tagVocabulary") ? tagVocabularyFromVariant(m.value("tagVocabulary"))
                                                           : std::expected<QStringList, QString>{QStringList{}};
     if (!vocabulary) return std::unexpected(vocabulary.error());
-    return Deck{m.value("id").toString(),m.value("name").toString(),m.value("description").toString(),*time,parentId,*vocabulary};
+    if (m.contains("localOnly") && m.value("localOnly").metaType().id()!=QMetaType::Bool)
+        return std::unexpected(QStringLiteral("Deck localOnly must be true or false."));
+    return Deck{m.value("id").toString(),m.value("name").toString(),m.value("description").toString(),*time,parentId,*vocabulary,{},m.value("localOnly").toBool()};
 }
 std::expected<struct Card, QString> cardFromMap(const QVariantMap &m)
 {
@@ -327,7 +359,9 @@ std::expected<struct Card, QString> cardFromMap(const QVariantMap &m)
     }
     if (!createdAt.isEmpty() && !modifiedAt.isEmpty() && modifiedAt < createdAt)
         return std::unexpected(QStringLiteral("Card last-modified time %1 precedes its creation time %2. Check the source clock and preserve the original record.").arg(modifiedAt,createdAt));
-    const struct Card card{m.value("id").toString(),m.value("deckId").toString(),m.value("kind").toString(),m.value("front").toString(),m.value("back").toString(),m.value("tags").toString(),m.value("pointCount").toInt(),narrations,fingerprints,createdAt,modifiedAt};
+    if (m.contains("localOnly") && m.value("localOnly").metaType().id()!=QMetaType::Bool)
+        return std::unexpected(QStringLiteral("Card localOnly must be true or false."));
+    const struct Card card{m.value("id").toString(),m.value("deckId").toString(),m.value("kind").toString(),m.value("front").toString(),m.value("back").toString(),m.value("tags").toString(),m.value("pointCount").toInt(),narrations,fingerprints,createdAt,modifiedAt,{},m.value("localOnly").toBool()};
     if (card.kind != QStringLiteral("cloze") && card.back.trimmed().isEmpty())
         return std::unexpected(QStringLiteral("A basic or reverse card needs both sides."));
     const auto keys = variantKeys(card);
@@ -413,7 +447,7 @@ std::expected<QList<struct Card>,QString> atomicCardsFromProposals(const struct 
         const auto normalized = normalizeAtomicProposal(fields);
         if (!normalized) return std::unexpected(normalized.error());
         const struct Card proposed{uuid(),source.deckId,normalized->value("kind").toString(),normalized->value("front").toString(),
-            normalized->value("back").toString(),source.tags,normalized->value("pointCount").toInt(),{}};
+            normalized->value("back").toString(),source.tags,normalized->value("pointCount").toInt(),{},{},{},{},{},source.localOnly};
         const auto valid=cardFromMap(toMap(proposed));
         if (!valid) return std::unexpected(valid.error());
         const QString question=proposed.front.simplified().toCaseFolded();
@@ -510,11 +544,11 @@ std::expected<QVariantMap, QString> checkpointFromMap(const QVariantMap &value)
 std::expected<struct Collection, QString> collectionFromJson(const QJsonObject &object)
 {
     const int version = object.value("version").toInt();
-    if (version < 2 || version > 7 || !object.value("decks").isArray()
+    if (version < 2 || version > 8 || !object.value("decks").isArray()
         || !object.value("cards").isArray() || !object.value("variants").isArray() || !object.value("history").isArray())
-        return std::unexpected(QStringLiteral("Expected a BetterFlash version 2 through 7 collection with decks, cards, variants, and history arrays."));
+        return std::unexpected(QStringLiteral("Expected a BetterFlash version 2 through 8 collection with decks, cards, variants, and history arrays."));
     if (object.contains("checkpoints") && (version < 5 || !object.value("checkpoints").isArray()))
-        return std::unexpected(QStringLiteral("Checkpoint entries require a version 5, 6, or 7 collection and an array."));
+        return std::unexpected(QStringLiteral("Checkpoint entries require a version 5 through 8 collection and an array."));
     int count = 0;
     for (const QString &key : {QStringLiteral("decks"),QStringLiteral("cards"),QStringLiteral("variants"),QStringLiteral("history")}) {
         count += object.value(key).toArray().size();

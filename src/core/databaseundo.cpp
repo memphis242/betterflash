@@ -54,8 +54,8 @@ struct CaptureTable {
     const char *fields;
 };
 constexpr std::array captureTables{
-    CaptureTable{"decks", "deck", "id", "1", "'id',%1.id,'name',%1.name,'description',%1.description,'createdAt',%1.created_at,'parentId',%1.parent_id,'tagVocabulary',json(%1.tag_vocabulary)"},
-    CaptureTable{"notes", "card", "id", "1", "'id',%1.id,'deckId',%1.deck_id,'kind',%1.kind,'front',%1.front,'back',%1.back,'tags',%1.tags,'pointCount',%1.point_count,'narrations',json(%1.narrations),'narrationFingerprints',json(%1.narration_fingerprints),'createdAt',%1.created_at,'modifiedAt',%1.modified_at"},
+    CaptureTable{"decks", "deck", "id", "1", "'id',%1.id,'name',%1.name,'description',%1.description,'createdAt',%1.created_at,'parentId',%1.parent_id,'tagVocabulary',json(%1.tag_vocabulary),'localOnly',json(CASE WHEN %1.local_only THEN 'true' ELSE 'false' END)"},
+    CaptureTable{"notes", "card", "id", "1", "'id',%1.id,'deckId',%1.deck_id,'kind',%1.kind,'front',%1.front,'back',%1.back,'tags',%1.tags,'pointCount',%1.point_count,'narrations',json(%1.narrations),'narrationFingerprints',json(%1.narration_fingerprints),'createdAt',%1.created_at,'modifiedAt',%1.modified_at,'localOnly',json(CASE WHEN %1.local_only THEN 'true' ELSE 'false' END)"},
     // Explicit full-precision JSON numbers preserve stored REAL values for exact
     // history conflict checks and restoration of schedules and response times.
     CaptureTable{"review_variants", "variant", "id", "1", "'id',%1.id,'cardId',%1.card_id,'key',%1.variant_key,'due',%1.due,'reviewCount',%1.review_count,'stability',json(printf('%!.26g',%1.stability)),'difficulty',json(printf('%!.26g',%1.difficulty)),'graduated',json(CASE WHEN %1.graduated THEN 'true' ELSE 'false' END)"},
@@ -413,9 +413,10 @@ bool DatabaseWorker::applyHistoryChanges(const QVariantList &changes, bool remot
         if (entity != QStringLiteral("deck") || after.isEmpty()) continue;
         auto record = model::deckFromMap(after);
         if (!record) { m_sqlDetail = record.error(); return false; }
+        const auto current=remote?deck(record->id):std::optional<struct model::Deck>{};
+        if (!m_sqlDetail.isEmpty()) return false;
+        if (current) record->localOnly=current->localOnly;
         if (remote && !after.contains("tagVocabulary")) {
-            const auto current=deck(record->id);
-            if (!m_sqlDetail.isEmpty()) return false;
             if (current) { record->tagVocabulary=current->tagVocabulary; record->tagVocabularyError=current->tagVocabularyError; }
         }
         if (!upsertDeck(*record) || !execute("DELETE FROM tombstones WHERE entity_type='deck' AND entity_id=?", {record->id})) return false;
@@ -432,6 +433,7 @@ bool DatabaseWorker::applyHistoryChanges(const QVariantList &changes, bool remot
                 const auto current = card(id);
                 if (!m_sqlDetail.isEmpty()) return false;
                 if (remote) {
+                    if (current) record->localOnly=current->localOnly;
                     if (current && !current->createdAt.isEmpty() && !record->createdAt.isEmpty() && current->createdAt!=record->createdAt) {
                         m_sqlDetail=QStringLiteral("Card %1 has conflicting creation times: local %2, incoming %3. Preserve the collection and resolve the conflicting card before syncing.").arg(id,current->createdAt,record->createdAt); return false;
                     }
@@ -783,6 +785,16 @@ bool DatabaseWorker::pendingHistoryEntity(const QString &type, const QString &id
 bool DatabaseWorker::historyEventEffects(const QVariantList &changes, qint64 seq, bool executeEffects, bool &applied, const QString &eventTime)
 {
     applied=true;
+    const auto applyMarks=[&] {
+        for (const QVariant &value:changes) {
+            const QVariantMap change=value.toMap();
+            const QString entity=change.value("entity").toString();
+            if ((entity==QStringLiteral("deck") || entity==QStringLiteral("card"))
+                && !applyLocalOnly(entity,change.value("after").toMap(),seq,executeEffects)) return false;
+        }
+        return true;
+    };
+    if (!applyMarks()) return false;
     if (!executeEffects) {
         for (const QVariant &value:changes) {
             const QVariantMap change=value.toMap();
@@ -917,5 +929,6 @@ bool DatabaseWorker::historyEventEffects(const QVariantList &changes, qint64 seq
         if (present(change.value("after")) && entity==QStringLiteral("deck") && !recordSequence("restore-container",id,seq)) return false;
     }
     applied=!pending;
-    return true;
+    // Records this event created now exist and can carry their marks.
+    return applyMarks();
 }

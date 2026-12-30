@@ -61,9 +61,20 @@ std::optional<qint64> startupReviewOrder(const QVariant &value)
 
 QVariantMap object(const QVariantMap &map, const QString &key) { return map.value(key).toMap(); }
 QString json(const QVariantMap &map) { return QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(map)).toJson(QJsonDocument::Compact)); }
+// A stored value other than an integer zero keeps the record protected, so
+// damage can never open a marked record to a remote service.
+bool storedLocalOnly(const QSqlQuery &q)
+{
+    const int column=q.record().indexOf(QStringLiteral("local_only"));
+    assert(column>=0);
+    const QVariant value=q.value(column);
+    const int type=value.metaType().id();
+    return (type!=QMetaType::LongLong && type!=QMetaType::Int) || value.toLongLong()!=0;
+}
 struct model::Deck readDeck(const QSqlQuery &q)
 {
     struct model::Deck result{q.value(0).toString(),q.value(1).toString(),q.value(2).toString(),q.value(3).toString(),q.value(4).toString()};
+    result.localOnly=storedLocalOnly(q);
     struct QJsonParseError error{};
     const QJsonDocument document = QJsonDocument::fromJson(q.value(5).toString().toUtf8(), &error);
     if (error.error != QJsonParseError::NoError || !document.isArray())
@@ -125,7 +136,7 @@ struct model::Card readCard(const QSqlQuery &q, QString *metadataError=nullptr)
     }
     return {q.value(0).toString(),q.value(1).toString(),q.value(2).toString(),q.value(3).toString(),q.value(4).toString(),q.value(5).toString(),q.value(6).toInt(),
             readMetadata(q.value(7).toString(),QStringLiteral("narrations"),metadataError),
-            readMetadata(q.value(8).toString(),QStringLiteral("narration fingerprints"),metadataError),createdAt,modifiedAt,dateError};
+            readMetadata(q.value(8).toString(),QStringLiteral("narration fingerprints"),metadataError),createdAt,modifiedAt,dateError,storedLocalOnly(q)};
 }
 struct model::Variant readVariant(const QSqlQuery &q, QString *storageError=nullptr)
 {
@@ -307,11 +318,11 @@ bool DatabaseWorker::migrate()
     const int version = versionQuery.value(0).toInt();
     versionQuery.finish();
     assert(!versionQuery.isActive());
-    if (version > 10) {
-        m_sqlDetail = QStringLiteral("Collection %1 has schema %2; this build supports schema 10. Update BetterFlash before opening this collection.").arg(m_path).arg(version);
+    if (version > 11) {
+        m_sqlDetail = QStringLiteral("Collection %1 has schema %2; this build supports schema 11. Update BetterFlash before opening this collection.").arg(m_path).arg(version);
         return false;
     }
-    const bool migrating=version<10;
+    const bool migrating=version<11;
     if (migrating&&(m_db.tables().contains(QStringLiteral("notes"))||m_db.tables().contains(QStringLiteral("cards")))
         &&!createRecoveryBackup()) return false;
     if (migrating&&(!execute("PRAGMA foreign_keys=OFF")||!execute("PRAGMA ignore_check_constraints=ON"))) return false;
@@ -398,6 +409,16 @@ bool DatabaseWorker::migrate()
             if (!names.contains("created_at") && !execute("ALTER TABLE notes ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")) return false;
             if (!names.contains("modified_at") && !execute("ALTER TABLE notes ADD COLUMN modified_at TEXT NOT NULL DEFAULT ''")) return false;
         }
+        if (version < 11) {
+            for (const QString &table : {QStringLiteral("decks"),QStringLiteral("notes")}) {
+                QSqlQuery columns(m_db);
+                if (!columns.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table))) { m_sqlDetail=columns.lastError().text(); return false; }
+                bool hasMark=false;
+                while (columns.next()) hasMark |= columns.value(1).toString()==QStringLiteral("local_only");
+                columns.finish();
+                if (!hasMark && !execute(QStringLiteral("ALTER TABLE %1 ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0 CHECK(local_only IN (0,1))").arg(table))) return false;
+            }
+        }
         if (!execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('device_id',?)",{model::uuid()})
             || !execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('sync_cursor','0')")) return false;
         QSqlQuery device(m_db);
@@ -421,7 +442,7 @@ bool DatabaseWorker::migrate()
                 migrated.append(note);
             }
             QSqlQuery allDecks(m_db);
-            if (!allDecks.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary FROM decks")) {m_sqlDetail=allDecks.lastError().text();return false;}
+            if (!allDecks.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks")) {m_sqlDetail=allDecks.lastError().text();return false;}
             while (allDecks.next()) if (!appendLocalChange("deck.upsert",{{"deck",model::toMap(readDeck(allDecks))}})) return false;
             for (const struct model::Card &note : migrated) {
                 if (!model::cardReadIssue(note,cardVariants(note.id)).isEmpty()) continue;
@@ -452,7 +473,7 @@ bool DatabaseWorker::migrate()
         }
         // Pin pending changes at upgrade so subsequent download pages cannot move their base.
         if (!execute("INSERT OR IGNORE INTO change_origins(id,base_cursor) SELECT id,CAST(value AS INTEGER) FROM sync_outbox CROSS JOIN metadata WHERE key='sync_cursor'")) return false;
-        return execute("PRAGMA user_version=10");
+        return execute("PRAGMA user_version=11");
     });
     const QString migrationError=m_sqlDetail;
     if (migrating&&(!execute("PRAGMA ignore_check_constraints=OFF")||!execute("PRAGMA foreign_keys=ON"))) return false;
@@ -461,13 +482,13 @@ bool DatabaseWorker::migrate()
 }
 std::optional<struct model::Deck> DatabaseWorker::deck(const QString &id)
 {
-    QSqlQuery q(m_db);q.prepare("SELECT id,name,description,created_at,parent_id,tag_vocabulary FROM decks WHERE id=?");q.addBindValue(id);
+    QSqlQuery q(m_db);q.prepare("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks WHERE id=?");q.addBindValue(id);
     if (!q.exec()) {m_sqlDetail=q.lastError().text();return std::nullopt;}
     return q.next() ? std::optional<struct model::Deck>(readDeck(q)) : std::nullopt;
 }
 std::optional<struct model::Card> DatabaseWorker::card(const QString &id)
 {
-    QSqlQuery q(m_db);q.prepare("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at FROM notes WHERE id=?");q.addBindValue(id);
+    QSqlQuery q(m_db);q.prepare("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only FROM notes WHERE id=?");q.addBindValue(id);
     if (!q.exec()) {m_sqlDetail=q.lastError().text();return std::nullopt;}
     if (!q.next()) { m_cardDateErrors.remove(id); return std::nullopt; }
     QString metadataError;
@@ -510,7 +531,7 @@ bool DatabaseWorker::upsertDeck(const struct model::Deck &r)
     if (!m_sqlDetail.isEmpty()) return false;
     if (existing && !existing->tagVocabularyError.isEmpty()) { m_sqlDetail=existing->tagVocabularyError; return false; }
     const QString vocabulary = QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(r.tagVocabulary)).toJson(QJsonDocument::Compact));
-    return execute("INSERT INTO decks(id,name,description,created_at,parent_id,tag_vocabulary) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,created_at=excluded.created_at,parent_id=excluded.parent_id,tag_vocabulary=excluded.tag_vocabulary",{r.id,r.name,r.description,r.createdAt,r.parentId,vocabulary});
+    return execute("INSERT INTO decks(id,name,description,created_at,parent_id,tag_vocabulary,local_only) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,created_at=excluded.created_at,parent_id=excluded.parent_id,tag_vocabulary=excluded.tag_vocabulary,local_only=excluded.local_only",{r.id,r.name,r.description,r.createdAt,r.parentId,vocabulary,r.localOnly?1:0});
 }
 bool DatabaseWorker::upsertCard(const struct model::Card &r)
 {
@@ -534,7 +555,7 @@ bool DatabaseWorker::upsertCard(const struct model::Card &r)
     }
     if (existing.lastError().isValid()) { m_sqlDetail=existing.lastError().text(); return false; }
     existing.finish();
-    return execute("INSERT INTO notes(id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET deck_id=excluded.deck_id,kind=excluded.kind,front=excluded.front,back=excluded.back,tags=excluded.tags,point_count=excluded.point_count,narrations=excluded.narrations,narration_fingerprints=excluded.narration_fingerprints,created_at=excluded.created_at,modified_at=excluded.modified_at",{r.id,r.deckId,r.kind,r.front,r.back,r.tags,r.pointCount,json(r.narrations),json(r.narrationFingerprints),r.createdAt,r.modifiedAt});
+    return execute("INSERT INTO notes(id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET deck_id=excluded.deck_id,kind=excluded.kind,front=excluded.front,back=excluded.back,tags=excluded.tags,point_count=excluded.point_count,narrations=excluded.narrations,narration_fingerprints=excluded.narration_fingerprints,created_at=excluded.created_at,modified_at=excluded.modified_at,local_only=excluded.local_only",{r.id,r.deckId,r.kind,r.front,r.back,r.tags,r.pointCount,json(r.narrations),json(r.narrationFingerprints),r.createdAt,r.modifiedAt,r.localOnly?1:0});
 }
 bool DatabaseWorker::upsertVariant(const struct model::Variant &r,const QString &reviewId)
 {
@@ -609,9 +630,30 @@ QVariantMap DatabaseWorker::cardPayload(const struct model::Card &record)
     if (!persisted) { if (m_sqlDetail.isEmpty()) m_sqlDetail=QStringLiteral("Card %1 could not be read after saving.").arg(record.id); return {}; }
     return {{"card",model::toMap(*persisted)},{"variants",variantMaps(cardVariants(record.id))}};
 }
-bool DatabaseWorker::appendLocalChange(const QString &type, const QVariantMap &suppliedPayload)
+bool DatabaseWorker::appendLocalChange(const QString &type, const QVariantMap &suppliedPayload, const LocalOnlyIntent intent)
 {
     QVariantMap payload=suppliedPayload;
+    // An omitted mark means "unchanged" to every receiver. Sending false only for
+    // an explicit unmark keeps an ordinary edit made on a device that has not yet
+    // seen a mark from clearing it everywhere.
+    if (type==QStringLiteral("history.apply")) {
+        QVariantList changes=payload.value("changes").toList();
+        for (QVariant &value:changes) {
+            QVariantMap change=value.toMap();
+            QVariantMap before=object(change,"before"),after=object(change,"after");
+            if (after.isEmpty() || !after.contains("localOnly") || after.value("localOnly").toBool()
+                || before.value("localOnly").toBool()) continue;
+            after.remove("localOnly");change.insert("after",after);
+            if (before.contains("localOnly")) {before.remove("localOnly");change.insert("before",before);}
+            value=change;
+        }
+        payload.insert("changes",changes);
+    } else if (type==QStringLiteral("deck.upsert") || type==QStringLiteral("card.upsert")) {
+        const QString entity=type==QStringLiteral("deck.upsert")?QStringLiteral("deck"):QStringLiteral("card");
+        QVariantMap record=object(payload,entity);
+        if (intent==LocalOnlyIntent::Unchanged && !record.value("localOnly").toBool()) record.remove("localOnly");
+        payload.insert(entity,record);
+    }
     if (m_historyCapturing && !payload.value("restore").toBool()
         && (type==QStringLiteral("deck.upsert") || type==QStringLiteral("card.upsert"))) {
         const bool deckEvent=type==QStringLiteral("deck.upsert");
@@ -772,6 +814,7 @@ bool DatabaseWorker::publishSnapshot()
     QHash<QString,QString> deckParents;
     QHash<QString,QList<struct model::Variant>> schedulesByCard;
     QHash<QString,struct model::Card> notes;
+    QList<struct model::Deck> savedDecks;
     const QString now=model::nowUtc();
     const QStringList countFields{QStringLiteral("cardCount"),QStringLiteral("totalCount"),QStringLiteral("variantCount"),
         QStringLiteral("dueCount"),QStringLiteral("laterCount"),QStringLiteral("newDueCount"),QStringLiteral("reviewDueCount"),QStringLiteral("invalidCardCount")};
@@ -779,11 +822,12 @@ bool DatabaseWorker::publishSnapshot()
         m_collectionIssues.append(QVariantMap{{"code",code},{"message",message},{"detail",detail.left(4096)}});
     };
     QSqlQuery query(m_db);
-    if (!query.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary FROM decks ORDER BY name,id")) {
+    if (!query.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks ORDER BY name,id")) {
         fail("STORAGE_READ","Could not read saved decks. No cards have been removed by this failed load. Check storage and retry.",query.lastError().text());return false;
     }
     while (query.next()) {
         const struct model::Deck savedDeck=readDeck(query);
+        savedDecks.append(savedDeck);
         QVariantMap map=model::toMap(savedDeck);
         if (!savedDeck.tagVocabularyError.isEmpty()) {
             map.insert("tagVocabularyError",savedDeck.tagVocabularyError);
@@ -804,7 +848,7 @@ bool DatabaseWorker::publishSnapshot()
         if (!storageError.isEmpty()) {m_invalidScheduleValues.insert(schedule.cardId);rawScheduleErrors.insert(schedule.cardId,storageError);}
     }
     if (query.lastError().isValid()) {fail("STORAGE_READ","Schedule reading stopped before completion. Preserve the collection and retry.",query.lastError().text());return false;}
-    if (!query.exec("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at FROM notes ORDER BY id")) {
+    if (!query.exec("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only FROM notes ORDER BY id")) {
         fail("STORAGE_READ","Could not read saved cards. No cards have been removed by this failed load. Check storage and retry.",query.lastError().text());return false;
     }
     while (query.next()) {
@@ -838,9 +882,18 @@ bool DatabaseWorker::publishSnapshot()
         warning("STUDY_GUIDANCE_UNAVAILABLE","Study guidance is unavailable. Your decks and cards remain accessible, and readable cards can still be reviewed.",m_guidanceSetupError.isEmpty()?m_sqlDetail:m_guidanceSetupError);
         m_weaknessByVariant.clear();m_sqlDetail.clear();
     }
+    m_localOnlyDecks=model::effectiveLocalOnlyDecks(savedDecks);
+    for (QVariant &entry:decks) {
+        QVariantMap map=entry.toMap();
+        map.insert("localOnlyEffective",m_localOnlyDecks.contains(map.value("id").toString()));
+        entry=map;
+    }
     for (QVariant &entry:cards) {
         QVariantMap map=entry.toMap();const QString id=map.value("id").toString();
         const struct model::Card note=notes.value(id);
+        // A card without a readable deck has unknown inherited protection.
+        map.insert("localOnlyEffective",note.localOnly || m_localOnlyDecks.contains(note.deckId)
+            || (!m_localOnlyDecks.isEmpty() && !deckIndexes.contains(note.deckId)));
         const QList<struct model::Variant> schedules=schedulesByCard.value(id);
         const bool readable=!m_cardLoadErrors.contains(id);
         QVariantList scheduleMaps;QString earliest;qint64 reviewCount=0;int dueCount=0;int newDue=0;int reviewDue=0;
@@ -1095,6 +1148,7 @@ void DatabaseWorker::snapshot()
 QVariantMap DatabaseWorker::reviewCard(const struct model::Card &note,const struct model::Variant &schedule,const QString &deckName)
 {
     QVariantMap result=model::toMap(note);
+    result.insert("localOnlyEffective",note.localOnly||m_localOnlyDecks.contains(note.deckId));
     result.insert("variantId",schedule.id);result.insert("variantKey",schedule.key);
     result.insert("due",schedule.due);result.insert("reviewCount",schedule.reviewCount);
     result.insert("stability",schedule.stability);result.insert("difficulty",schedule.difficulty);
@@ -1136,7 +1190,7 @@ bool DatabaseWorker::publishQueue(bool resetCurrent)
         QHash<QString,QVariantMap> cache;
         QSqlQuery q(m_db);
         if (m_startupSession) q.setForwardOnly(true);
-        const QString sql=QStringLiteral("SELECT v.id,v.card_id,v.variant_key,v.due,v.review_count,v.stability,v.difficulty,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,d.name,v.graduated AS graduated FROM review_variants v JOIN notes n ON n.id=v.card_id JOIN decks d ON d.id=n.deck_id")
+        const QString sql=QStringLiteral("SELECT v.id,v.card_id,v.variant_key,v.due,v.review_count,v.stability,v.difficulty,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,d.name,v.graduated AS graduated,n.local_only AS local_only FROM review_variants v JOIN notes n ON n.id=v.card_id JOIN decks d ON d.id=n.deck_id")
             + (m_startupSession?QStringLiteral(" WHERE v.id=?"):QString{});
         if (!q.prepare(sql)) {fail("REVIEW_LOAD","Could not prepare the review queue. Refresh and try again.",q.lastError().text());return false;}
         if (m_startupSession) {
@@ -1149,7 +1203,7 @@ bool DatabaseWorker::publishQueue(bool resetCurrent)
             const struct model::Variant schedule=readVariant(q,&storageError);
             if (!storageError.isEmpty()) continue;
             if (!members.contains(schedule.id)||(!m_sessionGrades.contains(schedule.id)&&schedule.due>now)) continue;
-            const struct model::Card note{schedule.cardId,q.value(7).toString(),q.value(8).toString(),q.value(9).toString(),q.value(10).toString(),q.value(11).toString(),q.value(12).toInt(),q.value(13).toString().isEmpty()?QVariantMap{}:QJsonDocument::fromJson(q.value(13).toString().toUtf8()).object().toVariantMap(),q.value(14).toString().isEmpty()?QVariantMap{}:QJsonDocument::fromJson(q.value(14).toString().toUtf8()).object().toVariantMap()};
+            const struct model::Card note{schedule.cardId,q.value(7).toString(),q.value(8).toString(),q.value(9).toString(),q.value(10).toString(),q.value(11).toString(),q.value(12).toInt(),q.value(13).toString().isEmpty()?QVariantMap{}:QJsonDocument::fromJson(q.value(13).toString().toUtf8()).object().toVariantMap(),q.value(14).toString().isEmpty()?QVariantMap{}:QJsonDocument::fromJson(q.value(14).toString().toUtf8()).object().toVariantMap(),{},{},{},storedLocalOnly(q)};
             const auto keys=model::variantKeys(note);
             if (!model::cardFromMap(model::toMap(note))||!model::variantFromMap(model::toMap(schedule))
                 ||!keys||!keys->contains(schedule.key)||m_cardLoadErrors.contains(note.id)) continue;
@@ -1209,13 +1263,48 @@ void DatabaseWorker::updateDeck(const QString &id, const QString &name, const QS
     if (!ready()) return;
     const auto existing=deck(id);
     if (!existing) {fail("DECK_NOT_FOUND","This deck no longer exists. Refresh the collection.",m_sqlDetail);return;}
-    const struct model::Deck record{id,name.trimmed(),description,existing->createdAt,parentId,existing->tagVocabulary,existing->tagVocabularyError};
+    const struct model::Deck record{id,name.trimmed(),description,existing->createdAt,parentId,existing->tagVocabulary,existing->tagVocabularyError,existing->localOnly};
     const auto valid=model::deckFromMap(model::toMap(record));
     if (!valid) {fail("INVALID_DECK","Enter a valid deck name and description.",valid.error());return;}
     if (!validDeckParent(record.id,record.parentId)) {fail("INVALID_DECK_PARENT","Choose an existing parent deck that is not this deck or one of its descendants.");return;}
     if (!mutate([&]{return upsertDeck(record)&&appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}});})) {fail("DECK_SAVE","Could not save the deck. Check storage and try again.",m_sqlDetail);return;}
     m_queueDirty=true;
     if (publishSnapshot()&&publishQueue(false)) done("Deck updated");
+}
+void DatabaseWorker::setLocalOnly(const QString &entity,const QString &id,const bool localOnly)
+{
+    assert(entity==QStringLiteral("deck") || entity==QStringLiteral("card"));
+    const bool deckScope=entity==QStringLiteral("deck");
+    if (!ready()) return;
+    const struct HistoryScope history(this,localOnly?QStringLiteral("Mark local models only"):QStringLiteral("Allow remote models"));
+    if (!history) return;
+    if (!model::validUuid(id)) {fail("LOCAL_ONLY_TARGET","Choose a saved deck or card, then try again.");return;}
+    bool found=false,changed=false;
+    const bool saved=mutate([&] {
+        const auto finish=[&](auto record,const auto &write) {
+            if (!m_sqlDetail.isEmpty()) return false;
+            if (!record || isDeleted(entity,id)) return m_sqlDetail.isEmpty();
+            found=true;
+            if (record->localOnly==localOnly) return true;
+            record->localOnly=localOnly;changed=true;
+            return write(*record);
+        };
+        if (deckScope) return finish(deck(id),[&](const struct model::Deck &record) {
+            return upsertDeck(record) && appendLocalChange("deck.upsert",{{"deck",model::toMap(record)}},LocalOnlyIntent::Explicit);
+        });
+        return finish(card(id),[&](const struct model::Card &record) {
+            return upsertCard(record) && appendLocalChange("card.upsert",cardPayload(record),LocalOnlyIntent::Explicit);
+        });
+    });
+    if (!saved) {
+        fail("LOCAL_ONLY_SAVE",QStringLiteral("Could not change the local-only setting of this %1. Its previous setting is still in effect. If the %1 needs repair, repair it first; otherwise check storage and try again.").arg(entity),m_sqlDetail);
+        return;
+    }
+    if (!found) {fail("LOCAL_ONLY_MISSING",QStringLiteral("This %1 no longer exists. Refresh the library and try again.").arg(entity));return;}
+    if (!changed) {done();return;}
+    m_queueDirty=true;
+    if (publishSnapshot()&&publishQueue(false))
+        done(localOnly?QStringLiteral("Only local models can use this %1").arg(entity):QStringLiteral("Remote models can use this %1").arg(entity));
 }
 void DatabaseWorker::setDeckTagVocabulary(const QString &deckId, const QStringList &tags, const QString &requestId,
                                               const QStringList &expectedVocabulary)
@@ -1475,7 +1564,7 @@ void DatabaseWorker::clearHistoryForRecovery(const QString &message, const QStri
         {"detail",(backupPath.isEmpty()?QStringLiteral("No recovery copy was created for this unexpected undo failure. Preserve a backup before further repairs."):
             QStringLiteral("Original collection copy: %1.").arg(backupPath))+QStringLiteral(" Session Undo/Redo was cleared; subsequent saved actions are undoable normally.")}});
 }
-void DatabaseWorker::saveCard(const QString &id,const QString &deckId,const QString &kind,const QString &front,const QString &back,const QString &tags,int points,const QString &requestId)
+void DatabaseWorker::saveCard(const QString &id,const QString &deckId,const QString &kind,const QString &front,const QString &back,const QString &tags,int points,const QString &requestId,const bool localOnly)
 {
     const QString recordId = id.isEmpty() ? model::uuid() : id;
     if (!ready()) { emit cardSaved(recordId,requestId,false); return; }
@@ -1500,7 +1589,7 @@ void DatabaseWorker::saveCard(const QString &id,const QString &deckId,const QStr
             }
     }
     const QString savedTags=id.isEmpty()?tags:betterflash::checkfollowup::withoutTags(tags);
-    struct model::Card record{recordId,deckId,kind,front,back,savedTags,points,narrations,fingerprints};
+    struct model::Card record{recordId,deckId,kind,front,back,savedTags,points,narrations,fingerprints,{},{},{},previous?previous->localOnly:localOnly};
     model::setCardEditDates(record,previous?&*previous:nullptr,model::nowUtc());
     const auto valid=model::cardFromMap(model::toMap(record));
     if (!valid) {failRequest(kind==QStringLiteral("cloze")?"INVALID_CLOZE":"INVALID_CARD","Could not save the card. Correct the card fields.",valid.error());return;}
@@ -1959,8 +2048,8 @@ void DatabaseWorker::resetReviewState(const QString &id, bool deckScope)
     if (!exists) {fail("RESET_TARGET_MISSING","This deck or card is unavailable. Refresh the collection and try again.",m_sqlDetail);return;}
     QSqlQuery query(m_db);
     query.prepare(deckScope
-        ? "WITH RECURSIVE descendants(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN descendants ON d.parent_id=descendants.id) SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at FROM notes WHERE deck_id IN (SELECT id FROM descendants)"
-        : "SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at FROM notes WHERE id=?");
+        ? "WITH RECURSIVE descendants(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN descendants ON d.parent_id=descendants.id) SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only FROM notes WHERE deck_id IN (SELECT id FROM descendants)"
+        : "SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only FROM notes WHERE id=?");
     query.addBindValue(id);
     if (!query.exec()) {fail("REVIEW_RESET_FAILED","Could not read the selected cards. No schedules were reset.",query.lastError().text());return;}
     QList<struct model::Card> cards;
@@ -2119,7 +2208,7 @@ void DatabaseWorker::processStartupReviewSlice(const quint64 generation)
         due.setForwardOnly(true);
         const QString sql=QStringLiteral("SELECT v.id,v.card_id,v.variant_key,v.due,v.review_count,v.stability,v.difficulty,"
                          "n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,"
-                         "d.name,v.graduated AS graduated,v.rowid AS startup_rowid,shown.value,rotation.value FROM review_variants v "
+                         "d.name,v.graduated AS graduated,v.rowid AS startup_rowid,shown.value,rotation.value,n.local_only AS local_only FROM review_variants v "
                          "LEFT JOIN notes n ON n.id=v.card_id LEFT JOIN decks d ON d.id=n.deck_id "
                          "LEFT JOIN metadata shown ON shown.key='startup_review_shown:'||v.card_id "
                          "LEFT JOIN metadata rotation ON rotation.key='startup_review_order:'||v.card_id")
@@ -2177,7 +2266,7 @@ void DatabaseWorker::processStartupReviewSlice(const quint64 generation)
                 const QVariantMap narrations=readMetadata(due.value(13).toString(),QStringLiteral("narrations"),&metadataError);
                 const QVariantMap fingerprints=readMetadata(due.value(14).toString(),QStringLiteral("narration fingerprints"),&metadataError);
                 const struct model::Card note{schedule.cardId,due.value(7).toString(),due.value(8).toString(),
-                    due.value(9).toString(),due.value(10).toString(),due.value(11).toString(),due.value(12).toInt(),narrations,fingerprints};
+                    due.value(9).toString(),due.value(10).toString(),due.value(11).toString(),due.value(12).toInt(),narrations,fingerprints,{},{},{},storedLocalOnly(due)};
                 const auto keys=model::variantKeys(note);
                 if (metadataError.isEmpty() && model::cardFromMap(model::toMap(note))
                     && model::variantFromMap(model::toMap(schedule)) && keys && keys->contains(schedule.key)) {
@@ -2856,6 +2945,42 @@ qint64 DatabaseWorker::entitySequence(const QString &type,const QString &id)
 }
 bool DatabaseWorker::recordSequence(const QString &type,const QString &id,qint64 seq)
 { return execute("INSERT INTO entity_sequences(entity_type,entity_id,seq) VALUES(?,?,?) ON CONFLICT(entity_type,entity_id) DO UPDATE SET seq=MAX(seq,excluded.seq)",{type,id,seq}); }
+bool DatabaseWorker::pendingLocalOnly(const QString &entity,const QString &id)
+{
+    assert(entity==QStringLiteral("deck") || entity==QStringLiteral("card"));
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT 1 FROM local_events WHERE echoed=0 AND target_type=? AND target_id=? "
+                                 "AND json_type(event,'$.payload.%1.localOnly') IS NOT NULL "
+                                 "UNION ALL SELECT 1 FROM local_events AS event,json_each(event.event,'$.payload.changes') AS change "
+                                 "WHERE event.echoed=0 AND json_extract(event.event,'$.type')='history.apply' "
+                                 "AND json_extract(change.value,'$.entity')=? AND json_extract(change.value,'$.id')=? "
+                                 "AND json_type(change.value,'$.after.localOnly') IS NOT NULL LIMIT 1").arg(entity));
+    query.addBindValue(entity);query.addBindValue(id);query.addBindValue(entity);query.addBindValue(id);
+    if (!query.exec()) {m_sqlDetail=query.lastError().text();return false;}
+    return query.next();
+}
+// The mark has its own server order, independent of the rest of the record. It
+// therefore survives a later edit that omits it, and takes effect immediately
+// even while the record's other content waits for a pending local change.
+bool DatabaseWorker::applyLocalOnly(const QString &entity,const QVariantMap &record,const qint64 seq,const bool executeEffects)
+{
+    assert(entity==QStringLiteral("deck") || entity==QStringLiteral("card"));
+    if (!record.contains("localOnly")) return true;
+    const QString id=record.value("id").toString();
+    const QString clock=entity+QStringLiteral("-local-only");
+    if (seq<=entitySequence(clock,id)) return m_sqlDetail.isEmpty();
+    if (executeEffects) {
+        if (pendingLocalOnly(entity,id)) return true;
+        if (!m_sqlDetail.isEmpty()) return false;
+        const bool exists=entity==QStringLiteral("deck")?deck(id).has_value():card(id).has_value();
+        if (!m_sqlDetail.isEmpty()) return false;
+        if (!exists) return true;
+        if (!execute(entity==QStringLiteral("deck")?QStringLiteral("UPDATE decks SET local_only=? WHERE id=?")
+                                                   :QStringLiteral("UPDATE notes SET local_only=? WHERE id=?"),
+                     {record.value("localOnly").toBool()?1:0,id})) return false;
+    }
+    return recordSequence(clock,id,seq);
+}
 bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool executeEffects,bool &applied)
 {
     applied=true;
@@ -2878,9 +3003,11 @@ bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool execu
     if (type==QStringLiteral("deck.upsert")) {
         const QVariantMap incomingDeck=object(payload,"deck");
         struct model::Deck record=*model::deckFromMap(incomingDeck);
+        if (!applyLocalOnly(QStringLiteral("deck"),incomingDeck,seq,executeEffects)) return false;
+        const auto current=deck(record.id);
+        if (!m_sqlDetail.isEmpty()) return false;
+        if (current) record.localOnly=current->localOnly;
         if (!incomingDeck.contains("tagVocabulary")) {
-            const auto current=deck(record.id);
-            if (!m_sqlDetail.isEmpty()) return false;
             if (current) { record.tagVocabulary=current->tagVocabulary; record.tagVocabularyError=current->tagVocabularyError; }
         }
         const bool restore = payload.value("restore").toBool();
@@ -2913,15 +3040,18 @@ bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool execu
         return upsertDeck(record)
             && (!restore || execute("DELETE FROM tombstones WHERE entity_type='deck' AND entity_id=?",{record.id}))
             && (!restore || recordSequence(containerOnly ? "restore-container" : "restore-deck",record.id,seq))
-            && recordSequence("deck",record.id,seq);
+            && recordSequence("deck",record.id,seq)
+            && applyLocalOnly(QStringLiteral("deck"),incomingDeck,seq,executeEffects);
     }
     if (type==QStringLiteral("card.upsert")) {
         const QVariantMap incomingCardMap = object(payload,"card");
         const auto parsedRecord = model::cardFromMap(incomingCardMap);
         if (!parsedRecord) { m_sqlDetail=parsedRecord.error(); return false; }
         struct model::Card record=*parsedRecord;
+        if (!applyLocalOnly(QStringLiteral("card"),incomingCardMap,seq,executeEffects)) return false;
         const auto stored = card(record.id);
         if (!m_sqlDetail.isEmpty()) return false;
+        if (stored) record.localOnly=stored->localOnly;
         if (!incomingCardMap.contains(QStringLiteral("narrations"))) {
             if (stored) {
                 const auto keys=model::variantKeys(record);
@@ -2992,7 +3122,8 @@ bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool execu
             if (!upsertCard(record)
                 || (restore && !execute("DELETE FROM tombstones WHERE entity_type='card' AND entity_id=?",{record.id}))
                 || (restore && !recordSequence("restore-card",record.id,seq))
-                || !recordSequence("card",record.id,seq)) return false;
+                || !recordSequence("card",record.id,seq)
+                || !applyLocalOnly(QStringLiteral("card"),incomingCardMap,seq,executeEffects)) return false;
             QSet<QString> ids;for (const struct model::Variant &v : schedules) ids.insert(v.id);
             for (const struct model::Variant &v : cardVariants(record.id))
                 if (!ids.contains(v.id)&&(!tombstone("variant",v.id,seq)||!execute("DELETE FROM metadata WHERE key=?",{QStringLiteral("review_owner:")+v.id})||!execute("DELETE FROM review_variants WHERE id=?",{v.id}))) return false;
@@ -3401,13 +3532,13 @@ void DatabaseWorker::exportCollection(const QString &path)
     QVariantList decks,cards,variants,history,deleted,checkpoints;
     QList<struct model::Card> notes;
     QSqlQuery q(m_db);
-    if (!q.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary FROM decks ORDER BY id")) {fail("EXPORT_READ","Could not read decks for export.",q.lastError().text());return;}
+    if (!q.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks ORDER BY id")) {fail("EXPORT_READ","Could not read decks for export.",q.lastError().text());return;}
     while (q.next()) {
         const struct model::Deck savedDeck=readDeck(q);
         if (!savedDeck.tagVocabularyError.isEmpty()) { fail("EXPORT_DAMAGED_DECK_TAGS","Portable export stopped because a deck's tag vocabulary needs repair. Preserve a raw SQLite recovery copy before repairing it.",savedDeck.tagVocabularyError); return; }
         decks.append(model::toMap(savedDeck));
     }
-    if (!q.exec("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at FROM notes ORDER BY id")) {fail("EXPORT_READ","Could not read cards for export.",q.lastError().text());return;}
+    if (!q.exec("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only FROM notes ORDER BY id")) {fail("EXPORT_READ","Could not read cards for export.",q.lastError().text());return;}
     while (q.next()) {
         QString storageError;
         const struct model::Card note=readCard(q,&storageError);
@@ -3471,7 +3602,7 @@ void DatabaseWorker::exportCollection(const QString &path)
         mediaBytes += media.last().bytes.size();
         if (mediaBytes > model::maxMediaBytes) {fail("EXPORT_LIMIT","The collection and its checkpoints exceed the 64 MiB portable media limit.");return;}
     }
-    const QJsonObject root{{"version",7},{"media",model::mediaToJson(media)},{"decks",QJsonArray::fromVariantList(decks)},{"cards",QJsonArray::fromVariantList(cards)},
+    const QJsonObject root{{"version",8},{"media",model::mediaToJson(media)},{"decks",QJsonArray::fromVariantList(decks)},{"cards",QJsonArray::fromVariantList(cards)},
         {"variants",QJsonArray::fromVariantList(variants)},{"history",QJsonArray::fromVariantList(history)},
         {"deleted",QJsonArray::fromVariantList(deleted)},{"checkpoints",QJsonArray::fromVariantList(checkpoints)}};
     const auto validated = model::collectionFromJson(root);
@@ -3605,7 +3736,7 @@ void DatabaseWorker::importCollection(const QString &path)
     const auto collision=[&](const QString &detail){fail("IMPORT_COLLISION","An existing identifier has different content. Import into a new collection or resolve the conflicting identifier.",detail);};
     for (const struct model::Deck &record : records.decks) {
         const auto existing=deck(record.id);
-        if (isDeleted("deck",record.id)||(existing&&model::toMap(*existing)!=model::toMap(record))) {collision("Deck "+record.id);return;}
+        if (isDeleted("deck",record.id)||(existing&&!model::sameDeckContent(*existing,record))) {collision("Deck "+record.id);return;}
     }
     for (const struct model::Card &record : records.cards) {
         const auto existing=card(record.id);

@@ -53,8 +53,8 @@ bool onlyKeys(const QVariantMap &value, const QSet<QString> &allowed)
 
 bool contentKeys(const QVariantMap &value, bool card)
 {
-    static const QSet<QString> deckKeys{"id", "name", "description", "createdAt", "parentId", "tagVocabulary"};
-    static const QSet<QString> cardKeys{"id", "deckId", "kind", "front", "back", "tags", "pointCount", "narrations", "narrationFingerprints", "createdAt", "modifiedAt"};
+    static const QSet<QString> deckKeys{"id", "name", "description", "createdAt", "parentId", "tagVocabulary", "localOnly"};
+    static const QSet<QString> cardKeys{"id", "deckId", "kind", "front", "back", "tags", "pointCount", "narrations", "narrationFingerprints", "createdAt", "modifiedAt", "localOnly"};
     return onlyKeys(value, card ? cardKeys : deckKeys);
 }
 
@@ -112,7 +112,7 @@ std::expected<struct checkpoints::Snapshot, QString> readCurrentSnapshot(QSqlDat
     if (!model::validUuid(rootId))
         return std::unexpected(QStringLiteral("Choose an existing deck before opening checkpoints."));
     QSqlQuery decks(database);
-    decks.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT d.id,d.name,d.description,d.created_at,d.parent_id,d.tag_vocabulary FROM decks d JOIN subtree s ON s.id=d.id ORDER BY d.id"));
+    decks.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT d.id,d.name,d.description,d.created_at,d.parent_id,d.tag_vocabulary,d.local_only FROM decks d JOIN subtree s ON s.id=d.id ORDER BY d.id"));
     decks.addBindValue(rootId);
     if (!decks.exec()) return std::unexpected(decks.lastError().text());
     QVariantList deckMaps;
@@ -126,7 +126,8 @@ std::expected<struct checkpoints::Snapshot, QString> readCurrentSnapshot(QSqlDat
             return std::unexpected(QStringLiteral("Deck %1 has an unreadable tag vocabulary; preserve a recovery copy before repairing it.").arg(decks.value(0).toString()));
         const QVariantMap value{{"id", decks.value(0)}, {"name", decks.value(1)},
                                    {"description", decks.value(2)}, {"createdAt", decks.value(3)},
-                                   {"parentId", decks.value(4)}, {"tagVocabulary",tags.array().toVariantList()}};
+                                   {"parentId", decks.value(4)}, {"tagVocabulary",tags.array().toVariantList()},
+                                   {"localOnly", decks.value(6).toInt() != 0}};
         byteCount += encoded(value).size() + 1;
         if (byteCount > checkpoints::maxSnapshotBytes)
             return std::unexpected(QStringLiteral("This deck hierarchy exceeds the 64 MiB checkpoint limit. Create checkpoints for smaller subdecks."));
@@ -136,7 +137,7 @@ std::expected<struct checkpoints::Snapshot, QString> readCurrentSnapshot(QSqlDat
     if (deckMaps.isEmpty())
         return std::unexpected(QStringLiteral("This deck no longer exists. Refresh the library."));
     QSqlQuery cards(database);
-    cards.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT n.id,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,n.created_at,n.modified_at FROM notes n JOIN subtree s ON s.id=n.deck_id ORDER BY n.id"));
+    cards.prepare(QStringLiteral("WITH RECURSIVE subtree(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN subtree ON d.parent_id=subtree.id) SELECT n.id,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,n.created_at,n.modified_at,n.local_only FROM notes n JOIN subtree s ON s.id=n.deck_id ORDER BY n.id"));
     cards.addBindValue(rootId);
     if (!cards.exec()) return std::unexpected(cards.lastError().text());
     QVariantList cardMaps;
@@ -151,7 +152,8 @@ std::expected<struct checkpoints::Snapshot, QString> readCurrentSnapshot(QSqlDat
                                 {"kind", cards.value(2)}, {"front", cards.value(3)},
                                 {"back", cards.value(4)}, {"tags", cards.value(5)},
                                 {"pointCount", cards.value(6)}, {"narrations", *narrations},
-                                {"narrationFingerprints", *fingerprints}, {"createdAt", cards.value(9)}, {"modifiedAt", cards.value(10)}};
+                                {"narrationFingerprints", *fingerprints}, {"createdAt", cards.value(9)}, {"modifiedAt", cards.value(10)},
+                                {"localOnly", cards.value(11).toInt() != 0}};
         const auto validatedCard=model::cardFromMap(value);
         if (!validatedCard) return std::unexpected(QStringLiteral("Card %1 has invalid content or date metadata: %2 Preserve a recovery copy before repairing it.").arg(cards.value(0).toString(),validatedCard.error()));
         byteCount += encoded(value).size() + 1;
@@ -227,6 +229,10 @@ struct checkpoints::Snapshot restoredAtCurrentParent(const struct checkpoints::S
     struct checkpoints::Snapshot result = target;
     for (struct model::Deck &record : result.decks) {
         if (record.id == result.rootId) record.parentId = root->parentId;
+        // Restoring earlier content never opens a protected record to remote services.
+        const auto live=std::find_if(current.decks.cbegin(),current.decks.cend(),
+            [&](const struct model::Deck &entry) { return entry.id == record.id; });
+        if (live!=current.decks.cend()) record.localOnly=record.localOnly || live->localOnly;
         if (result.decksWithoutVocabulary.contains(record.id)) {
             const auto existing=std::find_if(current.decks.cbegin(),current.decks.cend(),
                 [&](const struct model::Deck &entry) { return entry.id == record.id; });
@@ -234,6 +240,10 @@ struct checkpoints::Snapshot restoredAtCurrentParent(const struct checkpoints::S
         }
     }
     result.decksWithoutVocabulary.clear();
+    QHash<QString, bool> cardMarks;
+    for (const struct model::Card &record : current.cards) cardMarks.insert(record.id, record.localOnly);
+    for (struct model::Card &record : result.cards) record.localOnly = record.localOnly || cardMarks.value(record.id);
+    result.recordsWithoutLocalOnly.clear();
     return result;
 }
 
@@ -270,7 +280,7 @@ std::expected<QList<struct model::Deck>, QString> readAncestors(QSqlDatabase &da
             return std::unexpected(QStringLiteral("The deck's ancestor chain is cyclic or exceeds its record limit. Repair the hierarchy before restoring."));
         seen.insert(parent);
         QSqlQuery query(database);
-        query.prepare("SELECT id,name,description,created_at,parent_id,tag_vocabulary FROM decks WHERE id=?");
+        query.prepare("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks WHERE id=?");
         query.addBindValue(parent);
         if (!query.exec()) return std::unexpected(query.lastError().text());
         if (!query.next()) return std::unexpected(QStringLiteral("A parent deck is missing. Move this deck to an existing parent before restoring."));
@@ -280,7 +290,8 @@ std::expected<QList<struct model::Deck>, QString> readAncestors(QSqlDatabase &da
             return std::unexpected(QStringLiteral("Deck %1 has an unreadable tag vocabulary; preserve a recovery copy before repairing it.").arg(parent));
         const QVariantMap value{{"id", query.value(0)}, {"name", query.value(1)},
                                 {"description", query.value(2)}, {"createdAt", query.value(3)},
-                                {"parentId", query.value(4)}, {"tagVocabulary",tags.array().toVariantList()}};
+                                {"parentId", query.value(4)}, {"tagVocabulary",tags.array().toVariantList()},
+                                {"localOnly", query.value(6).toInt() != 0}};
         const auto record = model::deckFromMap(value);
         if (!record) return std::unexpected(record.error());
         byteCount += encoded(value).size();
@@ -365,6 +376,7 @@ std::expected<struct Snapshot, QString> validateSnapshot(const QVariantMap &valu
         if (!deck) return std::unexpected(deck.error());
         if (parents.contains(deck->id)) return std::unexpected(QStringLiteral("Checkpoint deck identifiers are duplicated."));
         parents.insert(deck->id, deck->parentId);
+        if (!entry.toMap().contains("localOnly")) result.recordsWithoutLocalOnly.insert(deck->id);
         if (!entry.toMap().contains("tagVocabulary")) result.decksWithoutVocabulary.insert(deck->id);
         result.decks.append(*deck);
     }
@@ -390,6 +402,7 @@ std::expected<struct Snapshot, QString> validateSnapshot(const QVariantMap &valu
         if (!parents.contains(card->deckId) || ids.contains(card->id))
             return std::unexpected(QStringLiteral("Checkpoint card identifiers or deck references are invalid."));
         ids.insert(card->id);
+        if (!entry.toMap().contains("localOnly")) result.recordsWithoutLocalOnly.insert(card->id);
         if (!entry.toMap().contains("createdAt")) result.cardsWithoutCreatedAt.insert(card->id);
         if (!entry.toMap().contains("modifiedAt")) result.cardsWithoutModifiedAt.insert(card->id);
         result.cards.append(*card);
@@ -406,12 +419,14 @@ QVariantMap snapshotMap(const struct Snapshot &snapshot)
     for (const struct model::Deck &deck : snapshot.decks) {
         QVariantMap value=model::toMap(deck);
         if (snapshot.decksWithoutVocabulary.contains(deck.id)) value.remove("tagVocabulary");
+        if (snapshot.recordsWithoutLocalOnly.contains(deck.id)) value.remove("localOnly");
         decks.append(value);
     }
     for (const struct model::Card &card : snapshot.cards) {
         QVariantMap value=model::toMap(card);
         if (snapshot.cardsWithoutCreatedAt.contains(card.id)) value.remove("createdAt");
         if (snapshot.cardsWithoutModifiedAt.contains(card.id)) value.remove("modifiedAt");
+        if (snapshot.recordsWithoutLocalOnly.contains(card.id)) value.remove("localOnly");
         cards.append(value);
     }
     return {{"version", 1}, {"rootId", snapshot.rootId}, {"decks", decks}, {"cards", cards}};
@@ -480,6 +495,7 @@ std::expected<void, QString> validateChanges(const QVariantMap &value)
                     QVariantMap normalized=model::toMap(*valid);
                     if (!record.contains("createdAt")) normalized.remove("createdAt");
                     if (!record.contains("modifiedAt")) normalized.remove("modifiedAt");
+                    if (!record.contains("localOnly")) normalized.remove("localOnly");
                     if (normalized != record)
                         return std::unexpected(QStringLiteral("Checkpoint card changes must contain complete normalized content fields."));
                 } else {
@@ -488,6 +504,7 @@ std::expected<void, QString> validateChanges(const QVariantMap &value)
                     if (!valid) return std::unexpected(valid.error());
                     QVariantMap normalized=model::toMap(*valid);
                     if (!record.contains("tagVocabulary")) normalized.remove("tagVocabulary");
+                    if (!record.contains("localOnly")) normalized.remove("localOnly");
                     if (normalized != record)
                         return std::unexpected(QStringLiteral("Checkpoint deck changes must contain complete normalized content fields."));
                 }
