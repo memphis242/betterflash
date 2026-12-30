@@ -1,26 +1,31 @@
 # Sync handoff for Stage 3A
 
-**Resume at 3A.3, sync controls and lifecycle.** Stage 2 is implemented on
-`main`. Stage 3 is a design discussion so far. The user wants an interactive
-process with decisions and small iterations reviewed together. Start with
-the four open questions below. Keep the agreed decisions intact and wait
-for feedback before implementing the next slice.
+**Resume after the 3A.3 policy discussion.** Stage 2 is implemented on
+`main`. Stage 3 is still in design. Review small iterations together and
+wait for feedback before implementing the next slice.
 
-## Open questions for the next conversation
+## Agreed 3A.3 lifecycle details
 
-The suggestions in this table are proposals awaiting the user's answer.
+- Manual and automatic conflict discovery both show the same persistent,
+  non-dismissible yellow banner. Clicking it opens the conflict modal.
+- While conflicts are pending, check account status every five minutes
+  while the app is active, **including in always-manual mode**. This is
+  a read-only check. Never upload or apply changes or move the download
+  cursor. When another device resolves all conflicts, offer **Sync now**.
+  Keep local content and the pause until a successful conflict-free manual
+  sync. Always-manual mode remains manual afterward.
+- Clear the green success check and halo after three seconds. Keep errors
+  and conflicts visible until addressed.
+- Retry transient connectivity failures quietly with exponential backoff.
+  Show a persistent amber reminder after 30 minutes of active use during
+  an outage. Pause on authentication failure and show a global red banner
+  with a sign-in action. Other failures requiring intervention get a global
+  red banner with actionable details. Offline work stays available.
 
-| Decision | Last proposal |
-| --- | --- |
-| Manual conflict discovery | Also show the persistent global yellow banner after a manual sync finds conflicts. The banner is already agreed for automatic discovery. |
-| Resolution on another device | While automatic sync is paused for conflicts, periodically check account status without uploading or applying changes. If another device resolves everything, offer **Sync now** and retain local content until manual sync. Clarify whether always-manual mode permits any polling. |
-| Success feedback | Return the green check and halo to idle after three seconds. Keep errors and conflicts visible until addressed. |
-| Automatic failures | Retry transient connectivity failures quietly with backoff. Pause on authentication failures and show a global red banner for failures requiring intervention. Decide when a prolonged outage warrants a reminder. |
-
-For the status check, distinguish an account with no open conflicts from a
-device that has actually downloaded the resolutions. A status check must
-not move the download cursor. The existing conflict browser performs a sync,
-so it cannot serve as a read-only status check unchanged.
+The server's `conflict_summary` reports account-wide open conflicts.
+The current `/v1/info` response omits this summary. The conflict browser
+performs a sync and cannot serve as a read-only check. A missing summary
+must never be interpreted as zero open conflicts.
 
 ## Agreed Stage 3 behavior
 
@@ -61,8 +66,8 @@ conflict modal explicitly.
 | Failure | Red exclamation and halo, brief red summary beside the button, expandable details underneath collapsed by default |
 | Conflicts | Amber indicator and halo, summary such as “5 cards across 3 decks in conflict”, and **View conflicts** |
 
-Use a non-dismissible yellow banner at the top of the window when automatic
-sync discovers conflicts. Clicking it opens the same modal. Keep indicators
+Use a non-dismissible yellow banner at the top of the window when manual or
+automatic sync discovers conflicts. Clicking it opens the same modal. Keep indicators
 in main navigation with a count, on affected cards and decks with direct
 access to the relevant conflict, in Settings > Sync, and where conflicts
 exclude cards from a review queue. Cover deck-only and mixed conflicts.
