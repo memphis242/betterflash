@@ -185,7 +185,6 @@ scope for the initial client work.
 - [Checkpoints](docs/checkpoints.md): content snapshots and restore behavior.
 - [Undo and redo](docs/undo.md): five-action history and sync behavior.
 - [Sync protocol](docs/sync.md): collection and media synchronization.
-- [Sync Stage 3 handoff](docs/sync-stage-3-handoff.md) for the ongoing conflict workflow discussion.
 - [Sync server on Vultr](docs/sync-deploy-vultr.md): step-by-step private deployment.
 - [Code rendering](docs/code-rendering.md): Markdown code themes and limits.
 - [Atomicize](docs/atomicize.md): proposed focused-card workflow.
