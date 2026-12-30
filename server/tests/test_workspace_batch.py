@@ -4,10 +4,12 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import UUID, uuid4, uuid5
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import main
+import conflict_workspace
 
 
 class WorkspaceBatchTests(unittest.TestCase):
@@ -50,6 +52,35 @@ class WorkspaceBatchTests(unittest.TestCase):
                                 'revision': row['revision'], 'results': result['outcomes']}]}
         return self.sync(self.pc, result['cursor'], [], conflictWorkspace={'status': 'open', 'offset': 0,
                                                     'limit': 20, 'operation': operation})
+
+    def test_two_records_commit_and_reopen_together_or_not_at_all(self):
+        base = self.read()['cursor']
+        for device, name in ((self.pc, 'Desktop deck'), (self.phone, 'Phone deck')):
+            self.sync(device, base, [self.event(device, 'deck.upsert', {'deck': dict(self.deck, name=name)})])
+        page = self.read()
+        items = [{key: row[key] for key in ('seq', 'entity', 'id', 'revision')} for row in page['rows']]
+        self.assertEqual({item['entity'] for item in items}, {'deck', 'card'})
+        for item, row in zip(items, page['rows']):
+            item['results'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
+        operation = {'kind': 'resolve', 'batchId': str(uuid4()), 'cursor': page['cursor'], 'items': items}
+        request = {'status': 'open', 'offset': 0, 'limit': 20, 'operation': operation}
+        valid = items[-1]['revision']
+        items[-1]['revision'] = '0' * 64
+        with self.assertRaises(main.ProtocolError):
+            self.sync(self.pc, page['cursor'], [], conflictWorkspace=request)
+        self.assertEqual(self.read()['cursor'], page['cursor'])
+        self.assertEqual(self.read()['total'], 2)
+        items[-1]['revision'] = valid
+        result = self.sync(self.pc, page['cursor'], [], conflictWorkspace=request)
+        self.assertEqual(result['conflictSummary']['open'], 0)
+        history = self.sync(self.pc, result['cursor'], [], conflictWorkspace={
+            'status': 'resolved', 'offset': 0, 'limit': 20})['conflictWorkspace']
+        self.assertEqual({row['batchId'] for row in history['rows']}, {operation['batchId']})
+        reopen = {'kind': 'reopen', 'batchId': str(uuid4()), 'cursor': history['cursor'],
+                  'items': [{key: row[key] for key in ('seq', 'entity', 'id', 'revision')} for row in history['rows']]}
+        result = self.sync(self.pc, history['cursor'], [], conflictWorkspace={
+            'status': 'resolved', 'offset': 0, 'limit': 20, 'operation': reopen})
+        self.assertEqual(result['conflictSummary']['open'], 2)
 
     def test_copies_start_fresh_and_have_durable_lineage(self):
         result = self.read()
@@ -151,3 +182,192 @@ class WorkspaceBatchTests(unittest.TestCase):
         self.assertEqual(self.read()['total'], 1)
         with closing(self.store.connect()) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM workspace_batches').fetchone()[0], 0)
+
+    def test_resolution_preserves_current_local_only_protection(self):
+        current = self.read()
+        marked = dict(self.card, front='Protected', localOnly=True)
+        self.sync(self.pc, current['cursor'], [self.event(self.pc, 'card.upsert',
+                  {'card': marked, 'variants': [self.variant]})])
+        current = self.read()
+        row = current['rows'][0]
+        copy_id = str(uuid4())
+        current['outcomes'] = [{'sourceSeq': version['seq'], 'edits': {}, 'devices': [],
+                                **({'copyId': copy_id} if index else {})}
+                               for index, version in enumerate(row['versions'])]
+        self.decide(current, row)
+        with closing(self.store.connect()) as db:
+            for identifier in (self.card['id'], copy_id):
+                record = json.loads(db.execute('SELECT content_json FROM content_heads WHERE entity=? AND entity_id=?',
+                                               ('card', identifier)).fetchone()[0])
+                self.assertIs(record['localOnly'], True)
+
+    def test_multiple_incidents_in_one_decision_have_one_history_entry(self):
+        tablet = str(uuid4())
+        self.sync(tablet, 2, [self.event(tablet, 'card.upsert',
+                  {'card': dict(self.card, front='Tablet'), 'variants': [self.variant]})])
+        current = self.read()
+        self.assertEqual(len(current['rows'][0]['versions']), 3)
+        current['outcomes'] = [{'sourceSeq': current['rows'][0]['versions'][0]['seq'],
+                                'edits': {}, 'devices': []}]
+        done = self.decide(current, current['rows'][0])
+        history = self.sync(self.pc, done['cursor'], [], conflictWorkspace={
+            'status': 'resolved', 'offset': 0, 'limit': 20, 'target': {'entity': 'card', 'id': self.card['id']}})['conflictWorkspace']
+        self.assertEqual(history['total'], 1)
+        self.assertEqual(len(history['rows']), 1)
+        entry = history['rows'][0]
+        reopen = {'kind': 'reopen', 'batchId': str(uuid4()), 'cursor': history['cursor'],
+                  'items': [{key: entry[key] for key in ('seq', 'entity', 'id', 'revision')}]}
+        result = self.sync(self.pc, history['cursor'], [], conflictWorkspace={
+            'status': 'resolved', 'offset': 0, 'limit': 20, 'operation': reopen})
+        self.assertEqual(result['conflictSummary']['open'], 1)
+
+    def test_historical_private_proposal_and_private_parent_stay_private(self):
+        private_deck = dict(self.deck, id=str(uuid4()), name='Private', localOnly=True)
+        self.sync(self.phone, self.read()['cursor'], [self.event(self.phone, 'deck.upsert', {'deck': private_deck})])
+        for index, marked in enumerate((dict(self.card, localOnly=True), dict(self.card, deckId=private_deck['id']))):
+            marked['front'] = f'Private {index}'
+            self.sync(self.phone, self.read()['cursor'], [self.event(self.phone, 'card.upsert',
+                      {'card': marked, 'variants': [self.variant]})])
+            self.sync(self.pc, self.read()['cursor'], [self.event(self.pc, 'card.upsert',
+                      {'card': dict(self.card, front='Public'), 'variants': [self.variant]})])
+            current = self.read()
+            row = current['rows'][0]
+            selected = next(v for v in current['detail']['versions'] if v['record'] and v['record']['front'] == f'Private {index}')
+            copy_id = str(uuid4())
+            current['outcomes'] = [{'sourceSeq': selected['seq'], 'edits': {'deckId': self.deck['id']}, 'devices': []},
+                                   {'sourceSeq': selected['seq'], 'edits': {'deckId': self.deck['id']}, 'devices': [], 'copyId': copy_id}]
+            self.decide(current, row)
+            with closing(self.store.connect()) as db:
+                for identifier in (self.card['id'], copy_id):
+                    record = json.loads(db.execute('SELECT content_json FROM content_heads WHERE entity=? AND entity_id=?',
+                                                   ('card', identifier)).fetchone()[0])
+                    self.assertIs(record['localOnly'], True)
+            if index == 0:
+                self.sync(self.phone, self.read_head(), [self.event(self.phone, 'card.upsert',
+                          {'card': dict(self.card, front='Restart'), 'variants': [self.variant]})])
+                self.sync(self.pc, 2, [self.event(self.pc, 'card.upsert',
+                          {'card': dict(self.card, front='Concurrent'), 'variants': [self.variant]})])
+
+    def read_head(self):
+        return self.sync(self.pc, 0, [])['cursor']
+
+    def test_reopen_keeps_copy_independent_and_requires_copy_consent(self):
+        current = self.read()
+        row = current['rows'][0]
+        copy_id = str(uuid4())
+        current['outcomes'] = [{'sourceSeq': version['seq'], 'edits': {}, 'devices': [],
+                                **({'copyId': copy_id} if index else {})}
+                               for index, version in enumerate(row['versions'])]
+        resolved = self.decide(current, row)
+        history = self.sync(self.pc, resolved['cursor'], [], conflictWorkspace={
+            'status': 'resolved', 'offset': 0, 'limit': 20, 'target': {'entity': 'card', 'id': self.card['id']}})['conflictWorkspace']
+        entry = history['rows'][0]
+        reopen = {'kind': 'reopen', 'batchId': str(uuid4()), 'cursor': history['cursor'],
+                  'items': [{key: entry[key] for key in ('seq', 'entity', 'id', 'revision')}]}
+        reopened = self.sync(self.pc, history['cursor'], [], conflictWorkspace={
+            'status': 'resolved', 'offset': 0, 'limit': 20, 'operation': reopen})
+        self.assertEqual(reopened['conflictSummary']['open'], 1)
+        self.assertEqual(reopened['events'][-1]['event']['type'], 'conflict.reopen')
+        base = reopened['cursor']
+        for device, name in ((self.pc, 'After PC'), (self.phone, 'After phone')):
+            self.sync(device, base, [self.event(device, 'card.upsert',
+                      {'card': dict(self.card, front=name), 'variants': [self.variant]})])
+        current = self.read()
+        self.assertTrue({'After PC', 'After phone'} <= {version['record']['front'] for version in current['detail']['versions'] if version['record']})
+        self.assertEqual(current['detail']['copies'][0]['id'], copy_id)
+        self.assertTrue(any(version.get('current') for version in current['detail']['versions']))
+        row = current['rows'][0]
+        self.assertEqual(row['copyHeads'][0]['id'], copy_id)
+        current['outcomes'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
+        with self.assertRaises(main.ProtocolError) as failure:
+            self.decide(current, row)
+        self.assertEqual(failure.exception.code, 'INVALID_WORKSPACE')
+        operation = {'kind': 'resolve', 'batchId': str(uuid4()), 'cursor': current['cursor'],
+                     'items': [{'seq': row['seq'], 'entity': 'card', 'id': self.card['id'],
+                                'revision': row['revision'], 'results': current['outcomes'],
+                                'copyActions': [{'id': copy_id, 'headSeq': row['copyHeads'][0]['headSeq'],
+                                                 'action': 'retain'}]}]}
+        result = self.sync(self.pc, current['cursor'], [], conflictWorkspace={
+            'status': 'open', 'offset': 0, 'limit': 20, 'operation': operation})
+        self.assertEqual(result['conflictSummary']['open'], 0)
+        with closing(self.store.connect()) as db:
+            self.assertIsNotNone(db.execute('SELECT content_json FROM content_heads WHERE entity=? AND entity_id=?',
+                                           ('card', copy_id)).fetchone()[0])
+
+    def test_list_isolates_malformed_history(self):
+        corrupt = self.event(self.pc, 'review.add', {'review': {'cardId': self.card['id']}})
+        with closing(self.store.connect()) as db:
+            db.execute('INSERT INTO events(event_id,device_id,event_json,created_at) VALUES(?,?,?,?)',
+                       (corrupt['id'], self.pc, json.dumps(corrupt), self.now))
+        result = self.sync(self.pc, 0, [], conflictWorkspace={'status': 'open', 'offset': 0, 'limit': 20})['conflictWorkspace']
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['rows'][0]['historyDeviceIds'], [])
+        self.assertTrue(result['rows'][0]['historyError'])
+        page = self.read()
+        self.assertTrue(page['detail']['historyError'])
+        row = page['rows'][0]
+        page['outcomes'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
+        self.assertEqual(self.decide(page, row)['conflictSummary']['open'], 0)
+
+    def test_resolved_proposals_remain_at_decision_version(self):
+        current = self.read()
+        row = current['rows'][0]
+        names = {version['record']['front'] for version in current['detail']['versions'] if version['record']}
+        current['outcomes'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
+        done = self.decide(current, row)
+        self.sync(self.pc, done['cursor'], [self.event(self.pc, 'card.upsert',
+                  {'card': dict(self.card, front='Subsequent'), 'variants': [self.variant]})])
+        history = self.sync(self.pc, 0, [], conflictWorkspace={'status': 'resolved', 'offset': 0, 'limit': 20,
+            'target': {'entity': 'card', 'id': self.card['id']}})['conflictWorkspace']
+        self.assertEqual({v['record']['front'] for v in history['detail']['versions'] if v['record']}, names)
+
+    def test_many_proposals_page_and_keep_every_version(self):
+        for index in range(19):
+            device = str(uuid4())
+            changed = dict(self.card, front=f'Version {index} ' + 'x' * 1200)
+            self.sync(device, 2, [self.event(device, 'card.upsert',
+                      {'card': changed, 'variants': [self.variant]})])
+        request = {'status': 'open', 'offset': 0, 'limit': 1,
+                   'target': {'entity': 'card', 'id': self.card['id']}}
+        versions, offsets = [], []
+        with patch.object(conflict_workspace, 'MAX_WORKSPACE_BYTES', 7500):
+            while True:
+                page = self.sync(self.pc, 0, [], conflictWorkspace=request)['conflictWorkspace']
+                versions.extend(page['detail']['versions'])
+                if 'nextDetailOffset' not in page:
+                    break
+                offset = page['nextDetailOffset']
+                self.assertGreater(offset, offsets[-1] if offsets else 0)
+                offsets.append(offset)
+                request['detailOffset'] = offset
+        self.assertTrue(offsets)
+        self.assertEqual(len(versions), 21)
+        current = self.read()
+        row = current['rows'][0]
+        self.assertEqual(len(row['versions']), 21)
+        current['outcomes'] = [{'sourceSeq': version['seq'], 'edits': {}, 'devices': [],
+                                **({'copyId': str(uuid4())} if index else {})}
+                               for index, version in enumerate(row['versions'])]
+        response = self.decide(current, row)
+        self.assertEqual(response['conflictSummary']['open'], 0)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM workspace_copies').fetchone()[0], 20)
+
+    def test_schedule_preview_is_read_only_and_validates_source(self):
+        current = self.read()
+        version = current['detail']['versions'][0]
+        request = {'status': 'open', 'offset': 0, 'limit': 20,
+                   'target': {'entity': 'card', 'id': self.card['id']},
+                   'preview': {'sourceSeq': version['seq'], 'edits': {'front': 'Combined'}, 'devices': []}}
+        result = self.sync(self.pc, 0, [], conflictWorkspace=request)
+        self.assertEqual(result['cursor'], 0)
+        self.assertEqual(result['events'], [])
+        preview = result['conflictWorkspace']['preview']
+        self.assertEqual(preview['reviewCount'], 0)
+        self.assertEqual(preview['variants'][0]['reviewCount'], 0)
+        self.assertNotIn('ratings', preview)
+        request['preview']['sourceSeq'] = 999999
+        with self.assertRaises(main.ProtocolError) as failure:
+            self.sync(self.pc, 0, [], conflictWorkspace=request)
+        self.assertEqual(failure.exception.code, 'CONFLICT_CHANGED')
+        self.assertEqual(self.read()['total'], 1)

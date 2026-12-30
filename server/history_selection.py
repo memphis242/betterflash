@@ -27,6 +27,15 @@ def initialize(database):
         "device_id TEXT NOT NULL,decision_id TEXT NOT NULL,allowance REAL NOT NULL,offset_ms INTEGER,imported INTEGER NOT NULL)"
     )
 
+    database.execute("CREATE TABLE IF NOT EXISTS resolution_history_policy("
+                     "card_id TEXT PRIMARY KEY,decision_seq INTEGER NOT NULL,devices_json TEXT NOT NULL,"
+                     "decision_id TEXT NOT NULL)")
+    database.execute("CREATE INDEX IF NOT EXISTS resolution_source_card ON resolution_review_sources(card_id)")
+    database.execute("CREATE INDEX IF NOT EXISTS review_event_card ON events(json_extract(event_json,'$.payload.review.cardId')) "
+                     "WHERE CASE WHEN json_valid(event_json) THEN json_extract(event_json,'$.type') END IN ('review.add','review.correct')")
+    database.execute("CREATE INDEX IF NOT EXISTS review_history_events ON events(seq) "
+                     "WHERE CASE WHEN json_valid(event_json) THEN json_extract(event_json,'$.type') END='history.apply'")
+
 
 def _instant(value):
     try:
@@ -53,21 +62,20 @@ def _validate_ids(card_id, devices):
         raise HistorySelectionError("Select distinct device identifiers for the card's review history.") from error
 
 
-def _reviews(database, card_id):
+def _reviews(database, card_id, warnings=None):
     """Return active ledger reviews keyed by their original review identifier."""
     ancestry = {}
-    if database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolution_review_sources'").fetchone():
-        for row in database.execute("SELECT review_id,original_review_id,device_id,allowance,offset_ms,imported FROM resolution_review_sources WHERE card_id=?", (card_id,)):
-            ancestry[row[0]] = (row[1], row[2], row[3], row[4], bool(row[5]))
+    for row in database.execute("SELECT review_id,original_review_id,device_id,allowance,offset_ms,imported FROM resolution_review_sources WHERE card_id=?", (card_id,)):
+        ancestry[row[0]] = (row[1], row[2], row[3], row[4], bool(row[5]))
     entries = {}
-    query = ("SELECT event_json FROM events WHERE "
-             "(json_extract(event_json,'$.type') IN ('review.add','review.correct') AND "
-             "json_extract(event_json,'$.payload.review.cardId')=?) OR "
-             "(json_extract(event_json,'$.type')='history.apply' AND EXISTS "
+    query = ("SELECT event_json,seq FROM (SELECT seq,event_json FROM events WHERE "
+             "(CASE WHEN json_valid(event_json) THEN json_extract(event_json,'$.type') END IN ('review.add','review.correct') AND "
+             "json_extract(event_json,'$.payload.review.cardId')=?) UNION ALL SELECT seq,event_json FROM events WHERE "
+             "(CASE WHEN json_valid(event_json) THEN json_extract(event_json,'$.type') END='history.apply' AND EXISTS "
              "(SELECT 1 FROM json_each(event_json,'$.payload.changes') WHERE "
              "json_extract(value,'$.entity')='review' AND "
              "(json_extract(value,'$.before.cardId')=? OR json_extract(value,'$.after.cardId')=?))) "
-             "ORDER BY seq")
+             ") ORDER BY seq")
     for row in database.execute(query, (card_id, card_id, card_id)):
         try:
             event = json.loads(row[0])
@@ -100,9 +108,20 @@ def _reviews(database, card_id):
                     "offsetMs": offset,
                     "imported": previous["imported"] if previous else source[4] if source else bool(context.get("historyOnly", False)),
                 }
-        except (KeyError, TypeError, json.JSONDecodeError) as error:
-            raise HistorySelectionError(f"A review event for card {card_id} is unreadable. Preserve the account database and inspect its ledger.") from error
+        except (HistorySelectionError, AttributeError, KeyError, TypeError, json.JSONDecodeError) as error:
+            message = (f"Review event {row[1]} for card {card_id} cannot be replayed ({str(error)[:200]}). "
+                       "Preserve the account database and inspect its ledger.")
+            if warnings is None:
+                raise HistorySelectionError(message) from error
+            warnings.add(message)
     return [item for item in entries.values() if item["active"]]
+
+
+def review_devices(database, card_id):
+    """Return distinct review counts attributed to each source device."""
+    _validate_ids(card_id, [])
+    counts = Counter(item["deviceId"] for item in _reviews(database, card_id))
+    return [{"deviceId": device, "reviewCount": count} for device, count in sorted(counts.items())]
 
 
 def prepare_history(database, source_card_id, result_card, selected_devices, now, card_keys):
@@ -122,14 +141,15 @@ def prepare_history(database, source_card_id, result_card, selected_devices, now
         raise HistorySelectionError("The resulting card or its review directions are invalid. Review the result and retry.") from error
     if not keys or len(set(keys)) != len(keys):
         raise HistorySelectionError("The resulting card must have distinct review directions.")
-    reviews = _reviews(database, source_card_id)
+    warnings = set()
+    reviews = _reviews(database, source_card_id, None if selected_devices else warnings)
     counts = Counter(item["deviceId"] for item in reviews)
     unknown = set(selected_devices) - counts.keys()
     if unknown:
         raise HistorySelectionError("The selected device no longer has review history for this card. Refresh the conflict and retry.")
     variants = []
+    intervals = {}
     ratings = []
-    warnings = set()
     compatible = {str(uuid5(source_uuid, key)) for key in keys}
     if any(item['deviceId'] in selected_devices and item['review'].get('variantId') not in compatible for item in reviews):
         warnings.add("Reviews for directions absent from the resulting card are preserved but excluded from its schedule.")
@@ -170,6 +190,7 @@ def prepare_history(database, source_card_id, result_card, selected_devices, now
                     review["responseSeconds"], variant["reviewCount"], variant["graduated"], item["allowance"])
                 effective = sort_key(item)[0]
                 due = effective + timedelta(seconds=seconds)
+                intervals[key] = seconds
                 review_id = item["reviewId"] if result_id == source_card_id else str(uuid5(result_uuid, item["originalId"]))
                 variant.update(stability=stability, difficulty=difficulty, reviewCount=variant["reviewCount"] + 1,
                                graduated=graduated, due=_timestamp(due))
@@ -185,7 +206,7 @@ def prepare_history(database, source_card_id, result_card, selected_devices, now
     sources = [{"reviewId": item["reviewId"], "cardId": source_card_id, "originalId": item["originalId"],
                 "deviceId": item["deviceId"], "allowance": item["allowance"], "offsetMs": item["offsetMs"],
                 "imported": item["imported"]} for item in reviews]
-    return {"devices": [{"deviceId": device, "reviewCount": count} for device, count in sorted(counts.items())],
+    return {"selectedDevices": selected_devices, "intervals": intervals, "devices": [{"deviceId": device, "reviewCount": count} for device, count in sorted(counts.items())],
             "variants": variants, "ratings": ratings, "sources": sources,
             "reviewCount": len(ratings), "warnings": sorted(warnings)}
 
@@ -193,7 +214,10 @@ def prepare_history(database, source_card_id, result_card, selected_devices, now
 def install_history(database, plan, decision_id):
     """Install a validated plan after authoritative variant reset changes are projected."""
     assert database.in_transaction
-    initialize(database)
+    if plan["variants"]:
+        card_id = plan["variants"][0]["cardId"]
+        database.execute("INSERT OR REPLACE INTO resolution_history_policy "
+                         "SELECT ?,MAX(seq),?,? FROM events", (card_id, json.dumps(plan["selectedDevices"]), decision_id))
     for source in plan["sources"]:
         database.execute("INSERT INTO resolution_review_sources(review_id,card_id,original_review_id,device_id,decision_id,allowance,offset_ms,imported) "
                          "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(review_id) DO NOTHING",
@@ -220,3 +244,19 @@ def install_history(database, plan, decision_id):
                 database.execute("INSERT INTO resolution_review_sources(review_id,card_id,original_review_id,device_id,decision_id,allowance,offset_ms,imported) "
                                  "VALUES(?,?,?,?,?,?,?,?)", (review["id"], review["cardId"], item["originalId"], item["deviceId"], decision_id,
                                                               item["allowance"], item["originalOffsetMs"], int(item["imported"])))
+
+
+def exclude_offline_review(database, event, base, offset):
+    """Retain a late rating as history when its device was excluded at resolution."""
+    payload = event["payload"]
+    if event["type"] != "review.add" or payload.get("historyOnly"):
+        return False
+    review = payload["review"]
+    policy = database.execute("SELECT devices_json,decision_id FROM resolution_history_policy "
+                              "WHERE card_id=? AND decision_seq>?", (review["cardId"], base)).fetchone()
+    if not policy or event["deviceId"] in json.loads(policy[0]):
+        return False
+    database.execute("INSERT INTO resolution_review_sources VALUES(?,?,?,?,?,?,?,0) ON CONFLICT(review_id) DO NOTHING",
+                     (review["id"], review["cardId"], review["id"], event["deviceId"], policy[1],
+                      payload.get("readingBudgetSeconds", 12.0), offset))
+    return True

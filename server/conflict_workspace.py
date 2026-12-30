@@ -32,6 +32,12 @@ def initialize(database, content_targets):
     database.execute("CREATE TABLE IF NOT EXISTS workspace_copies(batch_id TEXT NOT NULL,entity TEXT NOT NULL,"
                      "original_id TEXT NOT NULL,copy_id TEXT NOT NULL,source_seq INTEGER NOT NULL,"
                      "PRIMARY KEY(batch_id,copy_id))")
+    database.execute("CREATE TABLE IF NOT EXISTS workspace_reopens(marker_seq INTEGER PRIMARY KEY,"
+                     "resolution_seq INTEGER NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,"
+                     "original_batch TEXT,open_batch TEXT NOT NULL)")
+    database.execute("CREATE TABLE IF NOT EXISTS workspace_resolution_incidents("
+                     "seq INTEGER NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,batch_id TEXT NOT NULL,"
+                     "PRIMARY KEY(seq,entity,entity_id))")
     if database.execute("SELECT 1 FROM projection_versions WHERE name='conflict-versions-v1'").fetchone():
         return
     for row in database.execute("SELECT e.seq,e.event_json,d.scope_json FROM events e "
@@ -51,7 +57,7 @@ def _versions(database, entity, identifier, start, stop):
     # Each device contributes its most recent proposal, while untouched prior
     # content remains available as an ancestor only when its origin is known.
     return database.execute(
-        "SELECT * FROM (SELECT v.*, ROW_NUMBER() OVER "
+        "SELECT * FROM (SELECT seq,device_id,created_at,base_cursor,record_json IS NULL AS deleted, ROW_NUMBER() OVER "
         "(PARTITION BY device_id ORDER BY seq DESC) AS rank "
         "FROM conflict_content_versions v WHERE entity=? AND entity_id=? AND seq>=? AND seq<=?) "
         "WHERE rank=1 ORDER BY seq,device_id", (entity, identifier, start, stop)).fetchall()
@@ -66,58 +72,117 @@ def workspace(database, request, head, fail):
     status, offset, limit = request["status"], request["offset"], request["limit"]
     condition = _open_condition() if status == "open" else "d.seq IS NOT NULL"
     grouped = (" FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
-               "WHERE " + condition + " GROUP BY c.entity,c.entity_id")
+               "LEFT JOIN workspace_resolution_incidents wi USING(seq,entity,entity_id) WHERE " + condition +
+               " GROUP BY c.entity,c.entity_id" +
+               (",COALESCE(wi.batch_id,'legacy:'||c.seq)" if status == "resolved" else ""))
     total = database.execute("SELECT COUNT(*) FROM (SELECT 1" + grouped + ")").fetchone()[0]
     groups = database.execute("SELECT c.entity,c.entity_id,MAX(c.seq) AS seq,MIN(c.previous_seq) AS first_seq" + grouped +
                               " ORDER BY MAX(c.seq) DESC,c.entity,c.entity_id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
 
     def describe(group, detailed=False):
         entity, identifier, seq, first = group["entity"], group["entity_id"], group["seq"], group["first_seq"]
-        versions = _versions(database, entity, identifier, first, head)
+        batch = database.execute("SELECT b.batch_id,b.created_at,b.operation_json FROM workspace_batches b JOIN workspace_resolution_incidents i "
+            "ON i.batch_id=b.batch_id WHERE i.entity=? AND i.entity_id=? AND i.seq=?", (entity, identifier, seq)).fetchone()
+        version_head = json.loads(batch["operation_json"])["cursor"] if status == "resolved" and batch else head
+        versions = _versions(database, entity, identifier, first, version_head)
+        cutoff = None
+        if status == "open":
+            reopen = database.execute("SELECT r.* FROM workspace_reopens r JOIN content_conflicts c "
+                "ON c.seq=r.marker_seq AND c.entity=r.entity AND c.entity_id=r.entity_id "
+                "LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+                "WHERE r.entity=? AND r.entity_id=? AND d.seq IS NULL ORDER BY r.marker_seq DESC LIMIT 1",
+                (entity, identifier)).fetchone()
+        else:
+            reopen = database.execute("SELECT * FROM workspace_reopens WHERE marker_seq=? AND entity=? AND entity_id=?",
+                                      (seq, entity, identifier)).fetchone()
+        if reopen:
+            original_batch = database.execute("SELECT operation_json FROM workspace_batches WHERE batch_id=?",
+                                              (reopen["original_batch"],)).fetchone()
+            if original_batch:
+                cutoff = json.loads(original_batch[0])["cursor"]
+                versions = list(_versions(database, entity, identifier, first, cutoff))
+                newer = _versions(database, entity, identifier, cutoff + 1, version_head)
+                server_id = database.execute("SELECT collection_id FROM server_metadata").fetchone()[0]
+                newest = max((entry["seq"] for entry in newer), default=0)
+                versions.extend(entry for entry in newer if entry["device_id"] != server_id or entry["seq"] == newest)
         if not versions:
             raise fail("STORAGE_ERROR", "A conflict has no indexed source versions. Preserve the server database and inspect its ledger.", 500)
         current = database.execute("SELECT record_json FROM conflict_content_versions WHERE entity=? AND entity_id=? "
-                                   "AND record_json IS NOT NULL AND seq<=? ORDER BY seq DESC LIMIT 1", (entity, identifier, head)).fetchone()
+                                   "AND record_json IS NOT NULL AND seq<=? ORDER BY seq DESC LIMIT 1", (entity, identifier, version_head)).fetchone()
         record = json.loads(current[0]) if current else {}
         incidents = database.execute("SELECT c.seq,c.previous_seq,c.event_id FROM content_conflicts c "
-            "LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) WHERE c.entity=? AND c.entity_id=? AND " +
-            condition + " ORDER BY c.seq", (entity, identifier)).fetchall()
-        revision_data = [[v["seq"], v["device_id"]] for v in versions] + [[x["seq"], x["previous_seq"]] for x in incidents]
+            "LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+            "LEFT JOIN workspace_resolution_incidents wi USING(seq,entity,entity_id) WHERE c.entity=? AND c.entity_id=? AND " +
+            condition + (" AND wi.batch_id=?" if status == "resolved" and batch else " AND c.seq=?" if status == "resolved" else "") + " ORDER BY c.seq",
+            (entity, identifier, batch["batch_id"] if batch else seq) if status == "resolved" else (entity, identifier)).fetchall()
+        copy_heads = []
+        if reopen:
+            copy_heads = [{"id": copy["copy_id"], "headSeq": copy["seq"]} for copy in database.execute(
+                "SELECT c.copy_id,h.seq FROM workspace_copies c JOIN content_heads h "
+                "ON h.entity=c.entity AND h.entity_id=c.copy_id WHERE c.batch_id=? AND c.entity=? AND c.original_id=? "
+                "AND h.content_json IS NOT NULL ORDER BY c.copy_id", (reopen["original_batch"], entity, identifier))]
+        revision_data = ([[v["seq"], v["device_id"]] for v in versions]
+                         + [[x["seq"], x["previous_seq"]] for x in incidents]
+                         + [[copy["id"], copy["headSeq"]] for copy in copy_heads])
         revision = hashlib.sha256(json.dumps(revision_data, separators=(",", ":")).encode()).hexdigest()
         row = {"entity": entity, "id": identifier, "seq": seq,
-               "title": record.get("front", "") if entity == "card" else record.get("name", ""),
+               "title": (record.get("front", "") if entity == "card" else record.get("name", ""))[:512],
                "deckId": record.get("deckId", "") if entity == "card" else identifier,
                "deviceIds": [v["device_id"] for v in versions], "createdAt": versions[-1]["created_at"],
-               "deleted": versions[-1]["record_json"] is None, "revision": revision,
+               "deleted": bool(versions[-1]["deleted"]), "revision": revision,
                "versions": [{"seq": v["seq"], "deviceId": v["device_id"],
-                             "deleted": v["record_json"] is None} for v in versions]}
-        batch = database.execute("SELECT b.batch_id,b.created_at FROM workspace_batches b, "
-            "json_each(b.operation_json,'$.items') i WHERE json_extract(i.value,'$.entity')=? "
-            "AND json_extract(i.value,'$.id')=? AND json_extract(i.value,'$.seq')=? "
-            "ORDER BY b.created_at DESC,b.batch_id DESC LIMIT 1", (entity, identifier, seq)).fetchone()
+                             "deleted": bool(v["deleted"])} for v in versions]}
         if batch:
             row["batchId"] = batch["batch_id"]
             row["decidedAt"] = batch["created_at"]
+        if reopen:
+            row["reopened"] = True
+            row["originalBatchId"] = reopen["original_batch"]
+            row["copyHeads"] = copy_heads
+        if not detailed and entity == "card" and record:
+            try:
+                if __package__:
+                    from . import history_selection
+                else:
+                    import history_selection
+                history = history_selection.review_devices(database, identifier)
+            except history_selection.HistorySelectionError as error:
+                history = []
+                row["historyError"] = str(error)[:4096]
+            row["historyDeviceIds"] = [item["deviceId"] for item in history]
         if not detailed:
             return row
         detail = {"seq": seq, "entity": entity, "id": identifier, "revision": revision,
                   "versions": [], "ancestor": None, "history": [], "copies": []}
-        if batch:
-            detail["batchId"] = batch["batch_id"]
+        copy_batch = reopen["original_batch"] if reopen else batch["batch_id"] if batch else None
+        if status == "resolved" and batch:
+            decision = next(item for item in json.loads(batch["operation_json"])["items"]
+                            if item["entity"] == entity and item["id"] == identifier)
+            detail["decision"] = {"decidedAt": batch["created_at"], "results": decision["results"]}
+        if copy_batch:
+            detail["batchId"] = copy_batch
             for copy in database.execute("SELECT copy_id,source_seq FROM workspace_copies WHERE batch_id=? "
                                          "AND entity=? AND original_id=? ORDER BY copy_id",
-                                         (batch["batch_id"], entity, identifier)):
+                                         (copy_batch, entity, identifier)):
                 current = database.execute("SELECT seq,content_json FROM content_heads WHERE entity=? AND entity_id=?",
                                            (entity, copy["copy_id"])).fetchone()
                 detail["copies"].append({"id": copy["copy_id"], "sourceSeq": copy["source_seq"],
                     "seq": current["seq"] if current else 0,
                     "record": json.loads(current["content_json"]) if current and current["content_json"] is not None else None})
-        for version in versions:
+        for metadata in versions:
+            version = database.execute("SELECT * FROM conflict_content_versions WHERE entity=? AND entity_id=? AND seq=?",
+                                       (entity, identifier, metadata["seq"])).fetchone()
             entry = _version(version)
+            if reopen and cutoff is not None and version["seq"] == versions[-1]["seq"] and version["seq"] > cutoff:
+                entry["current"] = True
             if entry["record"] is None:
                 last = database.execute("SELECT * FROM conflict_content_versions WHERE entity=? AND entity_id=? "
                     "AND device_id=? AND seq<? AND record_json IS NOT NULL ORDER BY seq DESC LIMIT 1",
                     (entity, identifier, version["device_id"], version["seq"])).fetchone()
+                if last is None and version["base_cursor"] is not None:
+                    last = database.execute("SELECT * FROM conflict_content_versions WHERE entity=? AND entity_id=? "
+                        "AND seq<=? AND record_json IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                        (entity, identifier, version["base_cursor"])).fetchone()
                 entry["lastRecord"] = json.loads(last["record_json"]) if last else None
             detail["versions"].append(entry)
         origin_a = database.execute("SELECT base_cursor FROM conflict_content_versions WHERE entity=? AND entity_id=? AND seq=?", (entity, identifier, first)).fetchone()
@@ -135,17 +200,44 @@ def workspace(database, request, head, fail):
               "total": total, "hasMore": offset + len(rows) < total, "rows": rows}
     target = request.get("target")
     if target:
+        selected_group = grouped.replace(" GROUP BY", " AND c.entity=? AND c.entity_id=? GROUP BY")
+        args = (target["entity"], target["id"], target["seq"]) if status == "resolved" and "seq" in target else (target["entity"], target["id"])
+        if status == "resolved" and "seq" in target:
+            selected_group += " HAVING MAX(c.seq)=?"
         selected = database.execute("SELECT c.entity,c.entity_id,MAX(c.seq) AS seq,MIN(c.previous_seq) AS first_seq" +
-            grouped.replace(" GROUP BY", " AND c.entity=? AND c.entity_id=? GROUP BY"), (target["entity"], target["id"])).fetchone()
+            selected_group + " ORDER BY MAX(c.seq) DESC LIMIT 1", args).fetchone()
         if selected is None:
             raise fail("CONFLICT_CHANGED", "This conflict is no longer available. Refresh the conflict list.", 409)
         if "seq" in target and not database.execute("SELECT 1 FROM content_conflicts WHERE seq=? AND entity=? AND entity_id=?",
                 (target["seq"], target["entity"], target["id"])).fetchone():
             raise fail("CONFLICT_CHANGED", "The selected conflict changed. Refresh the conflict list.", 409)
         result["detail"] = describe(selected, detailed=True)
-    if len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_WORKSPACE_BYTES:
-        raise fail("CONFLICT_WORKSPACE_LIMIT", "Conflict details exceed the response limit. Reduce content size or contact the server administrator.", 413)
     return result
+
+
+def limit_page(result, offset, fail):
+    """Bound wire pages without limiting the proposals available to a decision."""
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+    detail = result.get("detail", {})
+    entries = [(key, record) for key in ("versions", "copies") for record in detail.pop(key, [])]
+    if offset and offset >= len(entries):
+        raise fail("CONFLICT_CHANGED", "The version list changed. Refresh the selected conflict.", 409)
+    if detail:
+        detail.update(versions=[], copies=[])
+    used = size(result) + 64
+    if used > MAX_WORKSPACE_BYTES:
+        raise fail("CONFLICT_WORKSPACE_LIMIT", "The conflict index exceeds the response limit. Contact the server administrator.", 413)
+    for index in range(offset, len(entries)):
+        key, record = entries[index]
+        used += size(record) + 1
+        if used > MAX_WORKSPACE_BYTES:
+            if index == offset:
+                raise fail("CONFLICT_WORKSPACE_LIMIT", "A single proposal exceeds the response limit. Contact the server administrator.", 413)
+            result["nextDetailOffset"] = index
+            break
+        detail[key].append(record)
 
 
 def prepare_resolution(database, operation, current, store, now, fail, history_selection, card_keys, validate_event, valid_uuid):
@@ -161,11 +253,12 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
     events, plans, decisions, relationships = [], [], [], []
     selected_records, new_ids = set(), set()
     for item in items:
-        if (not isinstance(item, dict) or set(item) != {"seq", "entity", "id", "revision", "results"}
+        if (not isinstance(item, dict) or not {"seq", "entity", "id", "revision", "results"} <= item.keys()
+                or not item.keys() <= {"seq", "entity", "id", "revision", "results", "copyActions"}
                 or item["entity"] not in ("card", "deck") or not valid_uuid(item["id"])
                 or type(item["seq"]) is not int or item["seq"] <= 0
                 or not isinstance(item["revision"], str) or len(item["revision"]) != 64
-                or not isinstance(item["results"], list) or len(item["results"]) > 20):
+                or not isinstance(item["results"], list) or len(item["results"]) > 5000):
             raise fail("INVALID_WORKSPACE", "A batch result is malformed. Review its outcomes and retry.")
         key = (item["entity"], item["id"])
         if key in selected_records:
@@ -176,6 +269,21 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
         detail = state["detail"]
         if detail["revision"] != item["revision"]:
             raise fail("CONFLICT_CHANGED", "A proposal changed while preparing this batch. Refresh it before confirming.", 409)
+        live_copies = {copy["id"]: copy for copy in detail["copies"] if copy["record"] is not None}
+        copy_actions = item.get("copyActions", [])
+        if not isinstance(copy_actions, list):
+            raise fail("INVALID_WORKSPACE", "Choose what to do with every linked copy.")
+        seen_copies = set()
+        for action in copy_actions:
+            if (not isinstance(action, dict) or set(action) != {"id", "headSeq", "action"}
+                    or not valid_uuid(action["id"])
+                    or action["id"] not in live_copies or action["id"] in seen_copies
+                    or type(action["headSeq"]) is not int or action["headSeq"] != live_copies[action["id"]]["seq"]
+                    or action["action"] not in ("retain", "delete")):
+                raise fail("CONFLICT_CHANGED", "A linked copy changed or its action is invalid. Refresh before confirming.", 409)
+            seen_copies.add(action["id"])
+        if live_copies.keys() != seen_copies:
+            raise fail("INVALID_WORKSPACE", "Choose whether to retain or delete each linked copy.")
         versions = {version["seq"]: version["record"] for version in detail["versions"]}
         pending = database.execute("SELECT c.seq FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
             "WHERE c.entity=? AND c.entity_id=? AND " + _open_condition(), key).fetchall()
@@ -185,6 +293,9 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
             if all(record is not None for record in versions.values()):
                 raise fail("INVALID_WORKSPACE", "Deletion is unavailable because no device proposed deleting this record.")
             events.extend(store.resolve_record(database, *key, None, now))
+            for action in copy_actions:
+                if action["action"] == "delete":
+                    events.extend(store.resolve_record(database, item["entity"], action["id"], None, now))
             continue
         for index, result in enumerate(outputs):
             if (not isinstance(result, dict) or set(result) - {"sourceSeq", "edits", "devices", "copyId"}
@@ -209,7 +320,16 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
                 raise fail("INVALID_WORKSPACE", "A result contains an unsupported field.")
             if item["entity"] == "deck" and result["devices"]:
                 raise fail("INVALID_WORKSPACE", "Deck results cannot select card review history.")
-            record = dict(versions[result["sourceSeq"]], **result["edits"], id=identifier)
+            source_record = versions[result["sourceSeq"]]
+            source_parent = source_record.get("deckId", "") if item["entity"] == "card" else source_record.get("parentId", "")
+            source_private = bool(source_record.get("localOnly", False)) or (
+                bool(source_parent) and store.local_only(database, "deck", source_parent))
+            record = dict(source_record, **result["edits"], id=identifier)
+            # Preserve local-model restrictions when a version predates its mark
+            # or a result moves outside the marked hierarchy.
+            record.pop("localOnly", None)
+            if source_private or store.local_only(database, item["entity"], item["id"]):
+                record["localOnly"] = True
             if index:
                 record["createdAt"] = now
             if item["entity"] == "card":
@@ -233,6 +353,9 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
                 events.append((event, validate_event(event, store.collection_id)))
             if len(events) > 5000:
                 raise fail("INVALID_WORKSPACE", "This batch exceeds 5000 generated changes. Resolve fewer conflicts at once.", 413)
+        for action in copy_actions:
+            if action["action"] == "delete":
+                events.extend(store.resolve_record(database, item["entity"], action["id"], None, now))
     parents = {row["deck_id"]: row["parent_id"] for row in database.execute(
         "SELECT deck_id,parent_id FROM deck_parents WHERE deleted=0")}
     deleted_decks = {event["payload"]["id"] for event, _ in events if event["type"] == "deck.delete"}
@@ -258,3 +381,46 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
         elif kind == "deck.delete":
             parents.pop(payload["id"], None)
     return events, plans, decisions, relationships
+
+
+def prepare_reopen(database, operation, current, store, now, fail, validate_event, valid_uuid):
+    """Prepare append-only reopening markers after validating every selected decision."""
+    from uuid import uuid4
+    items = operation.get("items")
+    if (set(operation) != {"kind", "batchId", "cursor", "items"} or operation.get("kind") != "reopen"
+            or not valid_uuid(operation.get("batchId")) or type(operation.get("cursor")) is not int
+            or operation["cursor"] != current or not isinstance(items, list) or not 1 <= len(items) <= 100):
+        raise fail("INVALID_WORKSPACE", "Choose one to 100 current resolutions and refresh the history.")
+    seen, events, markers = set(), [], {}
+    for item in items:
+        if (not isinstance(item, dict) or set(item) != {"seq", "entity", "id", "revision"}
+                or item["entity"] not in ("card", "deck") or not valid_uuid(item["id"])
+                or type(item["seq"]) is not int or item["seq"] <= 0
+                or not isinstance(item["revision"], str) or len(item["revision"]) != 64):
+            raise fail("INVALID_WORKSPACE", "A selected resolution is invalid. Refresh the history.")
+        key = (item["entity"], item["id"])
+        if key in seen:
+            raise fail("INVALID_WORKSPACE", "A batch cannot reopen the same record twice.")
+        seen.add(key)
+        if database.execute("SELECT 1 FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+                            "WHERE c.entity=? AND c.entity_id=? AND " + _open_condition(), key).fetchone():
+            raise fail("CONFLICT_CHANGED", "This record already has an open conflict. Refresh the conflict list.", 409)
+        state = workspace(database, {"status": "resolved", "offset": 0, "limit": 1,
+                          "target": {"entity": item["entity"], "id": item["id"], "seq": item["seq"]}}, current, fail)
+        detail = state["detail"]
+        if detail["seq"] != item["seq"] or detail["revision"] != item["revision"]:
+            raise fail("CONFLICT_CHANGED", "This resolution changed. Refresh the history before reopening it.", 409)
+        original = database.execute("SELECT previous_seq,previous_event_id FROM content_conflicts c "
+                                    "LEFT JOIN workspace_resolution_incidents wi USING(seq,entity,entity_id) "
+                                    "WHERE c.entity=? AND c.entity_id=? AND (c.seq=? OR wi.batch_id=?) "
+                                    "ORDER BY previous_seq LIMIT 1", (*key, item["seq"], detail.get("batchId"))).fetchone()
+        if original is None:
+            raise fail("CONFLICT_CHANGED", "The original conflict is unavailable. Refresh the history.", 409)
+        event = {"id": str(uuid4()), "deviceId": store.collection_id, "createdAt": now,
+                 "type": "conflict.reopen", "payload": {"entity": item["entity"], "id": item["id"],
+                              "resolutionSeq": item["seq"], "batchId": operation["batchId"]}}
+        events.append((event, validate_event(event, store.collection_id)))
+        markers[event["id"]] = {"previousSeq": original["previous_seq"],
+                                "previousEventId": original["previous_event_id"],
+                                "originalBatchId": detail.get("batchId")}
+    return events, markers

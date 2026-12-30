@@ -37,12 +37,13 @@ if not features.check("jpg") or not features.check("webp") or not {"PNG", "GIF"}
 from types import MappingProxyType
 
 if __package__:
-    from . import conflict_workspace, diagnostics, storage
+    from . import conflict_workspace, diagnostics, history_selection, storage
     from .budget import StorageBudget
 else:
     import diagnostics
     import storage
     import conflict_workspace
+    import history_selection
     from budget import StorageBudget
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
@@ -98,7 +99,7 @@ def filter_decoder_warnings():
 
 filter_decoder_warnings()
 MEDIA_RE = re.compile(r"^/v1/media/([0-9a-f]{64}\.(?:png|jpg|jpeg|webp|gif|wav))$")
-EVENT_TYPES = frozenset(("deck.upsert", "deck.delete", "card.upsert", "card.delete", "review.add", "review.correct", "variant.upsert", "history.apply"))
+EVENT_TYPES = frozenset(("deck.upsert", "deck.delete", "card.upsert", "card.delete", "review.add", "review.correct", "variant.upsert", "history.apply", "conflict.reopen"))
 EVENT_KEYS = frozenset(("id", "deviceId", "type", "createdAt", "payload"))
 PAYLOAD_KEYS = MappingProxyType({
     "deck.upsert": frozenset(("deck", "restore", "restoreDependency", "resolvedEventId", "restoreContainerOnly")),
@@ -109,6 +110,7 @@ PAYLOAD_KEYS = MappingProxyType({
     "review.correct": frozenset(("review", "variant", "previousReview", "previousVariant", "historyOnly", "readingBudgetSeconds")),
     "variant.upsert": frozenset(("variant", "reset")),
     "history.apply": frozenset(("changes",)),
+    "conflict.reopen": frozenset(("entity", "id", "resolutionSeq", "batchId")),
 })
 assert frozenset(PAYLOAD_KEYS) == EVENT_TYPES
 MEDIA_REFERENCE = re.compile(r'''media:([^\x09-\x0d\x20\)\]>"'`]+)''')
@@ -517,6 +519,12 @@ def validate_payload(kind, payload):
     if "reset" in payload and (kind != "variant.upsert" or type(payload["reset"]) is not bool):
         raise ProtocolError("INVALID_EVENT", "Reset intent must be a boolean on a variant upsert.")
     match kind:
+        case "conflict.reopen":
+            if (set(payload) != {"entity", "id", "resolutionSeq", "batchId"}
+                    or payload["entity"] not in ("card", "deck")
+                    or not valid_uuid(payload["id"]) or not valid_uuid(payload["batchId"])
+                    or type(payload["resolutionSeq"]) is not int or not 0 < payload["resolutionSeq"] <= 9007199254740991):
+                raise ProtocolError("INVALID_EVENT", "A reopening marker must identify its resolved record and batch.")
         case "deck.upsert":
             validate_deck(payload.get("deck"))
         case "deck.delete" | "card.delete":
@@ -819,6 +827,7 @@ class Store:
                             phase.append_repair(source_event, repair)
                     database.execute("INSERT INTO projection_versions(name) VALUES('graduation-v2-reset-intent')")
                 conflict_workspace.initialize(database, self.content_targets)
+                history_selection.initialize(database)
                 database.commit()
             except BaseException:
                 database.rollback()
@@ -1415,7 +1424,7 @@ class Store:
         if "conflictWorkspace" in body:
             workspace = body["conflictWorkspace"]
             if (not collection_id or events or "conflictReview" in body or not isinstance(workspace, dict)
-                    or not workspace.keys() <= {"status", "offset", "limit", "target", "preview", "operation"}
+                    or not workspace.keys() <= {"status", "offset", "limit", "target", "preview", "operation", "detailOffset"}
                     or workspace.get("status") not in ("open", "resolved")
                     or type(workspace.get("offset")) is not int or not 0 <= workspace["offset"] <= 9007199254740991
                     or type(workspace.get("limit")) is not int or not 1 <= workspace["limit"] <= 100):
@@ -1426,6 +1435,9 @@ class Store:
                     or not valid_uuid(target["id"]) or ("seq" in target and
                     (type(target["seq"]) is not int or not 0 < target["seq"] <= 9007199254740991))):
                 raise ProtocolError("INVALID_WORKSPACE", "Choose a valid conflict record and refresh the list.")
+            detail_offset = workspace.get("detailOffset", 0)
+            if type(detail_offset) is not int or detail_offset < 0 or (detail_offset and (not target or workspace["offset"])):
+                raise ProtocolError("INVALID_WORKSPACE", "Refresh the selected versions to restart pagination.")
             preview = workspace.get("preview")
             if preview is not None and (not target or target["entity"] != "card"
                     or not isinstance(preview, dict) or set(preview) != {"sourceSeq", "edits", "devices"}
@@ -1433,7 +1445,8 @@ class Store:
                     or not isinstance(preview["edits"], dict) or not isinstance(preview["devices"], list)):
                 raise ProtocolError("INVALID_WORKSPACE", "Choose a valid card version and review history for the preview.")
             if "operation" in workspace:
-                if target is not None or preview is not None or workspace["status"] != "open":
+                if (target is not None or preview is not None or not isinstance(workspace["operation"], dict)
+                        or workspace["status"] != ("resolved" if workspace["operation"].get("kind") == "reopen" else "open")):
                     raise ProtocolError("INVALID_WORKSPACE", "Resolve a batch without a separate preview target.")
                 workspace_operation = workspace["operation"]
                 if not isinstance(workspace_operation, dict):
@@ -1446,10 +1459,6 @@ class Store:
                         raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
                     result = conflict_workspace.workspace(database, workspace, latest, ProtocolError)
                     if target and target["entity"] == "card":
-                        if __package__:
-                            from . import history_selection
-                        else:
-                            import history_selection
                         detail = result["detail"]
                         source_seq = preview["sourceSeq"] if preview is not None else next(
                             (version["seq"] for version in detail["versions"] if version["record"] is not None), None)
@@ -1467,11 +1476,17 @@ class Store:
                                     preview["devices"] if preview is not None else [],
                                     datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"), card_keys)
                             except history_selection.HistorySelectionError as failure:
-                                raise ProtocolError("INVALID_WORKSPACE", str(failure)) from failure
+                                if preview is not None:
+                                    raise ProtocolError("INVALID_WORKSPACE", str(failure)) from failure
+                                detail["historyError"] = str(failure)
+                                plan = {"devices": []}
+                            if plan.get("warnings") and not preview:
+                                detail["historyError"] = " ".join(plan["warnings"])[:4096]
                             detail["history"] = [{"deviceId": item["deviceId"], "count": item["reviewCount"]}
                                                  for item in plan["devices"]]
                             if preview is not None:
-                                result["preview"] = {key: plan[key] for key in ("variants", "reviewCount", "warnings")}
+                                result["preview"] = {key: plan[key] for key in ("variants", "reviewCount", "warnings", "intervals")}
+                    conflict_workspace.limit_page(result, detail_offset, ProtocolError)
                     database.commit()
                     return {"acceptedIds": [], "events": [], "cursor": cursor, "hasMore": False,
                             "collectionId": self.collection_id, "conflictWorkspace": result}
@@ -1486,6 +1501,8 @@ class Store:
                 or ("decision" in review and (events or review["status"] != "open"))):
             raise ProtocolError("INVALID_REQUEST", "Sync the bound collection before reviewing a conflict.")
         validated_changes = [(event, validate_event(event, body["deviceId"])) for event in events]
+        if any(event["type"] == "conflict.reopen" for event, _ in validated_changes):
+            raise ProtocolError("INVALID_EVENT", "Conflict reopening markers are created by the sync server.")
         batch_event_ids = {change["id"] for change, _ in validated_changes}
         origins = change_origins(body, batch_event_ids)
         if any("resolvedEventId" in event["payload"] for event, _ in validated_changes):
@@ -1509,12 +1526,9 @@ class Store:
                     raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
                 accepted = []
                 workspace_plans = []
+                workspace_markers = {}
                 workspace_batch_id = None
                 if workspace_operation is not None:
-                    if __package__:
-                        from . import history_selection
-                    else:
-                        import history_selection
                     workspace_batch_id = workspace_operation.get("batchId")
                     if not valid_uuid(workspace_batch_id):
                         raise ProtocolError("INVALID_WORKSPACE", "The batch identifier is invalid.")
@@ -1527,15 +1541,23 @@ class Store:
                         if cursor != latest:
                             raise ProtocolError("CONFLICT_CHANGED", "Sync and refresh the batch before confirming.", 409)
                         timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-                        validated_changes, workspace_plans, decisions, relationships = conflict_workspace.prepare_resolution(
-                            database, workspace_operation, latest, self, timestamp, ProtocolError,
-                            history_selection, card_keys, validate_event, valid_uuid)
+                        if workspace_operation.get("kind") == "reopen":
+                            validated_changes, workspace_markers = conflict_workspace.prepare_reopen(
+                                database, workspace_operation, latest, self, timestamp, ProtocolError,
+                                validate_event, valid_uuid)
+                            decisions, relationships = [], []
+                        else:
+                            validated_changes, workspace_plans, decisions, relationships = conflict_workspace.prepare_resolution(
+                                database, workspace_operation, latest, self, timestamp, ProtocolError,
+                                history_selection, card_keys, validate_event, valid_uuid)
                         database.execute("INSERT INTO workspace_batches VALUES(?,?,?,?,?)", (workspace_batch_id, request_hash,
                             body["deviceId"], json.dumps(workspace_operation, separators=(",", ":")), timestamp))
                         database.executemany("INSERT INTO workspace_copies VALUES(?,?,?,?,?)", relationships)
                         for seq, entity, identifier in decisions:
                             database.execute("INSERT INTO conflict_decisions VALUES(?,?,?,?,?,?,?)",
                                              (seq, entity, identifier, "workspace", body["deviceId"], timestamp, None))
+                            database.execute("INSERT INTO workspace_resolution_incidents VALUES(?,?,?,?)",
+                                             (seq, entity, identifier, workspace_batch_id))
                 if "decision" in review:
                     validated_changes = self.decide_conflict(database, review["decision"], body["deviceId"], cursor, latest)
                 for event, canonical in validated_changes:
@@ -1546,6 +1568,13 @@ class Store:
                         self.media_sizes(event, deadline)
                         self.record_review_session(database, event)
                         event_seq = storage.append_master_change(database, event, canonical)
+                        if event["type"] == "conflict.reopen":
+                            payload = event["payload"]
+                            marker = workspace_markers[event["id"]]
+                            database.execute("INSERT INTO content_conflicts(seq,entity,entity_id,previous_seq,previous_event_id,event_id) VALUES(?,?,?,?,?,?)",
+                                (event_seq, payload["entity"], payload["id"], marker["previousSeq"], marker["previousEventId"], event["id"]))
+                            database.execute("INSERT INTO workspace_reopens VALUES(?,?,?,?,?,?)",
+                                (event_seq, payload["resolutionSeq"], payload["entity"], payload["id"], marker["originalBatchId"], payload["batchId"]))
                         origin = origins.get(event["id"], {})
                         base = origin.get("cursor", cursor)
                         establish_deck = False
@@ -1575,8 +1604,12 @@ class Store:
                             self.append_repairs(database, event, corrections)
                         for card_id in rejected_cards:
                             self.append_card_deletion(database, event, card_id)
-                        graduation_repair = phase.apply_change(
-                            event, event_seq, body.get("reviewTimeline") is True, clock_offset_ms)
+                        if history_selection.exclude_offline_review(database, event, base, clock_offset_ms):
+                            phase.publish_current_schedule(event)
+                            graduation_repair = None
+                        else:
+                            graduation_repair = phase.apply_change(
+                                event, event_seq, body.get("reviewTimeline") is True, clock_offset_ms)
                         if graduation_repair:
                             phase.append_repair(event, graduation_repair)
                     if event["id"] in batch_event_ids and event["id"] not in accepted:

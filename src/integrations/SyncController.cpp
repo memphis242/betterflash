@@ -149,7 +149,7 @@ bool validReview(const QVariantMap &response, const QVariantMap &request) {
     if (status=="resolved") {
         const QString choice=page.value("choice").toString();
         const bool copy=choice=="earlier" || choice=="incoming";
-        if (!copy && choice!="keep" && choice!="use-earlier" && choice!="use-incoming"
+        if (!copy && choice!="workspace" && choice!="keep" && choice!="use-earlier" && choice!="use-incoming"
             && choice!="merge-earlier" && choice!="merge-incoming") return false;
         if (copy && !betterflash::model::validUuid(page.value("copyId").toString())) return false;
         if (!betterflash::model::utcInstant(page.value("decidedAt").toString())) return false;
@@ -859,7 +859,15 @@ void SyncController::postBatch() {
             const QString message = httpStatus == 401 || httpStatus == 403
                 ? QStringLiteral("The sync server denied access. Check your sync access token.")
                 : QStringLiteral("The sync server could not complete the request. Check the server response, then try again.");
-            fail(QStringLiteral("SYNC_HTTP_%1").arg(httpStatus), recovery(httpStatus, body, message), responseDetail(reply, body),
+            QString reason = recovery(httpStatus, body, message);
+            if (!m_workspaceRequest.isEmpty() && (httpStatus==400 || httpStatus==409 || httpStatus==422)) {
+                QString cause=QJsonDocument::fromJson(body.left(16384)).object().value("error").toObject().value("message").toString();
+                const QString credential=m_credentials->key();
+                if (!credential.isEmpty()) cause.replace(credential,"[redacted]");
+                if (auto *const log=DiagnosticLog::instance()) cause=log->redact(cause);
+                if (!cause.isEmpty()) reason=cause.left(1024);
+            }
+            fail(QStringLiteral("SYNC_HTTP_%1").arg(httpStatus), reason, responseDetail(reply, body),
                  httpStatus, transientFailure(httpStatus, reply->error())); return;
         }
         if (body.size() > maxResponseBytes) {
@@ -1027,6 +1035,11 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
     const QString collectionId = m_collectionId;
     const bool manual = !m_operationAutomatic && !m_operationReview;
     const QString committedKind=m_workspaceKind;
+    for (const QString &path:std::as_const(m_submittedDrafts)) {
+        QFile draft(path);
+        if (draft.exists() && !draft.remove())
+            (void)draftFailure("Resolution saved, but the local draft could not be removed at "+path+": "+draft.errorString());
+    }
     resetPending();
     m_error.clear(); m_errorDetail.clear();
     m_automaticFailure = false;

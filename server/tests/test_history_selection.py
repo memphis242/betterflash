@@ -162,13 +162,48 @@ class HistorySelectionTests(unittest.TestCase):
         next_variant = dict(forward, due='2026-12-30T11:00:00Z', reviewCount=2,
                             stability=1.0/24, difficulty=.36)
         later['due'] = next_variant['due']
-        response = sync(self.phone, [event(self.phone, 'review.add', {'review': later, 'variant': next_variant, 'readingBudgetSeconds': 6})], page['cursor'])
+        response = sync(self.pc, [event(self.pc, 'review.add', {'review': later, 'variant': next_variant, 'readingBudgetSeconds': 6})], page['cursor'])
         with closing(self.store.connect()) as db:
             state = json.loads(db.execute('SELECT variant_json FROM graduation_heads WHERE variant_id=?', (forward['id'],)).fetchone()[0])
             self.assertEqual(state['reviewCount'], 2)
             self.assertEqual(state['due'], '2026-12-30T11:00:00.000Z')
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ratings WHERE variant_id=?', (forward['id'],)).fetchone()[0], 2)
         self.assertTrue(response['acceptedIds'])
+
+    def test_offline_review_predating_fresh_decision_stays_in_history(self):
+        deck = {'id': self.card['deckId'], 'name': 'Study', 'description': '', 'createdAt': self.now}
+        card = dict(self.card, kind='basic')
+        variant = {'id': str(uuid5(UUID(card['id']), 'forward')), 'cardId': card['id'],
+                   'key': 'forward', 'due': self.now, 'reviewCount': 0,
+                   'stability': 1 / 144, 'difficulty': .5, 'graduated': False}
+
+        def send(device, cursor, kind, payload):
+            event = {'id': str(uuid4()), 'deviceId': device, 'type': kind, 'createdAt': self.now, 'payload': payload}
+            return self.store.sync({'deviceId': device, 'cursor': cursor, 'events': [event], 'reviewTimeline': True})
+
+        created = send(self.pc, 0, 'deck.upsert', {'deck': deck})
+        base = send(self.pc, created['cursor'], 'card.upsert', {'card': card, 'variants': [variant]})['cursor']
+        send(self.pc, base, 'card.upsert', {'card': dict(card, front='Left'), 'variants': [variant]})
+        conflict = send(self.phone, base, 'card.upsert', {'card': dict(card, front='Right'), 'variants': [variant]})
+        request = {'deviceId': self.pc, 'collectionId': self.store.collection_id, 'cursor': conflict['cursor'],
+                   'events': [], 'conflictWorkspace': {'status': 'open', 'offset': 0, 'limit': 1}}
+        row = self.store.sync(request)['conflictWorkspace']['rows'][0]
+        item = {key: row[key] for key in ('seq', 'entity', 'id', 'revision')}
+        item['results'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
+        request['conflictWorkspace']['operation'] = {'kind': 'resolve', 'batchId': str(uuid4()),
+                                                      'cursor': conflict['cursor'], 'items': [item]}
+        self.store.sync(request)
+        review = self.review('forward', '2026-12-29T12:00:00Z')
+        payload = {'review': review, 'variant': dict(variant, reviewCount=1, due=review['due']), 'readingBudgetSeconds': 6}
+        late = send(self.phone, base, 'review.add', payload)
+        self.assertEqual(late['events'][-1]['event']['payload']['variant']['reviewCount'], 0)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(hs.review_devices(db, card['id']), [{'deviceId': self.phone, 'reviewCount': 1}])
+        payload['review'] = self.review('forward', self.now)
+        payload['variant']['due'] = self.now
+        send(self.phone, late['cursor'], 'review.add', payload)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ratings').fetchone()[0], 1)
 
     def test_equal_time_reviews_follow_result_review_identifiers(self):
         first = self.review('forward', '2026-12-29T12:00:00Z', grade=0)

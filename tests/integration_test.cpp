@@ -1525,6 +1525,176 @@ private slots:
             QCOMPARE(outboxCount(device->storagePath()),0);
         }
     }
+    void workspaceRejectsStaleProposalWithoutLosingDraft() {
+        AppController local(m_temporary.filePath(QStringLiteral("workspace-stale-local")));
+        AppController peer(m_temporary.filePath(QStringLiteral("workspace-stale-peer")));
+        QVERIFY(waitIdle(local)); QVERIFY(waitIdle(peer));
+        const QString deck=create(local,QStringLiteral("Shared")); QVERIFY(!deck.isEmpty());
+        QVERIFY(local.saveCard({},deck,QStringLiteral("basic"),QStringLiteral("Original"),QStringLiteral("Answer"),{},1));
+        QVERIFY(waitIdle(local));
+        const QString id=local.cards().first().toMap().value(QStringLiteral("id")).toString();
+        QVERIFY(exchange(local)); QVERIFY(exchange(peer));
+        QVERIFY(local.saveCard(id,deck,QStringLiteral("basic"),QStringLiteral("Local"),QStringLiteral("Answer"),{},1));
+        QVERIFY(peer.saveCard(id,deck,QStringLiteral("basic"),QStringLiteral("Peer"),QStringLiteral("Answer"),{},1));
+        QVERIFY(waitIdle(local)); QVERIFY(waitIdle(peer));
+        QVERIFY(exchange(local)); QVERIFY(exchange(peer)); QVERIFY(exchange(local));
+        SyncController sync(&local,local.mediaPath()); configureSync(sync,m_endpoint);
+        const QVariantMap target{{QStringLiteral("entity"),QStringLiteral("card")},{QStringLiteral("id"),id}};
+        sync.loadWorkspace(QStringLiteral("open"),target);
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        const QVariantMap workspace=sync.workspace();
+        const QVariantMap detail=workspace.value(QStringLiteral("detail")).toMap();
+        const QVariantList versions=detail.value(QStringLiteral("versions")).toList();
+        QVERIFY(!versions.isEmpty());
+        const QString draftKey=QStringLiteral("card/")+id;
+        const QVariantMap draft{{QStringLiteral("front"),QStringLiteral("Pending draft")}};
+        QVERIFY2(sync.saveDraft(draftKey,draft),qPrintable(sync.draftError()));
+        QVERIFY(peer.saveCard(id,deck,QStringLiteral("basic"),QStringLiteral("Later peer edit"),QStringLiteral("Answer"),{},1));
+        QVERIFY(waitIdle(peer)); QVERIFY(exchange(peer));
+        const QVariantMap result{{QStringLiteral("sourceSeq"),versions.first().toMap().value(QStringLiteral("seq"))},
+                                 {QStringLiteral("edits"),draft},{QStringLiteral("devices"),QVariantList{}}};
+        const QVariantMap item{{QStringLiteral("entity"),QStringLiteral("card")},{QStringLiteral("id"),id},
+                               {QStringLiteral("seq"),detail.value(QStringLiteral("seq"))},
+                               {QStringLiteral("revision"),detail.value(QStringLiteral("revision"))},
+                               {QStringLiteral("results"),QVariantList{result}}};
+        QSignalSpy committed(&sync,&SyncController::workspaceCommitted);
+        sync.submitWorkspace(QStringLiteral("resolve"),workspace.value(QStringLiteral("cursor")).toLongLong(),QVariantList{item});
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY(!sync.workspaceError().isEmpty());
+        QCOMPARE(committed.size(),0);
+        QCOMPARE(sync.readDraft(draftKey),draft);
+        QCOMPARE(readSnapshot(local.storagePath(),id).front,QStringLiteral("Local"));
+        QCOMPARE(outboxCount(local.storagePath()),0);
+    }
+    void workspaceDraftPreviewResolutionAndReopenAcrossDevices() {
+        const QString localPath=m_temporary.filePath(QStringLiteral("workspace-local"));
+        AppController local(localPath), peer(m_temporary.filePath(QStringLiteral("workspace-peer")));
+        QVERIFY(waitIdle(local)); QVERIFY(waitIdle(peer));
+        const QString deck=create(local,QStringLiteral("Shared")); QVERIFY(!deck.isEmpty());
+        QVERIFY(local.saveCard({},deck,QStringLiteral("basic"),QStringLiteral("Original"),QStringLiteral("Answer"),{},1));
+        QVERIFY(waitIdle(local));
+        const QString id=local.cards().first().toMap().value(QStringLiteral("id")).toString();
+        local.startReview(deck); QVERIFY(waitIdle(local)); QVERIFY(!local.currentCard().isEmpty());
+        local.revealAnswer(); QVERIFY(waitIdle(local)); local.grade(3); QVERIFY(waitIdle(local));
+        local.stopReview(); QVERIFY(waitIdle(local));
+        QVERIFY(exchange(local)); QVERIFY(exchange(peer));
+        QVERIFY(local.saveCard(id,deck,QStringLiteral("basic"),QStringLiteral("Local"),QStringLiteral("Answer"),{},1));
+        QVERIFY(peer.saveCard(id,deck,QStringLiteral("basic"),QStringLiteral("Peer"),QStringLiteral("Answer"),{},1));
+        QVERIFY(waitIdle(local)); QVERIFY(waitIdle(peer));
+        QVERIFY(exchange(local)); QVERIFY(exchange(peer)); QVERIFY(exchange(local));
+        QCOMPARE(readSnapshot(local.storagePath(),id).front,QStringLiteral("Local"));
+        const QVariant cursor=prepare(local).value(QStringLiteral("cursor"));
+        const QString draftKey=QStringLiteral("card/")+id;
+        const QVariantMap draft{{QStringLiteral("front"),QStringLiteral("Combined")},
+                                {QStringLiteral("note"),QStringLiteral("Unsaved resolution")}};
+        QVariantMap target;
+        {
+            SyncController sync(&local,local.mediaPath()); configureSync(sync,m_endpoint);
+            sync.loadWorkspace(QStringLiteral("open"));
+            QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+            QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+            QCOMPARE(sync.workspace().value(QStringLiteral("total")).toInt(),1);
+            const QVariantMap row=sync.workspace().value(QStringLiteral("rows")).toList().first().toMap();
+            target={{QStringLiteral("entity"),row.value(QStringLiteral("entity"))},
+                    {QStringLiteral("id"),row.value(QStringLiteral("id"))},
+                    {QStringLiteral("seq"),row.value(QStringLiteral("seq"))}};
+            sync.loadWorkspace(QStringLiteral("open"),target);
+            QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+            QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+            const QVariantMap detail=sync.workspace().value(QStringLiteral("detail")).toMap();
+            QCOMPARE(detail.value(QStringLiteral("id")).toString(),id);
+            QCOMPARE(detail.value(QStringLiteral("versions")).toList().size(),2);
+            QVERIFY(!detail.value(QStringLiteral("history")).toList().isEmpty());
+            QCOMPARE(prepare(local).value(QStringLiteral("cursor")),cursor);
+            QCOMPARE(outboxCount(local.storagePath()),0);
+            QVERIFY2(sync.saveDraft(draftKey,draft),qPrintable(sync.draftError()));
+        }
+        SyncController sync(&local,local.mediaPath()); configureSync(sync,m_endpoint);
+        sync.loadWorkspace(QStringLiteral("open"),target);
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        QCOMPARE(sync.readDraft(draftKey),draft);
+        QVariantMap workspace=sync.workspace();
+        const QVariantMap detail=workspace.value(QStringLiteral("detail")).toMap();
+        const QVariantList versions=detail.value(QStringLiteral("versions")).toList();
+        const QVariantList history=detail.value(QStringLiteral("history")).toList();
+        QVERIFY(!history.isEmpty());
+        const QString reviewDevice=history.first().toMap().value(QStringLiteral("deviceId")).toString();
+        QVERIFY(betterflash::model::validUuid(reviewDevice));
+        const QVariant sourceSeq=versions.first().toMap().value(QStringLiteral("seq"));
+        const QVariantMap result{{QStringLiteral("sourceSeq"),sourceSeq},
+                                 {QStringLiteral("edits"),QVariantMap{}},
+                                 {QStringLiteral("devices"),QVariantList{reviewDevice}}};
+        sync.previewHistory(target,result);
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        workspace=sync.workspace();
+        const QVariantMap preview=workspace.value(QStringLiteral("preview")).toMap();
+        QCOMPARE(preview.value(QStringLiteral("reviewCount")).toInt(),1);
+        QCOMPARE(preview.value(QStringLiteral("variants")).toList().first().toMap().value(QStringLiteral("reviewCount")).toInt(),1);
+        QCOMPARE(prepare(local).value(QStringLiteral("cursor")),cursor);
+        QCOMPARE(readSnapshot(local.storagePath(),id).front,QStringLiteral("Local"));
+        const QString copyId=sync.newRecordId();
+        const QVariantMap primary{{QStringLiteral("sourceSeq"),sourceSeq},
+                                  {QStringLiteral("edits"),QVariantMap{{QStringLiteral("front"),QStringLiteral("Combined")}}},
+                                  {QStringLiteral("devices"),QVariantList{reviewDevice}}};
+        const QVariantMap copy{{QStringLiteral("sourceSeq"),versions.last().toMap().value(QStringLiteral("seq"))},
+                               {QStringLiteral("edits"),QVariantMap{}},
+                               {QStringLiteral("devices"),QVariantList{}},
+                               {QStringLiteral("copyId"),copyId}};
+        const QVariantMap item{{QStringLiteral("entity"),QStringLiteral("card")},
+                               {QStringLiteral("id"),id},{QStringLiteral("seq"),target.value(QStringLiteral("seq"))},
+                               {QStringLiteral("revision"),detail.value(QStringLiteral("revision"))},
+                               {QStringLiteral("results"),QVariantList{primary,copy}}};
+        QSignalSpy committed(&sync,&SyncController::workspaceCommitted);
+        sync.submitWorkspace(QStringLiteral("resolve"),workspace.value(QStringLiteral("cursor")).toLongLong(),QVariantList{item});
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        QCOMPARE(committed.size(),1);
+        QCOMPARE(committed.first().first().toString(),QStringLiteral("resolve"));
+        QCOMPARE(readSnapshot(local.storagePath(),id).front,QStringLiteral("Combined"));
+        QCOMPARE(readSnapshot(local.storagePath(),id).forward.value(QStringLiteral("reviewCount")).toInt(),1);
+        QCOMPARE(readSnapshot(local.storagePath(),copyId).forward.value(QStringLiteral("reviewCount")).toInt(),0);
+        QVERIFY(exchange(peer));
+        AppController fresh(m_temporary.filePath(QStringLiteral("workspace-fresh"))); QVERIFY(waitIdle(fresh));
+        QVERIFY(exchangeOneEventPages(fresh));
+        for (const AppController *device : {&local,&peer,&fresh}) {
+            const struct DatabaseSnapshot original=readSnapshot(device->storagePath(),id);
+            const struct DatabaseSnapshot independent=readSnapshot(device->storagePath(),copyId);
+            QVERIFY(original.valid); QVERIFY(independent.valid);
+            QCOMPARE(original.front,QStringLiteral("Combined"));
+            QCOMPARE(original.forward.value(QStringLiteral("reviewCount")).toInt(),1);
+            QCOMPARE(independent.forward.value(QStringLiteral("reviewCount")).toInt(),0);
+        }
+        QVERIFY(sync.saveDraft(draftKey,{}));
+        QVERIFY(sync.readDraft(draftKey).isEmpty());
+        sync.loadWorkspace(QStringLiteral("resolved"));
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        workspace=sync.workspace();
+        QCOMPARE(workspace.value(QStringLiteral("total")).toInt(),1);
+        const QVariantMap resolved=workspace.value(QStringLiteral("rows")).toList().first().toMap();
+        const QVariantMap reopen{{QStringLiteral("entity"),resolved.value(QStringLiteral("entity"))},
+                                 {QStringLiteral("id"),resolved.value(QStringLiteral("id"))},
+                                 {QStringLiteral("seq"),resolved.value(QStringLiteral("seq"))},
+                                 {QStringLiteral("revision"),resolved.value(QStringLiteral("revision"))}};
+        sync.submitWorkspace(QStringLiteral("reopen"),workspace.value(QStringLiteral("cursor")).toLongLong(),QVariantList{reopen});
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        QCOMPARE(committed.size(),2);
+        QCOMPARE(committed.last().first().toString(),QStringLiteral("reopen"));
+        QVERIFY(sync.conflictPaused());
+        QCOMPARE(readSnapshot(local.storagePath(),id).front,QStringLiteral("Combined"));
+        QVERIFY(readSnapshot(local.storagePath(),copyId).valid);
+        QVERIFY(exchange(peer));
+        QCOMPARE(readSnapshot(peer.storagePath(),id).front,QStringLiteral("Combined"));
+        QVERIFY(readSnapshot(peer.storagePath(),copyId).valid);
+        sync.loadWorkspace(QStringLiteral("open"),{{QStringLiteral("entity"),QStringLiteral("card")},{QStringLiteral("id"),id}});
+        QVERIFY(QTest::qWaitFor([&] {return !sync.busy()&&!local.busy();},10000));
+        QVERIFY2(sync.workspaceError().isEmpty(),qPrintable(sync.workspaceError()));
+        QVERIFY(sync.workspace().value(QStringLiteral("detail")).toMap().value(QStringLiteral("versions")).toList().size()>=2);
+    }
     void automaticSyncRequiresSuccessfulManualExchange() {
         AppController app(m_temporary.filePath("automatic-start")); QVERIFY(waitIdle(app));
         {

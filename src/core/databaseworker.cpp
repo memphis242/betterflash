@@ -3024,6 +3024,7 @@ bool DatabaseWorker::eventEffects(const QVariantMap &event,qint64 seq,bool execu
     applied=true;
     const QString type=event.value("type").toString();
     const QVariantMap payload=object(event,"payload");
+    if (type==QStringLiteral("conflict.reopen")) return true;
     if (type==QStringLiteral("history.apply")) return historyEventEffects(payload.value("changes").toList(),seq,executeEffects,applied,event.value("createdAt").toString());
     if (type==QStringLiteral("deck.delete")) {
         const QString id=payload.value("id").toString();

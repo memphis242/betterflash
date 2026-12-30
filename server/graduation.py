@@ -104,6 +104,16 @@ class GraduationProjection:
             self.database.executemany("DELETE FROM ratings WHERE variant_id=?", ((key,) for key in barriers))
         return repair
 
+    def publish_current_schedule(self, event):
+        """Restore the selected schedule after clients replay an excluded offline grade."""
+        current = self.head(event["payload"]["review"]["variantId"])
+        if current is None or self.deleted(current["variant"]["cardId"]):
+            return
+        change = {"id": str(uuid4()), "deviceId": self.collection_id, "type": "variant.upsert",
+                  "createdAt": event["createdAt"], "payload": {"variant": current["variant"]}}
+        seq = append_master_change(self.database, change, self.validate_event(change, self.collection_id))
+        self.store(current["variant"], current["owner"], seq, change["id"])
+
     def rate(self, event, seq, current, clock_offset_ms):
         payload = event["payload"]
         review = payload["review"]

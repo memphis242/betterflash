@@ -53,40 +53,47 @@ before trying to repair it. Never clear a device to make the other one win.
 
 ### Reviewing conflicts
 
-Choose **View conflicts** in the banner or in **Settings > Sync**. The
-account totals distinguish content needing a decision, completed decisions
-and automatic schedule repairs. Deck hierarchy repairs have their own notice.
-Totals survive restart and remain available offline. Opening a version or
-browsing resolution history syncs the device and requires the connection.
+Open **View conflicts** from the banner or **Settings > Sync**. The list
+groups records by deck. Collapse a group to set it aside. Opening a conflict
+or its history requires a connection. Browsing leaves pending uploads and
+the local download position untouched.
 
-- Tabs identify the device that made each change. **This device** means
-  the device you're using. Other devices show a short device ID. The
-  timestamps identify the saved versions, even on a third device.
-- **Use version** applies the selected version to the original ID on every
-  device. Compatible card directions keep their schedules and review history.
-  Choosing a deletion removes the record. A deck with live children must be
-  emptied before selecting deletion. Restoring a card whose deck is gone
-  puts it in a new Recovered cards deck. A missing parent puts a restored
-  deck at the top level.
-- **Merge manually** starts with the selected version. Edit the front, back
-  and tags or the deck name and description. Switch between **Compare** and
-  **Draft** to consult either version. Other fields come from the starting
-  version. No content fields are merged automatically.
-- **Keep both** keeps the incoming version on the original ID and creates
-  a separate copy of the earlier version across devices. A card copy starts
-  fresh schedules with no copied reviews. A deck copy includes only the
-  folder's metadata. When a version is a deletion or there have been newer
-  writes, **Recover copy** copies the selected saved version instead.
-- If newer changes exist, **Keep latest changes** closes the conflict without
-  rewriting the record. Recover a separate copy to preserve a historical
-  version. An older preview cannot overwrite newer proposals.
-- Confirm the decision, then sync the other devices. **Resolution history**
-  shows the original versions and the decision. Marking notices read only
-  clears this device's unread indicators.
+Compare versions by device, or show them all. Swipe between versions on a
+phone. The common ancestor appears when both change origins are known.
+For older changes the server may lack that information. Deleted versions
+show their last known content struck through when available. Switch to raw
+Markdown to inspect source changes.
 
-If another change arrives while you decide, refresh the conflict and inspect
-it again. After an interrupted decision, sync and check resolution history.
-A repeat of the same decision by the same device cannot create another copy.
+Choose **Resolve** to prepare a result. No version is selected initially.
+
+- Use one version, or merge manually. For a manual merge choose the source
+  of the record settings, then type or copy individual fields into an empty
+  result. Check the destination deck and rendered preview.
+- To keep several versions, select them and identify which keeps the
+  original ID. Each other result becomes an independent copy. A copied
+  deck contains its own metadata only.
+- Each retained card starts fresh by default. Select one or more devices
+  to inherit their reviews, including for a manual merge. Preview the
+  resulting schedule for each direction or cloze. The server deduplicates
+  reviews and replays them in chronological order. Missing historical
+  clock adjustments use the recorded timestamps.
+- Select a group or use Ctrl-click, Shift-click, Ctrl+A or touch long-press
+  to work in bulk. Prefer a device or keep all versions, then inspect the
+  grouped outcomes and override individual records. Bulk deletions require
+  explicit consent. Only ready records are submitted, up to 100 together.
+
+Drafts stay on this device between sessions without expiring. Undo and redo
+in the workspace affect unconfirmed drafts. Reset discards one draft and
+restart discards the entire collection's drafts on this device. Review any
+changed proposals again before confirming. If there are pending local edits
+or the server has moved ahead, synchronize and refresh first.
+
+After confirmation, synchronize the other devices. If the connection breaks,
+check **Resolution history** before trying again. Reopen an individual
+decision or select its batch. Reopening preserves subsequent edits and
+reviews and pauses automatic sync. Inspect the current version alongside
+the proposals and explicitly retain or delete linked copies when deciding
+again. The ledger retains prior decisions indefinitely.
 
 ## Shared data and device preferences
 
@@ -319,7 +326,20 @@ The client checks for the `active-conflicts` capability before uploading.
 An account already over the index limit needs administrator assistance.
 The same response limit applies to decisions.
 
-An authenticated `POST /v1/sync` with the bound `collectionId` can include `conflictReview`
+Upgrade the server and all clients together before reopening decisions.
+The `conflict-workspace` capability adds `conflictWorkspace` to authenticated
+`POST /v1/sync`. Read requests page through open records or resolved
+incidents and optionally request a target and schedule preview. A mutation
+identifies the ledger cursor, batch UUID, record revisions and selected
+results. The server validates the full batch before committing changes and
+returns `workspaceBatchId`. Reopening appends a server-authored
+`conflict.reopen` marker. Clients advance their cursor without changing
+card content for the marker. Older clients cannot process this event.
+Keep the complete server database, including history provenance and copy
+relationships, in backups. Local resolution drafts are separate from
+collection exports and from the sync ledger.
+
+For compatibility, an authenticated `POST /v1/sync` with the bound `collectionId` can include `conflictReview`
 with `status` (`open` or `resolved`) and a zero-based `offset`. A direct link
 to an open conflict also sends a `target` containing `entity` and `id`. The
 server finds its current position or rejects the stale link. Only the final

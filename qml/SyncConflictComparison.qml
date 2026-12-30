@@ -33,8 +33,9 @@ Item {
     }
     function label(version) {
         if (!version) return "Common ancestor"
-        const name = version.deviceId === deviceId ? "This device"
+        const device = version.deviceId === deviceId ? "This device"
              : "Device " + String(version.deviceId || "").slice(0, 8)
+        const name = version.current ? "Current version - " + device : device
         return name + (inspected[identity + "/" + versionKey(version)] ? "" : " - not inspected")
     }
     function markInspected(version) {
@@ -106,13 +107,33 @@ Item {
             ? escapeHtml(word) : "<span style='color:" + color + "'><b>" + escapeHtml(word) + "</b></span>").join("")
     }
     function fields() {
-        return detail.entity === "deck" ? [{ key: "name", label: "Name" }, { key: "description", label: "Description" }]
-            : [{ key: "front", label: "Front" }, { key: "back", label: "Back" }, { key: "tags", label: "Tags" }]
+        return detail.entity === "deck"
+            ? [{ key: "name", label: "Name" }, { key: "description", label: "Description" },
+               { key: "parentId", label: "Parent deck" }, { key: "tagVocabulary", label: "Deck tags" }]
+            : [{ key: "front", label: "Front" }, { key: "back", label: "Back" },
+               { key: "tags", label: "Tags" }, { key: "deckId", label: "Deck" },
+               { key: "kind", label: "Card type" }, { key: "pointCount", label: "Points" },
+               { key: "narrations", label: "Recordings" }]
+    }
+    function fieldValue(record, key) {
+        if (!record) return ""
+        const value = record[key]
+        switch (key) {
+        case "deckId":
+        case "parentId": {
+            if (!value) return key === "parentId" ? "Top level" : ""
+            const deck = app.decks.find(d => d.id === value)
+            return deck ? deck.name + " (" + value.slice(0,8) + ")" : value
+        }
+        case "tagVocabulary": return (value || []).join(", ")
+        case "narrations": return Object.keys(value || {}).map(k => k + " · " + JSON.stringify(value[k])).join("\n")
+        default: return value === undefined || value === null ? "" : String(value)
+        }
     }
     function differs(key) {
         if (!ancestorRecord) return true
-        const value = String(ancestorRecord[key] || "")
-        return versions.some(version => !version.record || String(version.record[key] || "") !== value)
+        const value = fieldValue(ancestorRecord,key)
+        return versions.some(version => !version.record || fieldValue(version.record,key) !== value)
     }
     function shownColumns() {
         const result = []
@@ -275,22 +296,29 @@ Item {
                                 wrapMode: Text.Wrap
                             }
                             Label {
-                                visible: !!column.currentRecord?.localOnly
-                                text: "Local only"
+                                visible: column.deleted && !column.currentRecord
+                                text: "No saved content is available."
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                                 color: Theme.inkMuted
-                                font.pixelSize: 12
-                                ToolTip.visible: localOnlyHover.hovered
-                                ToolTip.text: "This record is kept on its device."
-                                HoverHandler { id: localOnlyHover }
+                            }
+                            LocalOnlyBadge {
+                                readonly property var enclosingDeck: (app.decks || []).find(deck =>
+                                    deck.id === (comparison.detail.entity === "deck"
+                                        ? column.currentRecord?.id : column.currentRecord?.deckId)) || ({})
+                                isDeck: comparison.detail.entity === "deck"
+                                record: Object.assign({}, column.currentRecord || ({}), {
+                                    localOnlyEffective: !!column.currentRecord?.localOnly || !!enclosingDeck.localOnlyEffective
+                                })
                             }
                             Repeater {
                                 model: comparison.fields()
                                 delegate: ColumnLayout {
                                     required property var modelData
-                                    readonly property string value: String(column.currentRecord?.[modelData.key] || "")
-                                    readonly property string base: String(comparison.ancestorRecord?.[modelData.key] || "")
-                                    visible: comparison.showUnchanged || column.deleted || !comparison.ancestorRecord
-                                        || (column.isAncestor ? comparison.differs(modelData.key) : value !== base)
+                                    readonly property string value: comparison.fieldValue(column.currentRecord,modelData.key)
+                                    readonly property string base: comparison.fieldValue(comparison.ancestorRecord,modelData.key)
+                                    visible: !!column.currentRecord && (comparison.showUnchanged || column.deleted || !comparison.ancestorRecord
+                                        || (column.isAncestor ? comparison.differs(modelData.key) : value !== base))
                                     Layout.fillWidth: true
                                     spacing: 5
                                     Label { text: parent.modelData.label; color: Theme.inkMuted; font.bold: true }
@@ -306,7 +334,7 @@ Item {
                                         Layout.fillWidth: true
                                         textFormat: Text.RichText
                                         text: column.isAncestor || column.deleted || !comparison.ancestorRecord
-                                            ? comparison.escapeHtml(parent.value || (column.deleted ? "No saved content is available." : ""))
+                                            ? comparison.escapeHtml(parent.value)
                                             : comparison.highlighted(parent.value, parent.base, column.changeColor.toString())
                                         color: column.deleted ? Theme.inkMuted : Theme.ink
                                         font.strikeout: column.deleted && !!parent.value

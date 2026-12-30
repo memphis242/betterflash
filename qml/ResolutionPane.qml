@@ -37,21 +37,41 @@ Item {
     readonly property var record: Object.assign({}, source?.record || {}, chosen?.edits || {})
     readonly property bool card: detail.entity === "card"
     readonly property var fields: card ? ["front","back","tags"] : ["name","description"]
-    readonly property var devices: Array.from(new Set(rows.flatMap(row => row.deviceIds || [])))
+    readonly property var devices: uniqueDevices("deviceIds")
+    readonly property var bulkHistory: uniqueDevices("historyDeviceIds")
+    readonly property var copies: (detail.copies || []).filter(c => !!c.record)
     readonly property var historyDevices: Array.isArray(detail.history) ? detail.history : (detail.history?.devices || [])
     readonly property var plan: rows.map(row => outcome(row))
     readonly property var ready: plan.filter(p => !p.reason)
-    readonly property int deletionCount: ready.filter(p => !p.item.results.length).length
+    readonly property int deletionCount: ready.reduce((count,p) =>
+        count + (p.item.results.length ? 0 : 1) + (p.item.copyActions || []).filter(a => a.action === "delete").length,0)
     readonly property int copyCount: ready.reduce((n,p) => n + Math.max(0,p.item.results.length-1),0)
     readonly property int inheritCount: ready.reduce((n,p) => n + p.item.results.filter(r => r.devices?.length).length,0)
     readonly property string selection: rows.map(row => key(row)).join("|")
-    readonly property string resultKey: JSON.stringify([currentKey,chosen])
+    readonly property string resultKey: JSON.stringify([currentKey,current?.revision,chosen])
     onSelectionChanged: restore()
     onCurrentKeyChanged: { resultIndex = 0; lastEdit = "" }
-    onResultKeyChanged: previewData = ({})
+    onResultKeyChanged: { previewData = ({}); previewKey = "" }
     Component.onCompleted: restore()
 
+    function uniqueDevices(propertyName) {
+        const ids = []
+        for (const row of rows)
+            for (const id of row[propertyName] || [])
+                if (!ids.includes(id)) ids.push(id)
+        return ids
+    }
+    function interval(key) {
+        const seconds = previewData.intervals?.[key]
+        if (!seconds) return ""
+        if (seconds < 3600) return Math.round(seconds / 60) + " min · "
+        if (seconds < 86400) return Math.round(seconds / 3600) + " h · "
+        return Math.round(seconds / 8640) / 10 + " d · "
+    }
     function key(row) { return row.entity + "/" + row.id }
+    function versionLabel(version) {
+        return version?.current ? "Current result" : device(version?.deviceId)
+    }
     function device(id) { return id === sync.workspace.deviceId ? "This device" : "Device " + String(id).slice(0,8) }
     function clone(value) { return JSON.parse(JSON.stringify(value)) }
     function restore() {
@@ -59,19 +79,27 @@ Item {
         const saved = {}
         for (const row of rows) {
             const value = sync.readDraft(key(row))
-            if (value?.mode) saved[key(row)] = value
+            if (value?.mode && Array.isArray(value.results)
+                && value.results.every(r => r && r.edits && Array.isArray(r.devices)))
+                saved[key(row)] = value
         }
         drafts = saved
         past = []; future = []; lastEdit = ""; resultIndex = 0
         allowDeletions = false; commonDevices = []; feedback = ""
     }
     function applyDrafts(next) {
+        const saved = Object.assign({},drafts)
         for (const row of rows) {
             const id = key(row)
-            if (JSON.stringify(next[id]) !== JSON.stringify(drafts[id]) && !sync.saveDraft(id,next[id] || {}))
+            if (next[id] === drafts[id]) continue
+            if (!sync.saveDraft(id,next[id] || {})) {
                 feedback = sync.draftError
+                break
+            }
+            if (next[id]) saved[id] = next[id]
+            else delete saved[id]
         }
-        drafts = next
+        drafts = saved
         resultIndex = Math.min(resultIndex,Math.max(0,results.length-1))
         previewData = ({})
     }
@@ -133,13 +161,16 @@ Item {
         for (const row of rows) {
             const candidates = (row.versions || []).filter(v => all ? !v.deleted : v.deviceId === id)
             const base = {revision:row.revision,mode:all?"multiple":"use",results:[]}
-            if (!candidates.length) base.skip = all ? "No surviving version" : "Device has no proposal"
+            if ((row.copyHeads || []).length) base.skip = "Review existing copies individually"
+            else if (row.reopened) base.skip = "Review the reopened versions individually"
+            else if (!candidates.length) base.skip = all ? "No surviving version" : "Device has no proposal"
             else if (candidates[0].deleted) {
                 base.mode = "delete"
                 if (!allowDeletions) base.skip = "Deletion requires consent"
             } else {
-                base.results = candidates.map(v => ({sourceSeq:v.seq,edits:{},devices:row.entity === "card" ? commonDevices : []}))
-                if (all) {
+                base.results = candidates.map(v => ({sourceSeq:v.seq,edits:{},devices:row.entity === "card" ? commonDevices.filter(d => (row.historyDeviceIds || []).includes(d)) : []}))
+                if (all && candidates.length === 1) base.mode = "use"
+                else if (all) {
                     const original = candidates.find(v => v.deviceId === id)
                     if (original) {
                         base.original = original.seq
@@ -157,7 +188,7 @@ Item {
         if (!d) reason = "No resolution selected"
         else if (d.revision !== row.revision) reason = "Proposals changed"
         else if (d.skip) reason = d.skip
-        else if (d.mode === "delete" && bulk && !allowDeletions) reason = "Deletion requires consent"
+        else if ((d.mode === "delete" || d.copyActions?.some(a => a.action === "delete")) && bulk && !allowDeletions) reason = "Deletion requires consent"
         else if (d.mode === "multiple" && (!d.original || d.results.length < 2)) reason = "Select versions and original ID"
         else if (d.mode !== "delete" && !d.results.length) reason = "Select a version"
         else for (const r of d.results) {
@@ -167,8 +198,17 @@ Item {
                     reason = "Complete the required fields"
             }
         }
+        if (!reason && (row.copyHeads || []).some(c => !d.copyActions?.some(a => a.id === c.id && a.headSeq === c.headSeq)))
+            reason = "Choose what to do with each existing copy"
         const item = {entity:row.entity,id:row.id,seq:row.seq,revision:row.revision,results:d?.results || []}
+        if (d?.copyActions?.length) item.copyActions = d.copyActions
         return {row:row,reason:reason,item:item}
+    }
+    function decideCopy(copy,action) {
+        const next = clone(draft)
+        next.copyActions = (next.copyActions || []).filter(a => a.id !== copy.id)
+        next.copyActions.push({id:copy.id,headSeq:copy.seq,action:action})
+        setDraft(next)
     }
     function ask(action) {
         confirmation = action
@@ -190,14 +230,74 @@ Item {
         target: sync
         function onWorkspaceCommitted(kind) {
             if (kind !== "resolve") return
-            for (const item of pane.confirmedItems) sync.saveDraft(pane.key(item),{})
             pane.confirmedItems = []
             pane.past = []; pane.future = []
             pane.finished()
         }
         function onChanged() {
-            if (!sync.busy && sync.workspace.preview && pane.previewKey === pane.resultKey)
+            if (!sync.busy && !sync.workspaceError && sync.workspace.preview && pane.previewKey === pane.resultKey)
                 pane.previewData = sync.workspace.preview
+        }
+    }
+
+    function describeOutcome(entry) {
+        if (entry.reason) return "Skipped · " + entry.reason
+        const item = entry.item
+        const labels = item.results.map((result,index) => {
+            const version = entry.row.versions.find(v => v.seq === result.sourceSeq)
+            const history = item.entity === "deck" ? "" : result.devices.length
+                ? " · reviews from " + result.devices.map(device).join(", ") : " · fresh schedule"
+            return (index ? "Copy" : "Original") + " · " + device(version?.deviceId)
+                 + (Object.keys(result.edits).length ? " with edits" : "") + history
+        })
+        if (!labels.length) labels.push("Delete original")
+        for (const copy of item.copyActions || [])
+            labels.push((copy.action === "delete" ? "Delete" : "Retain") + " copy " + copy.id.slice(0,8))
+        return labels.join("\n")
+    }
+
+    component OutcomeList: ListView {
+        id: outcomes
+        property var folded: ({})
+        clip: true
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+        model: {
+            const groups = {}
+            for (const entry of pane.plan) {
+                const deck = entry.row.deckId || ""
+                if (!groups[deck]) groups[deck] = []
+                groups[deck].push(entry)
+            }
+            const entries = []
+            for (const id of Object.keys(groups)) {
+                const label = app.decks.find(d => d.id === id)?.name || groups[id][0].row.title || "Other conflicts"
+                entries.push({heading:true,id:id,label:label,count:groups[id].length})
+                if (!folded[id]) for (const entry of groups[id]) entries.push(entry)
+            }
+            return entries
+        }
+        delegate: ItemDelegate {
+            required property var modelData
+            width: outcomes.width-14
+            highlighted: !modelData.heading && pane.currentKey === pane.key(modelData.row)
+            contentItem: Label {
+                textFormat: Text.PlainText
+                text: modelData.heading ? (outcomes.folded[modelData.id] ? "▸ " : "▾ ") + modelData.label + " (" + modelData.count + ")"
+                    : (modelData.row.title || modelData.row.id).slice(0,80) + "\n" + pane.describeOutcome(modelData)
+                wrapMode: Text.Wrap
+                font.bold: !!modelData.heading
+                color: modelData.reason ? Theme.warning : Theme.ink
+            }
+            onClicked: {
+                if (modelData.heading) {
+                    const state = Object.assign({},outcomes.folded)
+                    state[modelData.id] = !state[modelData.id]
+                    outcomes.folded = state
+                } else {
+                    confirmDialog.close()
+                    pane.inspectRequested(modelData.row)
+                }
+            }
         }
     }
 
@@ -205,6 +305,7 @@ Item {
         anchors.fill: parent
         spacing: 8
         Flow {
+            enabled: !sync.busy
             Layout.fillWidth: true
             spacing: 6
             AppButton { text: "Undo"; enabled: pane.past.length > 0; onClicked: pane.undo(false) }
@@ -246,7 +347,7 @@ Item {
                     AppSwitch { text: "Allow deletions"; checked: pane.allowDeletions; onToggled: pane.allowDeletions = checked }
                     Label { text: "Review history for all results"; color: Theme.inkMuted }
                     Repeater {
-                        model: pane.devices
+                        model: pane.bulkHistory
                         delegate: AppSwitch {
                             required property string modelData
                             text: pane.device(modelData)
@@ -261,25 +362,7 @@ Item {
                         AppButton { text: "Keep all versions"; enabled: bulkDevice.currentIndex > 0; onClicked: pane.bulkApply(true,pane.devices[bulkDevice.currentIndex-1]) }
                     }
                     Label { Layout.fillWidth: true; text: "Review outcomes and select a record to override"; color: Theme.inkMuted; wrapMode: Text.Wrap }
-                    ListView {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(210,contentHeight)
-                        clip: true
-                        model: pane.plan
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
-                        delegate: ItemDelegate {
-                            required property var modelData
-                            width: ListView.view.width-14
-                            highlighted: pane.currentKey === pane.key(modelData.row)
-                            contentItem: Label {
-                                textFormat: Text.PlainText
-                                text: (modelData.row.title || modelData.row.id) + "  ·  " + (modelData.reason || (modelData.item.results.length ? modelData.item.results.length + " retained" : "Delete"))
-                                elide: Text.ElideRight
-                                color: modelData.reason ? Theme.warning : Theme.ink
-                            }
-                            onClicked: pane.inspectRequested(modelData.row)
-                        }
-                    }
+                    OutcomeList { Layout.fillWidth: true; Layout.preferredHeight: Math.min(220,contentHeight) }
                 }
                 ColumnLayout {
                     visible: !!pane.current
@@ -304,14 +387,14 @@ Item {
                             delegate: AppButton {
                                 required property var modelData
                                 visible: !!modelData.record
-                                text: "Use " + pane.device(modelData.deviceId)
+                                text: "Use " + pane.versionLabel(modelData)
                                 onClicked: pane.start("use",modelData)
                             }
                         }
                         AppButton {
                             text: "Merge manually"
                             enabled: pane.versions.some(v => !!v.record)
-                            onClicked: pane.start("manual",pane.versions.find(v => !!v.record))
+                            onClicked: pane.setDraft({mode:"manual",revision:pane.current.revision,results:[]})
                         }
                         AppButton {
                             text: "Keep versions"
@@ -326,20 +409,80 @@ Item {
                         }
                     }
                     Label {
+                        visible: pane.draft.mode === "manual" && !pane.chosen
+                        text: "Choose which version supplies the other settings. Text fields start empty."
+                        Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.inkMuted
+                    }
+                    Flow {
+                        visible: pane.draft.mode === "manual" && !pane.chosen
+                        Layout.fillWidth: true; spacing: 5
+                        Repeater {
+                            model: pane.versions
+                            delegate: AppButton {
+                                required property var modelData
+                                visible: !!modelData.record
+                                text: "Settings from " + pane.versionLabel(modelData)
+                                onClicked: pane.start("manual",modelData)
+                            }
+                        }
+                    }
+                    Label {
                         visible: !pane.draft.mode
                         text: "Choose a version or a manual merge to begin. The result is empty."
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.inkMuted
                     }
+                    Repeater {
+                        model: pane.draft.mode && !pane.stale ? pane.copies : []
+                        delegate: ColumnLayout {
+                            id: linked
+                            required property var modelData
+                            readonly property string action: pane.draft.copyActions?.find(a => a.id === modelData.id)?.action || ""
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                text: "Existing copy · " + linked.modelData.id.slice(0,8) + "\n"
+                                      + pane.fields.map(field => linked.modelData.record[field] || "").join("\n")
+                                color: Theme.ink
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                AppButton {
+                                    visible: !!pane.chosen
+                                    text: "Copy text to result"
+                                    onClicked: {
+                                        const next = pane.clone(pane.draft)
+                                        for (const field of pane.fields)
+                                            next.results[pane.resultIndex].edits[field] = linked.modelData.record[field] || ""
+                                        pane.setDraft(next)
+                                    }
+                                }
+                                AppButton {
+                                    text: "Keep independent"
+                                    primary: linked.action === "retain"
+                                    onClicked: pane.decideCopy(linked.modelData,"retain")
+                                }
+                                AppButton {
+                                    text: "Delete copy"
+                                    enabled: !pane.bulk || pane.allowDeletions
+                                    primary: linked.action === "delete"
+                                    onClicked: pane.decideCopy(linked.modelData,"delete")
+                                }
+                            }
+                        }
+                    }
                     Label { visible: pane.draft.mode === "delete"; text: "Result will be deleted"; color: Theme.warning }
                     Repeater {
-                        model: pane.draft.mode === "multiple" ? pane.versions : []
+                        model: !pane.stale && pane.draft.mode === "multiple" ? pane.versions : []
                         delegate: RowLayout {
                             required property var modelData
                             visible: !!modelData.record
                             Layout.fillWidth: true
                             AppSwitch {
                                 Layout.fillWidth: true
-                                text: pane.device(parent.modelData.deviceId)
+                                text: pane.versionLabel(parent.modelData)
                                 checked: pane.results.some(r => r.sourceSeq === parent.modelData.seq)
                                 onToggled: pane.toggleVersion(parent.modelData)
                             }
@@ -354,7 +497,7 @@ Item {
                     AppComboBox {
                         visible: pane.results.length > 1
                         Layout.fillWidth: true
-                        model: pane.results.map(r => pane.device(pane.versions.find(v => v.seq === r.sourceSeq)?.deviceId) + (r.sourceSeq === pane.draft.original ? " (original)" : " (copy)"))
+                        model: pane.results.map(r => pane.versionLabel(pane.versions.find(v => v.seq === r.sourceSeq)) + (r.sourceSeq === pane.draft.original ? " (original)" : " (copy)"))
                         currentIndex: pane.resultIndex
                         onActivated: index => pane.resultIndex = index
                     }
@@ -382,6 +525,18 @@ Item {
                                     text: pane.record[field.modelData] || ""
                                     onTextChanged: if (activeFocus && text !== (pane.record[field.modelData] || "")) pane.updateResult(field.modelData,text,true)
                                     onActiveFocusChanged: if (!activeFocus) pane.lastEdit = ""
+                                    Keys.onEscapePressed: event => {
+                                        if (pane.lastEdit) pane.undo(false)
+                                        focus = false
+                                        event.accepted = true
+                                    }
+                                    Keys.onPressed: event => {
+                                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                            && (event.modifiers & Qt.ControlModifier)) {
+                                            focus = false
+                                            event.accepted = true
+                                        }
+                                    }
                                     background: Rectangle {
                                         radius: 5; color: Theme.editorField
                                         border.width: editor.activeFocus ? 2 : 1
@@ -395,7 +550,7 @@ Item {
                                         delegate: AppButton {
                                             required property var modelData
                                             visible: !!modelData.record
-                                            text: "Copy from " + pane.device(modelData.deviceId)
+                                            text: "Copy from " + pane.versionLabel(modelData)
                                             onClicked: pane.updateResult(field.modelData,modelData.record[field.modelData] || "",false)
                                         }
                                     }
@@ -409,6 +564,15 @@ Item {
                             model: app.decks.map(d => d.name)
                             currentIndex: app.decks.findIndex(d => d.id === pane.record.deckId)
                             onActivated: index => pane.updateResult("deckId",app.decks[index].id,false)
+                        }
+                        Label { visible: !pane.card; text: "Parent deck"; color: Theme.inkMuted }
+                        AppComboBox {
+                            visible: !pane.card
+                            Layout.fillWidth: true
+                            readonly property var destinations: app.decks.filter(d => d.id !== pane.current?.id)
+                            model: ["Top level"].concat(destinations.map(d => d.name))
+                            currentIndex: destinations.findIndex(d => d.id === pane.record.parentId) + 1
+                            onActivated: index => pane.updateResult("parentId",index ? destinations[index-1].id : "",false)
                         }
                         AppSwitch { text: "Rendered preview"; checked: pane.showPreview; onToggled: pane.showPreview = checked }
                         MarkdownPane {
@@ -424,11 +588,19 @@ Item {
                             text: pane.chosen?.devices?.length ? "Inherit selected reviews" : "Review history · Start fresh"
                             font.bold: true; color: Theme.ink
                         }
+                        Label {
+                            visible: pane.card && !!pane.detail.historyError
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: pane.detail.historyError || ""
+                            color: Theme.warning
+                        }
                         Repeater {
                             model: pane.card ? pane.historyDevices : []
                             delegate: AppSwitch {
                                 required property var modelData
-                                text: pane.device(modelData.deviceId) + " (" + (modelData.reviewCount || modelData.count || 0) + ")"
+                                text: pane.versionLabel(modelData) + " (" + (modelData.reviewCount || modelData.count || 0) + ")"
                                 checked: !!pane.chosen?.devices?.includes(modelData.deviceId)
                                 onToggled: pane.updateResult("devices",checked ? pane.chosen.devices.concat([modelData.deviceId]) : pane.chosen.devices.filter(d => d !== modelData.deviceId),false)
                             }
@@ -442,7 +614,7 @@ Item {
                             visible: !!pane.previewData.variants
                             Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.ink
                             textFormat: Text.PlainText
-                            text: (pane.previewData.variants || []).map(v => v.key + " · " + v.reviewCount + " reviews · due " + pane.ui.dateTime(v.due)).concat(pane.previewData.warnings || []).join("\n")
+                            text: (pane.previewData.variants || []).map(v => v.key + " · " + v.reviewCount + " reviews · " + pane.interval(v.key) + "due " + pane.ui.dateTime(v.due)).concat(pane.previewData.warnings || []).join("\n")
                         }
                     }
                 }
@@ -451,14 +623,14 @@ Item {
         Label {
             Layout.fillWidth: true; color: Theme.inkMuted; wrapMode: Text.Wrap
             visible: pane.bulk || !!pane.draft.mode
-            text: pane.ready.length + " ready · " + (pane.rows.length-pane.ready.length) + " pending · " + pane.copyCount + " copies · " + pane.deletionCount + " deletions"
+            text: (pane.ready.length > 100 ? "Select at most 100 ready records. " : "") + pane.ready.length + " ready · " + (pane.rows.length-pane.ready.length) + " pending · " + pane.copyCount + " copies · " + pane.deletionCount + " deletions"
         }
         AppButton {
             Layout.fillWidth: true
             primary: true
             objectName: "confirmResolution"
             text: pane.bulk ? "Review batch" : "Review resolution"
-            enabled: !sync.busy && pane.ready.length > 0 && !sync.draftError
+            enabled: !sync.busy && pane.ready.length > 0 && pane.ready.length <= 100 && !sync.draftError && !pane.feedback
             onClicked: pane.ask("commit")
         }
     }
@@ -479,6 +651,11 @@ Item {
                       + (pane.rows.length-pane.ready.length) + " pending conflicts will be skipped. All confirmed decisions are saved together."
                     : pane.confirmation === "reset" ? "Discard the current result draft? The competing versions are preserved."
                     : "Discard all unconfirmed drafts in this collection? Saved decisions and reviews are preserved."
+            }
+            OutcomeList {
+                visible: pane.confirmation === "commit"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(240,confirmDialog.parent.height * 0.32,contentHeight)
             }
             RowLayout {
                 Layout.fillWidth: true

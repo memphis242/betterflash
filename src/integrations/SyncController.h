@@ -165,6 +165,7 @@ private:
     QVariantMap m_workspacePages;
     QString m_workspaceError;
     QString m_workspaceKind;
+    QStringList m_submittedDrafts;
     QString m_draftError;
     QVariantMap m_review;
     QVariantMap m_reviewRequest;

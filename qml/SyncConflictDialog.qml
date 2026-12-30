@@ -15,12 +15,16 @@ Dialog {
     property string focusedKey: ""
     property string anchorKey: ""
     property bool comparisonVisible: true
+    property bool synchronizingComparison: false
     property bool phoneDetail: false
     property bool pendingTarget: false
+    property string pendingEntity: ""
+    property string pendingId: ""
+    property var pendingWorkspaceRequest: null
     readonly property bool compact: parent.width < 700
     readonly property var workspace: sync.workspace || ({})
-    readonly property var rows: workspace.rows || []
-    readonly property var detail: workspace.detail || ({})
+    readonly property var rows: workspace.status === category ? workspace.rows || [] : []
+    readonly property var detail: workspace.status === category ? workspace.detail || ({}) : ({})
     readonly property var selectedRows: rows.filter(row => selectedKeys.includes(key(row)))
     readonly property bool hasDetail: !!detail.id && !!detail.seq && focusedKey === key(detail)
     readonly property bool showingDetails: tab === "view" && hasDetail && (!compact || phoneDetail)
@@ -46,9 +50,25 @@ Dialog {
     function target(row) { return { entity: row.entity, id: row.id, seq: row.seq } }
     function reopenTarget(row) {
         const result = target(row)
-        if (row.batchId) result.batchId = row.batchId
         if (row.revision !== undefined) result.revision = row.revision
         return result
+    }
+    function describeDecision() {
+        const decision = detail.decision
+        if (!decision) return ""
+        const device = id => id === workspace.deviceId ? "This device" : "Device " + String(id).slice(0,8)
+        const lines = ["Resolved " + ui.dateTime(decision.decidedAt)]
+        if (!decision.results.length) lines.push("Deleted")
+        for (const result of decision.results) {
+            const source = detail.versions.find(v => v.seq === result.sourceSeq)
+            const record = Object.assign({},source?.record || {},result.edits)
+            lines.push((result.copyId ? "Copy" : "Original") + " · " + device(source?.deviceId)
+                       + (detail.entity === "deck" ? "" : result.devices.length
+                          ? " · reviews from " + result.devices.map(device).join(", ") : " · fresh schedule"))
+            lines.push(detail.entity === "deck" ? [record.name,record.description].join("\n")
+                       : [record.front,record.back,record.tags].join("\n"))
+        }
+        return lines.join("\n")
     }
     function deckLabel(id) {
         const deck = (app.decks || []).find(value => value.id === id)
@@ -92,16 +112,36 @@ Dialog {
         if (!row || sync.busy) return
         focusedKey = key(row)
         phoneDetail = true
-        sync.loadWorkspace(category, target(row), 0)
+        requestWorkspace(category, target(row))
+    }
+    function requestWorkspace(status, target) {
+        if (sync.busy) {
+            pendingWorkspaceRequest = { status: status, target: target }
+            return
+        }
+        pendingWorkspaceRequest = null
+        sync.loadWorkspace(status, target, 0)
+    }
+    function refresh() {
+        if (sync.busy) return
+        const row = rows.find(value => key(value) === focusedKey)
+        if (row) {
+            pendingEntity = row.entity
+            pendingId = row.id
+            pendingTarget = true
+        }
+        requestWorkspace(category, row ? { entity: row.entity, id: row.id } : {})
     }
     function select(row, modifiers) {
         const id = key(row)
         let selection = []
         if (modifiers & Qt.ShiftModifier && anchorKey) {
-            const start = rows.findIndex(item => key(item) === anchorKey)
-            const end = rows.findIndex(item => key(item) === id)
+            const visibleRows = listRows.filter(item => !item.heading).map(item => item.row)
+            const start = visibleRows.findIndex(item => key(item) === anchorKey)
+            const end = visibleRows.findIndex(item => key(item) === id)
             if (start >= 0 && end >= 0)
-                selection = rows.slice(Math.min(start, end), Math.max(start, end) + 1).map(key)
+                selection = visibleRows.slice(Math.min(start, end), Math.max(start, end) + 1).map(key)
+            else selection = [id]
         } else if (modifiers & Qt.ControlModifier || modifiers & Qt.MetaModifier) {
             selection = selectedKeys.slice()
             const existing = selection.indexOf(id)
@@ -123,13 +163,28 @@ Dialog {
         focusedKey = ""
         phoneDetail = !!entity && !!id
         pendingTarget = phoneDetail
+        pendingEntity = entity || ""
+        pendingId = id || ""
         open()
-        sync.loadWorkspace(status, entity && id ? { entity: entity, id: id } : {}, 0)
+        requestWorkspace(status, entity && id ? { entity: entity, id: id } : {})
     }
     function startResolution(row) {
         if (row && !selectedKeys.includes(key(row))) selectedKeys = [key(row)]
-        if (row && key(row) !== focusedKey) inspect(row)
+        const next = row || selectedRows.find(item => key(item) === focusedKey) || selectedRows[0]
+        if (next && key(next) !== focusedKey) inspect(next)
         if (selectedKeys.length) tab = "resolution"
+    }
+    function synchronizeComparison(source) {
+        if (synchronizingComparison || !comparison || !resolutionComparison) return
+        synchronizingComparison = true
+        const target = source === comparison ? resolutionComparison : comparison
+        target.showAll = source.showAll
+        target.showAncestor = source.showAncestor
+        target.rawMarkdown = source.rawMarkdown
+        target.showUnchanged = source.showUnchanged
+        target.leftIndex = source.leftIndex
+        target.rightIndex = source.rightIndex
+        synchronizingComparison = false
     }
     readonly property bool hasLocalOnlyVersion: (detail.versions || []).some(version =>
         !!(version.record || version.lastRecord)?.localOnly)
@@ -140,7 +195,7 @@ Dialog {
         focusedKey = ""
         phoneDetail = false
         pendingTarget = false
-        sync.loadWorkspace("resolved", {}, 0)
+        requestWorkspace("resolved", {})
     }
     function openConflicts() {
         category = "open"
@@ -149,18 +204,27 @@ Dialog {
         focusedKey = ""
         phoneDetail = false
         pendingTarget = false
-        sync.loadWorkspace("open", {}, 0)
+        requestWorkspace("open", {})
     }
-    onClosed: sync.closeConflictReview()
-    onWorkspaceChanged: {
-        if (!pendingTarget || !detail.id || !detail.seq) return
+    function selectPendingTarget() {
+        if (!pendingTarget || detail.entity !== pendingEntity || detail.id !== pendingId || !detail.seq) return
         const row = rows.find(value => key(value) === key(detail))
         if (!row) return
-        selectedKeys = [key(row)]
+        const prefix = row.entity + "/" + row.id + "/"
+        const updated = selectedKeys.filter(value => !value.startsWith(prefix))
+        updated.push(key(row))
+        selectedKeys = updated
         anchorKey = key(row)
         focusedKey = key(row)
         pendingTarget = false
     }
+    onClosed: {
+        pendingWorkspaceRequest = null
+        sync.closeConflictReview()
+    }
+    onWorkspaceChanged: Qt.callLater(selectPendingTarget)
+    onDetailChanged: Qt.callLater(selectPendingTarget)
+    onRowsChanged: Qt.callLater(selectPendingTarget)
 
     Connections {
         target: sync
@@ -172,7 +236,15 @@ Dialog {
             review.phoneDetail = false
             review.pendingTarget = false
             if (kind === "reopen") review.category = "open"
-            sync.loadWorkspace(review.category, {}, 0)
+            review.requestWorkspace(review.category, {})
+        }
+        function onChanged() {
+            if (!review.visible || sync.busy || !review.pendingWorkspaceRequest) return
+            const request = review.pendingWorkspaceRequest
+            review.pendingWorkspaceRequest = null
+            Qt.callLater(() => {
+                if (review.visible) review.requestWorkspace(request.status, request.target)
+            })
         }
     }
 
@@ -198,6 +270,12 @@ Dialog {
                 enabled: !sync.busy
                 onClicked: review.category === "open" ? review.openHistory() : review.openConflicts()
             }
+            GlyphButton {
+                glyph: "refresh"
+                hint: "Refresh conflict details"
+                enabled: !sync.busy
+                onClicked: review.refresh()
+            }
             AppButton { text: "Close"; onClicked: review.close() }
         }
         RowLayout {
@@ -213,7 +291,7 @@ Dialog {
                 text: "Resolution"
                 checked: review.tab === "resolution"
                 enabled: review.selectedRows.length > 0
-                onClicked: review.tab = "resolution"
+                onClicked: review.startResolution(null)
                 Layout.preferredWidth: 140
             }
             Item { Layout.fillWidth: true }
@@ -252,11 +330,13 @@ Dialog {
             spacing: 0
             ListView {
                 id: conflictList
+                objectName: "conflictList"
                 visible: !review.compact || !review.phoneDetail
                 Layout.fillWidth: !review.showingDetails
                 Layout.preferredWidth: review.showingDetails ? Math.min(preferences.listWidth, parent.width * 0.45) : -1
                 Layout.fillHeight: true
                 Layout.minimumWidth: review.showingDetails ? 180 : 0
+                enabled: !sync.busy
                 clip: true
                 model: review.listRows
                 boundsBehavior: Flickable.StopAtBounds
@@ -275,6 +355,7 @@ Dialog {
                     id: listEntry
                     required property var modelData
                     required property int index
+                    objectName: modelData.heading ? "conflictDeck-" + modelData.deckId : "conflictRecord-" + modelData.row.id
                     width: ListView.view.width - 14
                     height: modelData.heading ? 48 : rowContent.implicitHeight + 20
                     Rectangle {
@@ -317,7 +398,7 @@ Dialog {
                             Label {
                                 visible: !listEntry.modelData.heading
                                 Layout.fillWidth: true
-                                text: listEntry.modelData.heading ? "" : (listEntry.modelData.row.deleted ? "Deletion and edit" : "Competing changes")
+                                text: listEntry.modelData.heading ? "" : listEntry.modelData.row.decidedAt ? "Resolved  " + review.ui.dateTime(listEntry.modelData.row.decidedAt) : (listEntry.modelData.row.deleted ? "Deletion and edit" : "Competing changes")
                                     + "  " + String(listEntry.modelData.row.createdAt || "")
                                 color: Theme.inkMuted
                                 font.pixelSize: 12
@@ -346,14 +427,19 @@ Dialog {
                         }
                     }
                     TapHandler {
+                        id: rowTap
+                        property bool longHandled: false
                         acceptedButtons: Qt.LeftButton
+                        onPressedChanged: if (pressed) longHandled = false
                         onTapped: (point, button) => {
+                            if (longHandled) return
                             conflictList.currentIndex = listEntry.index
                             conflictList.forceActiveFocus()
                             if (listEntry.modelData.heading) review.toggleDeck(listEntry.modelData.deckId)
-                            else review.select(listEntry.modelData.row, Qt.application.keyboardModifiers)
+                            else review.select(listEntry.modelData.row, rowTap.point.modifiers)
                         }
                         onLongPressed: {
+                            longHandled = true
                             if (!listEntry.modelData.heading) review.select(listEntry.modelData.row, Qt.ControlModifier)
                         }
                     }
@@ -414,8 +500,25 @@ Dialog {
                         onClicked: review.selectedKeys = review.rows.filter(row => row.batchId === review.detail.batchId).map(review.key)
                     }
                 }
+                ScrollView {
+                    id: decisionScroll
+                    visible: review.category === "resolved" && !!review.detail.decision
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(135,decisionText.implicitHeight)
+                    contentWidth: availableWidth
+                    clip: true
+                    Label {
+                        id: decisionText
+                        width: Math.max(1,decisionScroll.availableWidth-14)
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: review.describeDecision()
+                        color: Theme.ink
+                    }
+                }
                 SyncConflictComparison {
                     id: comparison
+                    objectName: "conflictComparison"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 0
@@ -424,6 +527,11 @@ Dialog {
                     compact: review.compact
                     selections: review.comparisonSelections
                     inspected: review.comparisonInspected
+                    onShowAllChanged: review.synchronizeComparison(comparison)
+                    onShowAncestorChanged: review.synchronizeComparison(comparison)
+                    onRawMarkdownChanged: review.synchronizeComparison(comparison)
+                    onShowUnchangedChanged: review.synchronizeComparison(comparison)
+                    onSelectionChanged: review.synchronizeComparison(comparison)
                 }
             }
         }
@@ -442,6 +550,8 @@ Dialog {
                 }
             }
             SyncConflictComparison {
+                id: resolutionComparison
+                objectName: "resolutionComparison"
                 visible: review.comparisonVisible && review.hasDetail
                 Layout.fillWidth: true
                 Layout.preferredHeight: review.comparisonVisible ? Math.max(160, parent.height * 0.42) : 0
@@ -451,8 +561,14 @@ Dialog {
                 compact: review.compact
                 selections: review.comparisonSelections
                 inspected: review.comparisonInspected
+                onShowAllChanged: review.synchronizeComparison(resolutionComparison)
+                onShowAncestorChanged: review.synchronizeComparison(resolutionComparison)
+                onRawMarkdownChanged: review.synchronizeComparison(resolutionComparison)
+                onShowUnchangedChanged: review.synchronizeComparison(resolutionComparison)
+                onSelectionChanged: review.synchronizeComparison(resolutionComparison)
             }
             ResolutionPane {
+                objectName: "conflictResolutionPane"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0

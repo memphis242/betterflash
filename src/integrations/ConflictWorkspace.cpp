@@ -54,6 +54,7 @@ void SyncController::clearWorkspaceRequest()
     m_workspaceRequest.clear();
     m_workspacePages.clear();
     m_workspaceKind.clear();
+    m_submittedDrafts.clear();
 }
 
 void SyncController::loadWorkspace(const QString &status,const QVariantMap &target,const int offset)
@@ -82,7 +83,7 @@ void SyncController::previewHistory(const QVariantMap &target,const QVariantMap 
 void SyncController::submitWorkspace(const QString &kind,const qint64 cursor,const QVariantList &items)
 {
     if (m_busy) return;
-    if ((kind!="resolve"&&kind!="reopen")||items.isEmpty()||cursor<0||cursor!=number(m_workspace.value("cursor"))) {
+    if ((kind!="resolve"&&kind!="reopen")||items.isEmpty()||items.size()>100||cursor<0||cursor!=number(m_workspace.value("cursor"))) {
         m_workspaceError="Refresh the conflicts and review your selection before confirming.";
         emit changed();
         return;
@@ -92,6 +93,21 @@ void SyncController::submitWorkspace(const QString &kind,const qint64 cursor,con
         m_workspaceError="The resolution exceeds the sync batch size. Select fewer conflicts or shorten the drafted text.";
         emit changed();
         return;
+    }
+    if (kind=="resolve") {
+        for (const QVariant &entry:items) {
+            const QVariantMap item=entry.toMap();
+            if (!validTarget(item)) {
+                m_workspaceError="A selected record has an invalid identifier. Refresh the list.";
+                m_submittedDrafts.clear();
+                emit changed();
+                return;
+            }
+            const QString key=item.value("entity").toString()+"/"+item.value("id").toString();
+            const QString path=draftPath(key);
+            if (!path.isEmpty() && QFileInfo::exists(path) && !readDraft(key).isEmpty())
+                m_submittedDrafts.append(path);
+        }
     }
     m_workspaceKind=kind;
     m_workspaceError.clear();
@@ -107,6 +123,9 @@ void SyncController::receiveWorkspace(const QVariantMap &page)
     };
     const qint64 cursor=number(page.value("cursor")),total=number(page.value("total")),offset=number(page.value("offset"));
     const QVariantList rows=page.value("rows").toList();
+    if (offset<0 || offset>model::maxCollectionRecords) {
+        reject("The server returned an invalid page offset.");return;
+    }
     const qint64 end=offset+rows.size();
     if (cursor<0||total<0||total>model::maxCollectionRecords||offset!=number(m_workspaceRequest.value("offset"))
         ||page.value("status")!=m_workspaceRequest.value("status")||page.value("rows").metaType().id()!=QMetaType::QVariantList
@@ -115,9 +134,44 @@ void SyncController::receiveWorkspace(const QVariantMap &page)
         reject("The server returned inconsistent conflict pagination.");return;
     }
     if (offset==0) {
-        m_workspacePages=page;
-        m_workspacePages.insert("deviceId",m_batch.value("deviceId"));
-        m_workspacePages.insert("collectionId",m_collectionId);
+        const QVariantMap requested=m_workspaceRequest.value("target").toMap();
+        const QVariantMap detail=page.value("detail").toMap();
+        if (requested.isEmpty()!=detail.isEmpty() || requested.value("entity")!=detail.value("entity")
+            || requested.value("id")!=detail.value("id")
+            || (requested.contains("seq") && number(requested.value("seq"))!=number(detail.value("seq")))) {
+            reject("The selected conflict no longer matches the request.");return;
+        }
+        if (!m_workspaceRequest.contains("detailOffset")) {
+            m_workspacePages=page;
+            m_workspacePages.insert("deviceId",m_batch.value("deviceId"));
+            m_workspacePages.insert("collectionId",m_collectionId);
+        } else {
+            QVariantMap prior=m_workspacePages.take("detail").toMap();
+            if (cursor!=number(m_workspacePages.value("cursor")) || total!=number(m_workspacePages.value("total"))
+                || prior.value("revision")!=detail.value("revision") || targetFields(prior)!=targetFields(detail)) {
+                reject("The competing versions changed while loading.");return;
+            }
+            for (const QString &key:{QStringLiteral("versions"),QStringLiteral("copies")}) {
+                QVariantList parts=prior.take(key).toList();
+                parts.append(detail.value(key).toList());
+                prior.insert(key,parts);
+            }
+            m_workspacePages.insert("detail",prior);
+        }
+        if (page.contains("nextDetailOffset")) {
+            const qint64 next=number(page.value("nextDetailOffset"));
+            const qint64 previous=m_workspaceRequest.value("detailOffset").toLongLong();
+            if (next<=previous || next>model::maxCollectionRecords || requested.isEmpty()
+                || next-previous!=detail.value("versions").toList().size()+detail.value("copies").toList().size()) {
+                reject("The server returned an invalid version page.");return;
+            }
+            m_workspaceRequest.insert("detailOffset",next);
+            m_phase=Phase::Uploading;
+            postBatch();
+            return;
+        }
+        m_workspacePages.remove("nextDetailOffset");
+        m_workspaceRequest.remove("detailOffset");
     } else if (cursor!=number(m_workspacePages.value("cursor"))||total!=number(m_workspacePages.value("total"))) {
         reject("Conflicts changed while loading the list.");return;
     }
@@ -141,6 +195,20 @@ void SyncController::receiveWorkspace(const QVariantMap &page)
         return;
     }
     const QVariantMap detail=m_workspacePages.value("detail").toMap();
+    QSet<QString> records;
+    bool found=detail.isEmpty();
+    const QVariantList allRows=m_workspacePages.value("rows").toList();
+    for (const QVariant &entry:allRows) {
+        const QVariantMap row=entry.toMap();
+        const QString key=row.value("entity").toString()+"/"+row.value("id").toString()
+            +(page.value("status")=="resolved" ? "/"+row.value("seq").toString() : QString());
+        if (records.contains(key) || row.value("revision").toString().size()!=64) {
+            reject("The conflict list contains a duplicate or invalid revision.");return;
+        }
+        records.insert(key);
+        if (targetFields(row)==targetFields(detail) && row.value("revision")==detail.value("revision")) found=true;
+    }
+    if (!found) {reject("The conflict detail does not match the list.");return;}
     if (!detail.isEmpty()) {
         const QVariantList versions=detail.value("versions").toList();
         if (!validTarget(detail)||versions.isEmpty()) {reject("The selected conflict has no valid versions.");return;}
@@ -204,10 +272,12 @@ bool SyncController::saveDraft(const QString &key,const QVariantMap &draft)
 {
     const QString path=draftPath(key);
     if (path.isEmpty()) return draftFailure("Open the collection's conflict browser before saving a draft.");
+    if (m_submittedDrafts.contains(path)) return draftFailure("Wait for the current resolution to finish before changing its draft.");
     if (draft.isEmpty()) {
         QFile file(path);
         if (file.exists()&&!file.remove()) return draftFailure("Cannot remove draft "+path+": "+file.errorString());
     } else {
+        if (QFileInfo::exists(path) && readDraft(key).isEmpty()) return false;
         const auto bytes=QJsonDocument::fromVariant(QVariantMap{{"key",key},{"draft",draft}}).toJson(QJsonDocument::Compact);
         if (bytes.size()>maxDraftBytes) return draftFailure("Draft exceeds 16 MiB. Shorten the text before leaving this resolution.");
         if (QFileInfo(draftDirectory()).isSymLink() || !QDir().mkpath(draftDirectory())
@@ -225,6 +295,7 @@ bool SyncController::saveDraft(const QString &key,const QVariantMap &draft)
 
 bool SyncController::restartDrafts()
 {
+    if (!m_submittedDrafts.isEmpty()) return draftFailure("Wait for the current resolution to finish before resetting drafts.");
     const QString path=draftDirectory();
     if (path.isEmpty()) return draftFailure("Open a collection before restarting its resolution session.");
     const QDir dir(path);

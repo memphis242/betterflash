@@ -184,6 +184,17 @@ bool validateEventImpl(const QVariantMap &event, QString &detail)
         && (type != QStringLiteral("variant.upsert") || payload.value("reset").metaType().id() != QMetaType::Bool)) {
         detail="Reset intent must be a boolean on a variant upsert."; return false;
     }
+    if (type == QStringLiteral("conflict.reopen")) {
+        const QString entity=payload.value("entity").toString();
+        if (payload.size()!=4 || (entity!="card" && entity!="deck")
+            || !model::validUuid(payload.value("id").toString())
+            || !model::validUuid(payload.value("batchId").toString())
+            || QJsonValue::fromVariant(payload.value("resolutionSeq")).toInteger(-1)<=0) {
+            detail="A reopened conflict requires a record, decision sequence and batch identifier.";
+            return false;
+        }
+        return true;
+    }
     if (type == QStringLiteral("history.apply")) return historyChanges(payload, detail);
     if (type==QStringLiteral("deck.upsert")) {
         const auto record=model::deckFromMap(object(payload,"deck"));
