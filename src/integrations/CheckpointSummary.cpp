@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QThread>
 #include <QUrl>
+#include <algorithm>
 #include <expected>
 #include <utility>
 
@@ -112,6 +113,7 @@ void CheckpointSummary::clear() {
     m_nextBatch = 0;
     m_calls = 0;
     m_round = 0;
+    m_skipped = 0;
     emit changed();
 }
 
@@ -221,7 +223,7 @@ void CheckpointSummary::startNextBatch(quint64 generation) {
         ? QStringLiteral("Summarizing changes: %1 of %2 parts.").arg(m_nextBatch).arg(m_batches.size())
         : QStringLiteral("Combining annotations: %1 of %2 parts (pass %3).")
             .arg(m_nextBatch).arg(m_batches.size()).arg(m_round);
-    m_job = m_summarizer->complete(payload, this,
+    m_job = m_summarizer->complete(payload, m_contentScope, this,
         [this, generation](std::expected<QString, struct ProviderError> result) {
             if (generation != m_generation || !m_busy) return;
             m_job = 0;
@@ -247,7 +249,9 @@ void CheckpointSummary::startNextBatch(quint64 generation) {
                 m_summary = m_results.first();
                 m_error.clear(); m_errorDetail.clear();
                 m_busy = false;
-                m_status = QStringLiteral("Summary generated from all checkpoint changes.");
+                m_status = m_skipped == 0 ? QStringLiteral("Summary generated from all checkpoint changes.")
+                    : QStringLiteral("Summary generated without %1 local only %2, which the remote model did not receive.")
+                        .arg(m_skipped).arg(m_skipped == 1 ? QStringLiteral("change") : QStringLiteral("changes"));
                 m_batches.clear();
                 m_results.clear();
                 m_scope = {};
@@ -263,7 +267,69 @@ void CheckpointSummary::startNextBatch(quint64 generation) {
     emit changed();
 }
 
-void CheckpointSummary::generate(const QVariantMap &preview, const QString &deckName) {
+bool CheckpointSummary::withholdLocalOnly(QJsonArray &cardChanges, QJsonArray &metadataChanges, const QString &deckId) {
+    Q_ASSERT(m_summarizer);
+    const LocalOnlyIndex marks = m_summarizer->localOnlyIndex();
+    const auto sides = [](const QJsonValue &change) {
+        return QList<QJsonObject>{change.toObject().value(QStringLiteral("before")).toObject(),
+                                  change.toObject().value(QStringLiteral("after")).toObject()};
+    };
+    const auto recorded = [&sides](const QJsonValue &change) {
+        const QList<QJsonObject> records = sides(change);
+        return std::any_of(records.cbegin(), records.cend(), [](const QJsonObject &record) {
+            return record.value(QStringLiteral("localOnly")).toBool();
+        });
+    };
+    // A checkpoint can hold decks and cards that are no longer saved. Any mark
+    // in it makes the inherited protection of such records uncertain.
+    const bool historicalMarks = marks.anyMarked()
+        || std::any_of(cardChanges.cbegin(), cardChanges.cend(), recorded)
+        || std::any_of(metadataChanges.cbegin(), metadataChanges.cend(), recorded);
+    QStringList cardIds;
+    QStringList deckIds{deckId};
+    const auto withheldDeck = [&](const QString &id) {
+        return !id.isEmpty() && (marks.restrictsDeck(id) || (!marks.knowsDeck(id) && historicalMarks));
+    };
+    const auto filter = [&](const QJsonArray &changes, const bool cards) {
+        QJsonArray kept;
+        for (const QJsonValue &change : changes) {
+            const QString id = change.toObject().value(QStringLiteral("id")).toString();
+            bool withheld = recorded(change);
+            withheld = withheld || (cards ? marks.knowsCard(id) && marks.restrictsCard(id) : withheldDeck(id));
+            QStringList decks;
+            for (const QJsonObject &record : sides(change)) {
+                const QString related = record.value(cards ? QStringLiteral("deckId") : QStringLiteral("parentId")).toString();
+                withheld = withheld || withheldDeck(related);
+                if (marks.knowsDeck(related)) decks.append(related);
+            }
+            if (withheld) continue;
+            kept.append(change);
+            deckIds.append(decks);
+            if (cards && marks.knowsCard(id)) cardIds.append(id);
+            if (!cards && marks.knowsDeck(id)) deckIds.append(id);
+        }
+        return kept;
+    };
+    if (m_summarizer->remote()) {
+        const qsizetype total = cardChanges.size() + metadataChanges.size();
+        const bool deckWithheld = marks.restrictsDeck(deckId);
+        const QJsonArray keptCards = filter(cardChanges, true);
+        const QJsonArray keptDecks = filter(metadataChanges, false);
+        m_skipped = static_cast<int>(total - keptCards.size() - keptDecks.size());
+        if (deckWithheld || (m_skipped > 0 && m_skipped == total)) {
+            fail(betterflash::localonly::errorCode(),
+                 deckWithheld ? QStringLiteral("This deck is marked local only, so its changes were not sent to the remote language model. ") + betterflash::localonly::modelAction()
+                              : QStringLiteral("Every change is marked local only, so nothing was sent to the remote language model. ") + betterflash::localonly::modelAction());
+            return false;
+        }
+        cardChanges = keptCards;
+        metadataChanges = keptDecks;
+    }
+    m_contentScope = ContentScope::of(cardIds, deckIds);
+    return true;
+}
+
+void CheckpointSummary::generate(const QVariantMap &preview, const QString &deckName, const QString &deckId) {
     Q_ASSERT(QThread::currentThread() == thread());
     clear();
     if (m_summarizer) m_summarizer->beginDiagnosticOperation(this);
@@ -280,14 +346,14 @@ void CheckpointSummary::generate(const QVariantMap &preview, const QString &deck
              QStringLiteral("The complete checkpoint changes are unavailable. Refresh the preview and try again."));
         return;
     }
-    const QJsonArray cardChanges = cardsValue.toArray();
-    const QJsonArray metadataChanges = deckChanges(source);
-    const int added = source.value(QStringLiteral("added")).toInt(-1);
-    const int modified = source.value(QStringLiteral("modified")).toInt(-1);
-    const int deleted = source.value(QStringLiteral("deleted")).toInt(-1);
+    QJsonArray cardChanges = cardsValue.toArray();
+    QJsonArray metadataChanges = deckChanges(source);
+    int added = source.value(QStringLiteral("added")).toInt(-1);
+    int modified = source.value(QStringLiteral("modified")).toInt(-1);
+    int deleted = source.value(QStringLiteral("deleted")).toInt(-1);
     const QJsonValue metadataCount = source.value(QStringLiteral("deckChangeCount"));
     const QJsonValue legacyMetadataCount = source.value(QStringLiteral("deckChanges"));
-    const int expectedMetadataCount = metadataCount.isDouble() ? metadataCount.toInt(-1)
+    int expectedMetadataCount = metadataCount.isDouble() ? metadataCount.toInt(-1)
         : legacyMetadataCount.isDouble() ? legacyMetadataCount.toInt(-1)
         : static_cast<int>(metadataChanges.size());
     if (added < 0 || modified < 0 || deleted < 0 || expectedMetadataCount < 0
@@ -296,6 +362,18 @@ void CheckpointSummary::generate(const QVariantMap &preview, const QString &deck
         fail(QStringLiteral("CHECKPOINT_SUMMARY_CHANGES"),
              QStringLiteral("The change list does not match its counts. Refresh the checkpoint preview before generating a summary."));
         return;
+    }
+    if (!withholdLocalOnly(cardChanges, metadataChanges, deckId)) return;
+    if (m_skipped > 0) {
+        const auto count = [&cardChanges](const QString &type) {
+            return static_cast<int>(std::count_if(cardChanges.cbegin(), cardChanges.cend(), [&type](const QJsonValue &change) {
+                return change.toObject().value(QStringLiteral("type")).toString() == type;
+            }));
+        };
+        added = count(QStringLiteral("added"));
+        modified = count(QStringLiteral("modified"));
+        deleted = count(QStringLiteral("deleted"));
+        expectedMetadataCount = static_cast<int>(metadataChanges.size());
     }
     m_scope = QJsonObject{
         {QStringLiteral("deck"), deckName},

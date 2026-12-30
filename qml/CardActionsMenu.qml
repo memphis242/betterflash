@@ -48,6 +48,18 @@ AppMenu {
             menu.ui.openMoveCard(menu.cardId)
         }
     }
+    AppMenuItem { glyph: "this-device"
+        objectName: "cardLocalOnly"
+        readonly property bool marked: !!menu.card && !!menu.card.localOnly
+        text: marked ? "Remove local only mark" : "Mark local only"
+        enabled: menu.cardAvailable && !app.busy
+        hint: marked
+            ? (menu.ui.deckById(menu.card.deckId || "").localOnlyEffective
+                ? "Remove this card's own mark. Its deck is local only, so the card stays local only."
+                : "Allow remote models and services to receive this card again.")
+            : "Keep this card away from remote models, embeddings, web search, and cloud speech."
+        onTriggered: app.setCardLocalOnly(menu.cardId, !marked)
+    }
     AppMenuSeparator {}
     AppMenuItem { glyph: "cards"
         text: "Generate similar card"

@@ -18,8 +18,8 @@ static_assert(responseLimit > 0 && maximumResults > 0);
 const QString endpoint = QStringLiteral("https://api.tavily.com/search");
 }
 
-WebSearch::WebSearch(ApiKeyRegistry *registry, QObject *parent)
-    : QObject(parent), m_registry(registry), m_credentials(registry->binding(QStringLiteral("web-search"), this)),
+WebSearch::WebSearch(const AppController *app, ApiKeyRegistry *registry, QObject *parent)
+    : QObject(parent), m_app(app), m_registry(registry), m_credentials(registry->binding(QStringLiteral("web-search"), this)),
       m_enabled(m_settings.value(QStringLiteral("webSearch/enabled"), false).toBool()) {
     Q_ASSERT(registry && m_credentials);
     m_credentials->setEndpoint(endpoint);
@@ -85,12 +85,12 @@ void WebSearch::testConnection() {
         emit changed();
         return;
     }
-    if (!m_testSearch) m_testSearch = new WebSearch(m_registry, this);
+    if (!m_testSearch) m_testSearch = new WebSearch(m_app, m_registry, this);
     m_testInput = QStringLiteral("What is the capital of France?");
     m_testBusy = true;
     m_testStatus = QStringLiteral("Testing Tavily connection...");
     emit changed();
-    m_testSearch->startSearch(m_testInput, this,
+    m_testSearch->startSearch(m_testInput, ContentScope::withoutCollection(), this,
         [this](std::expected<QVariantList, struct ProviderError> result) {
             m_testBusy = false;
             if (result) {
@@ -131,16 +131,21 @@ void WebSearch::testConnection() {
         }, false);
 }
 
-void WebSearch::search(const QString &query, QObject *context, Completion callback) {
-    startSearch(query, context, std::move(callback), true);
+void WebSearch::search(const QString &query, const ContentScope &scope, QObject *context, Completion callback) {
+    startSearch(query, scope, context, std::move(callback), true);
 }
 
-void WebSearch::startSearch(const QString &query, QObject *context, Completion callback, const bool requireEnabled) {
+void WebSearch::startSearch(const QString &query, const ContentScope &scope, QObject *context, Completion callback, const bool requireEnabled) {
     Q_ASSERT(context && callback && !m_reply);
     if (!context || !callback || m_reply) return;
     if ((requireEnabled && !m_enabled) || !hasApiKey()) {
         callback(std::unexpected(ProviderError{QStringLiteral("WEB_SEARCH_CONFIG"),
             QStringLiteral("Web search is disabled or its Tavily API key is unavailable. Enable web search and add a key in Settings, or run the check without web search.")}));
+        return;
+    }
+    if (LocalOnlyIndex(m_app).restricts(scope)) {
+        callback(std::unexpected(ProviderError{betterflash::localonly::errorCode(),
+            QStringLiteral("This content is marked local only, so no web search was made. Continue without web search, or remove the local only mark from the card or its deck.")}));
         return;
     }
     if (query.trimmed().isEmpty() || query.size() > 400) {

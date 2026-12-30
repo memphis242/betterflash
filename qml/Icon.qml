@@ -329,6 +329,10 @@ Canvas {
             c.lineTo(12, 9)
             c.lineTo(7, 14)
             break
+        case "this-device":
+            roundedRect(3, 3, 12, 9, 1.4)
+            c.moveTo(1, 15); c.lineTo(17, 15)
+            break
         case "robot":
             roundedRect(3, 5, 12, 10, 2)
             c.moveTo(10, 2); c.arc(9, 2, 1, 0, Math.PI * 2)

@@ -95,6 +95,8 @@ ApplicationWindow {
     property string editingCardId: ""
     property string editorDestinationDeckId: ""
     property var generatedCardDraft: null
+    // The unsaved draft derives from local only content, so the new card keeps the mark.
+    property bool editorDraftLocalOnly: false
     property bool editingGeneratedCard: false
     property bool refinementPending: false
     property string generatedErrorOperation: "refinement"
@@ -789,7 +791,7 @@ ApplicationWindow {
         editorSaveRequestId = requestId
         editorSavePending = true
         const queued = app.saveCard(target, fields.deckId, fields.kind, fields.front, fields.back,
-                                   fields.tags, fields.points, requestId)
+                                   fields.tags, fields.points, requestId, !target && editorDraftLocalOnly)
         if (!queued && editorSaveRequestId === requestId)
             failEditorSave(app.lastError.code || "CARD_SAVE_QUEUE", app.lastError.message
                            || "Could not queue this save. Restart the application and try again.")
@@ -1901,6 +1903,7 @@ ApplicationWindow {
             window.editorSession += 1
             const c = generatedCardDraft || editingCard()
             editingGeneratedCard = !!generatedCardDraft
+            editorDraftLocalOnly = !!(generatedCardDraft && generatedCardDraft.localOnly)
             refinementPending = false
             refinementInstructions.text = ""
             localCardError = ""
@@ -2554,7 +2557,8 @@ ApplicationWindow {
                 enabled: !window.editorSavePending && !window.editorModelBusy && !media.busy && !app.busy
                 onCheckRequested: mode => {
                     const draft = window.currentCardDraft()
-                    window.openCardCheck(mode, draft.front, draft.back, draft.kind, false, window.editingCardId)
+                    window.openCardCheck(mode, draft.front, draft.back, draft.kind, false, window.editingCardId,
+                        {id: window.editingCardId, deckId: draft.deckId, localOnly: window.editorDraftLocalOnly})
                 }
             }
             Label {
@@ -3308,12 +3312,12 @@ ApplicationWindow {
     function dismissCheckFollowUp(cardId) {
         if (!app.busy) app.dismissCheckFollowUp(cardId)
     }
-    function openCardCheck(mode, front, back, kind, saved = false, cardId = "") {
+    function openCardCheck(mode, front, back, kind, saved = false, cardId = "", origin = {}) {
         if (deckChecker.busy || deckCheckDialog.visible || tagAssistantDialog.visible) return
         const draft = cardDialog.visible ? window.currentCardDraft() : ({})
         const key = cardId ? "card:" + cardId
             : cardDialog.visible && draft.front === front && draft.back === back && draft.kind === kind ? window.editorCheckKey : ""
-        cardCheckDialog.openFor(mode, front, back, kind, saved, cardId, key)
+        cardCheckDialog.openFor(mode, front, back, kind, saved, cardId, key, origin)
     }
     Sheet {
         id: resetDialog
@@ -3503,6 +3507,7 @@ ApplicationWindow {
             if (!cardDialog.visible || !window.editingGeneratedCard || !window.refinementPending)
                 return
             const draft = cardGenerator.draft
+            window.editorDraftLocalOnly = window.editorDraftLocalOnly || !!draft.localOnly
             editorSource.text = draft.front + (draft.back ? "\n\n---\n\n" + draft.back : "")
             cardPoints.value = draft.pointCount || 1
             cardKind.currentIndex = draft.kind === "cloze" ? 1 : 0

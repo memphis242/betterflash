@@ -1262,7 +1262,7 @@ private slots:
         const QString backup = m_temporary.filePath(QStringLiteral("numbered-cloze-backup.json"));
         source.exportCollection(backup); QVERIFY(waitIdle(source));
         QFile file(backup); QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().value("version").toInt(), 7);
+        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().value("version").toInt(), 8);
         AppController restored(m_temporary.filePath(QStringLiteral("numbered-cloze-restored")));
         QVERIFY(waitIdle(restored)); restored.importCollection(backup); QVERIFY(waitIdle(restored));
         QCOMPARE(restored.cards().size(), 1);
@@ -1594,6 +1594,25 @@ private slots:
         QVERIFY(!sync.autoSync());
         QCOMPARE(outboxCount(app.storagePath()),0);
         QCOMPARE(readSnapshot(app.storagePath(),id).front,QStringLiteral("Remote"));
+    }
+    void aConflictDoesNotDelayARemoteLocalOnlyMark() {
+        AppController local(m_temporary.filePath("mark-conflict-local")),remote(m_temporary.filePath("mark-conflict-remote"));
+        QVERIFY(waitIdle(local)); QVERIFY(waitIdle(remote));
+        const QString deck=create(local,"Shared");
+        QVERIFY(local.saveCard({},deck,"basic","Original","Answer",{},1)); QVERIFY(waitIdle(local));
+        const QString id=local.cards().first().toMap().value("id").toString();
+        QVERIFY(exchange(local)); QVERIFY(exchange(remote));
+        remote.setCardLocalOnly(id,true); QVERIFY(waitIdle(remote));
+        QVERIFY(remote.saveCard(id,deck,"basic","Remote","Answer",{},1)); QVERIFY(waitIdle(remote));
+        QVERIFY(local.saveCard(id,deck,"basic","Local","Answer",{},1)); QVERIFY(waitIdle(local));
+        QVERIFY(exchange(remote)); QVERIFY(exchange(local));
+        const QVariantMap held=local.cards().first().toMap();
+        QVERIFY(held.value("syncConflict").toBool());
+        QCOMPARE(held.value("front").toString(),QStringLiteral("Local"));
+        QVERIFY(held.value("localOnlyEffective").toBool());
+        QVERIFY(acceptServerOrder(remote)); QVERIFY(exchange(remote)); QVERIFY(exchange(local));
+        QVERIFY(local.cards().first().toMap().value("localOnlyEffective").toBool());
+        QVERIFY(remote.cards().first().toMap().value("localOnlyEffective").toBool());
     }
     void concurrentCardContentPreservesLocalProposals() {
         AppController desktop(m_temporary.filePath(QStringLiteral("content-conflict-desktop")));

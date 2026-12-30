@@ -70,6 +70,7 @@ Dialog {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
+            LocalOnlyBadge { record: preview.card }
             AppButton {
                 text: "Ask AI"
                 glyph: "robot"

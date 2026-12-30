@@ -133,7 +133,8 @@ void CardChecker::fail(const QString &code, const QString &message, const QStrin
     emit changed();
 }
 void CardChecker::check(const QString &mode, const QString &front, const QString &back, const QString &kind,
-                        const bool allowWebSearch, const QString &cardId, const QVariantMap &expectedSavedCard) {
+                        const bool allowWebSearch, const QString &cardId, const QVariantMap &expectedSavedCard,
+                        const QVariantMap &draft) {
     if (m_busy) return;
     clear(); m_mode = mode;
     m_provider->beginDiagnosticOperation(this, m_cachePolicyContext ? m_cachePolicyContext.data() : this, !m_cachePolicyContext.isNull());
@@ -146,7 +147,21 @@ void CardChecker::check(const QString &mode, const QString &front, const QString
     if (front.size() + back.size() > 32000) {
         fail(QStringLiteral("CARD_CHECK_SIZE"), QStringLiteral("The card is too long to check."), QStringLiteral("Shorten the card to at most 32000 characters and try again."), QStringLiteral("The two sides contain %1 characters.").arg(front.size() + back.size())); return;
     }
-    m_searchEnabled = allowWebSearch && m_search->enabled();
+    QStringList cardIds;
+    QStringList deckIds;
+    for (const QString &id : {cardId, draft.value(QStringLiteral("id")).toString()}) if (!id.isEmpty()) cardIds.append(id);
+    for (const QVariantMap &origin : {expectedSavedCard, draft}) {
+        const QString id = origin.value(QStringLiteral("deckId")).toString();
+        if (!id.isEmpty()) deckIds.append(id);
+    }
+    m_scope = ContentScope::of(cardIds, deckIds).withLocalOnly(draft.value(QStringLiteral("localOnly")).toBool());
+    // Checked before the follow-up mark is cleared, so a refused check changes nothing.
+    if (const auto restriction = m_provider->contentRestriction(m_scope)) {
+        fail(restriction->code, betterflash::localonly::modelMessage(), betterflash::localonly::modelAction(), restriction->detail); return;
+    }
+    const bool searchRequested = allowWebSearch && m_search->enabled();
+    m_webSearchWithheld = searchRequested && m_provider->localOnlyIndex().restricts(m_scope);
+    m_searchEnabled = searchRequested && !m_webSearchWithheld;
     if (m_searchEnabled && !m_search->hasApiKey()) {
         fail(QStringLiteral("WEB_SEARCH_KEY"), QStringLiteral("Web search is enabled but no Tavily API key is available."), QStringLiteral("Add a Tavily key in Settings, or disable web search to check using the model's knowledge.")); return;
     }
@@ -273,7 +288,7 @@ void CardChecker::requestTurn() {
     if (!m_searchEnabled || local || m_formatting)
         payload.insert(QStringLiteral("response_format"), QJsonObject{{QStringLiteral("type"), QStringLiteral("json_object")}});
     const quint64 generation = m_generation;
-    m_job = m_provider->completeMessage(payload, this, [this, generation](std::expected<QJsonObject, struct ProviderError> result) {
+    m_job = m_provider->completeMessage(payload, m_scope, this, [this, generation](std::expected<QJsonObject, struct ProviderError> result) {
         if (generation != m_generation || !m_busy) return;
         m_job = 0;
         if (!result) {
@@ -474,7 +489,7 @@ void CardChecker::search(const QString &query, const QJsonObject &assistant, con
     emit changed();
     if (!m_busy || generation != m_generation) return;
     m_provider->acceptModelResponse(this);
-    m_search->search(query, this, [this, generation, assistant, toolId](std::expected<QVariantList, struct ProviderError> response) {
+    m_search->search(query, m_scope, this, [this, generation, assistant, toolId](std::expected<QVariantList, struct ProviderError> response) {
         if (generation != m_generation || !m_busy) return;
         if (!response) {
             fail(response.error().code, QStringLiteral("The web search for this card check failed."), response.error().message + QStringLiteral(" Retry without web search to use the model's knowledge."),

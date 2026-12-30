@@ -461,10 +461,9 @@ without this field preserves a stored baseline only for the same attached
 audio asset; it never marks changed text as confirmed. An explicit empty
 object clears the baselines, leaving attached recordings unverified.
 
-New collection backups use version 7 for short-interval schedules and deck
-checkpoints, including historical image and narration assets. Narration text
-baselines remain included. The application still imports version 2, 3, 4, 5, and 6
-backups. Provider credentials
+New collection backups use version 8 for [local only marks](local-only.md),
+short-interval schedules, and deck checkpoints, including historical image and narration assets. Narration text
+baselines remain included. The application still imports versions 2 through 7. Provider credentials
 remain excluded from every backup version.
 
 Checkpoint history is local to a collection and travels in portable backups;
@@ -670,7 +669,7 @@ from collection backups and sync events.
 Protocol 5 requires `[cloze1:answer]` markers. Upgrade the server and every synced
 client together. Clients check the protocol and `numbered-cloze-markers`
 capability before transferring events or media; unsupported servers produce an
-actionable upgrade error. Portable exports use version 7. Older backup containers
+actionable upgrade error. Portable exports use version 8. Older backup containers
 can still be imported when their card contents use supported syntax. Older cloze
 markers are not supported. See [cloze markers](cloze-markers.md) for syntax and
 escaping.

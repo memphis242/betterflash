@@ -1,4 +1,5 @@
 #pragma once
+#include "contentscope.h"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -50,6 +51,7 @@ public:
     explicit AppController(const QString &storageDir, QObject *parent = nullptr);
     ~AppController() override;
 
+    const LocalOnlyIndex &localOnlyIndex() const { return m_localOnlyIndex; }
     QVariantList decks() const { return m_decks; }
     QVariantList collectionIssues() const { return m_collectionIssues; }
     bool collectionLoaded() const { return m_collectionLoaded; }
@@ -88,6 +90,8 @@ public:
     Q_INVOKABLE void setSelectedDeckId(const QString &id);
     Q_INVOKABLE void createDeck(const QString &name, const QString &description = {}, const QString &parentId = {});
     Q_INVOKABLE void updateDeck(const QString &id, const QString &name, const QString &description = {}, const QString &parentId = {});
+    Q_INVOKABLE void setDeckLocalOnly(const QString &id, bool localOnly);
+    Q_INVOKABLE void setCardLocalOnly(const QString &id, bool localOnly);
     Q_INVOKABLE bool setDeckTagVocabulary(const QString &deckId, const QStringList &tags, const QString &requestId, const QStringList &expectedVocabulary);
     Q_INVOKABLE bool applySuggestedTags(const QVariantList &proposals, const QString &requestId, const QString &deckId, const QStringList &expectedVocabulary);
     Q_INVOKABLE bool moveDeck(const QString &id, const QString &parentId = {});
@@ -99,9 +103,10 @@ public:
     Q_INVOKABLE bool deleteDeckCheckpoint(const QString &deckId, const QString &checkpointId, const QString &requestId);
     Q_INVOKABLE bool restoreDeckCheckpoint(const QString &deckId, const QString &checkpointId,
                                           const QString &expectedToken, const QString &requestId);
+    // localOnly marks a new card. An existing card keeps its saved mark.
     Q_INVOKABLE bool saveCard(const QString &id, const QString &deckId, const QString &kind,
                               const QString &front, const QString &back, const QString &tags,
-                              int pointCount = 1, const QString &requestId = {});
+                              int pointCount = 1, const QString &requestId = {}, bool localOnly = false);
     Q_INVOKABLE QString clozePlainText(const QString &source) const;
     Q_INVOKABLE bool hasClozeMarkers(const QString &source) const;
     Q_INVOKABLE bool clozeSelectionOverlaps(const QString &source, int start, int end) const;
@@ -221,6 +226,7 @@ private:
     QString m_reviewCursorVariantId;
     QVariantList m_decks,m_cards,m_history,m_reviewSessions,m_pendingCards,m_reviewCards;
     QVariantList m_collectionIssues;
+    LocalOnlyIndex m_localOnlyIndex{};
     bool m_collectionLoaded = false;
     QVariantMap m_syncNotices;
     QVariantMap m_currentCard,m_lastError,m_pendingGradeCorrection;

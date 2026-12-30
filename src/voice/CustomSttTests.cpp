@@ -996,7 +996,7 @@ void CustomSttTests::finishCurrent(const quint64 generation, const quint64 worke
     entry->correctionStatus = QStringLiteral("Running");
     persist();
     const quint64 correctionGeneration = ++m_correctionGeneration;
-    m_correctionJob = m_corrector->correct(boundedTranscript, this,
+    m_correctionJob = m_corrector->correct(boundedTranscript, ContentScope::withoutCollection(), this,
         [this, generation, correctionGeneration, id](std::expected<QString, struct ProviderError> result) {
             if (!m_busy || generation != m_generation || correctionGeneration != m_correctionGeneration
                 || m_current < 0 || m_current >= m_queue.size() || m_queue.at(m_current) != id) return;

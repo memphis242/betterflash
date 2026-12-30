@@ -205,7 +205,7 @@ Dialog {
         }
         Label {
             text: (tagAssistant.status || "Ready.") + "\n" + tagAssistant.completed + " of " + tagAssistant.total
-                + " cards processed. Model: " + (ai.provider === "local" ? ai.localModelLabel : ai.model)
+                + " cards processed" + (tagAssistant.skipped > 0 ? ", " + tagAssistant.skipped + " local only skipped" : "") + ". Model: " + (ai.provider === "local" ? ai.localModelLabel : ai.model)
             textFormat: Text.PlainText
             color: Theme.ink
             font.pixelSize: 15

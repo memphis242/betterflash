@@ -472,12 +472,12 @@ Dialog {
                         Layout.preferredWidth: Math.min(implicitWidth, bodyScroll.availableWidth)
                         Layout.fillWidth: dialog.narrow
                         enabled: !dialog.loading && !dialog.submitting
-                        onClicked: checkpointSummary.busy ? checkpointSummary.cancel() : checkpointSummary.generate(dialog.preview, dialog.deckName)
+                        onClicked: checkpointSummary.busy ? checkpointSummary.cancel() : checkpointSummary.generate(dialog.preview, dialog.deckName, dialog.deckId)
                     }
                     Label { text: ai.provider === "local" ? "Using " + ai.localModelLabel + " on this device" : "Changes will be sent to " + ai.endpoint; color: Theme.inkMuted; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 }
                 Label {
-                    visible: checkpointSummary.busy
+                    visible: checkpointSummary.busy || checkpointSummary.skipped > 0
                     text: checkpointSummary.status
                     color: Theme.inkMuted
                     font.pixelSize: 12

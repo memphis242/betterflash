@@ -1,5 +1,8 @@
 # Library card search
 
+Cards and decks marked [local only](local-only.md) are never sent to a remote
+model or service.
+
 The Cards pane offers three scopes: the selected deck only, the selected deck
 and all of its subdecks, or the entire collection. The default for a selected
 deck is that deck plus its subdecks. With no selected deck, the scope is the

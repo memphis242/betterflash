@@ -195,6 +195,8 @@ Summarizer::~Summarizer() {
     m_localDownload.cancel();
     m_inferencePool.waitForDone();
     m_cachePool.waitForDone();
+    // The member contexts emit destroyed() after the containers their handlers use are gone.
+    for (QObject *const context : std::as_const(m_cacheContexts)) (void)disconnect(context, nullptr, this, nullptr);
 }
 QString Summarizer::resolvedProfile() const {
     return m_profile == QStringLiteral("automatic") ? LocalLanguageModel::automaticProfile() : m_profile;
@@ -248,9 +250,16 @@ void Summarizer::setAcceleration(const QString &acceleration) {
         : QStringLiteral("Device is checked when the model runs");
     emit configurationChanged(); emit localChanged();
 }
-quint64 Summarizer::complete(const QJsonObject &payload, QObject *context, Completion callback) {
+std::optional<struct ProviderError> Summarizer::contentRestriction(const ContentScope &scope) const {
+    if (!remote() || !localOnlyIndex().restricts(scope)) return std::nullopt;
+    return ProviderError{betterflash::localonly::errorCode(),
+        betterflash::localonly::modelMessage() + QLatin1Char(' ') + betterflash::localonly::modelAction(),
+        QStringLiteral("Selected provider: remote (%1). Referenced cards: %2. Referenced decks: %3. No request was sent.")
+            .arg(m_model).arg(scope.cardIds().size()).arg(scope.deckIds().size())};
+}
+quint64 Summarizer::complete(const QJsonObject &payload, const ContentScope &scope, QObject *context, Completion callback) {
     Q_ASSERT(context && callback && QThread::currentThread() == thread());
-    return completeMessage(payload, context, [this, guardedContext = QPointer<QObject>(context), callback = std::move(callback)](std::expected<QJsonObject, struct ProviderError> result) {
+    return completeMessage(payload, scope, context, [this, guardedContext = QPointer<QObject>(context), callback = std::move(callback)](std::expected<QJsonObject, struct ProviderError> result) {
         if (!result) {
             callback(std::unexpected(result.error())); return;
         }
@@ -542,12 +551,12 @@ void Summarizer::storeCachedResponse(const QByteArray &key, const QJsonObject &m
     });
     watcher->setFuture(QtConcurrent::run(&m_cachePool, [cache, key, message] { return cache->store(key, message); }));
 }
-quint64 Summarizer::completeMessage(const QJsonObject &payload, QObject *context, MessageCompletion callback) {
+quint64 Summarizer::completeMessage(const QJsonObject &payload, const ContentScope &scope, QObject *context, MessageCompletion callback) {
     Q_ASSERT(context && callback && QThread::currentThread() == thread());
     const quint64 id = ++m_jobSequence;
     auto job = std::make_shared<struct CompletionJob>();
     if (!m_diagnosticJournals.contains(context)) beginDiagnosticOperation(context);
-    job->payload = payload; job->context = context; job->callback = std::move(callback);
+    job->payload = payload; job->scope = scope; job->context = context; job->callback = std::move(callback);
     job->journal = m_diagnosticJournals.value(context); job->id = id;
     if (m_responseCache && job->journal && !job->journal->disableCache) {
         Q_ASSERT(job->journal->cacheStats);
@@ -573,6 +582,9 @@ void Summarizer::startCompletion(quint64 id) {
     QJsonObject requestPayload = job->payload;
     std::optional<QNetworkRequest> request;
     if (!local) {
+        // Marks are read here, on every attempt, so a mark added while the
+        // request was queued or its cache entry was read still applies.
+        if (const auto restriction = contentRestriction(job->scope)) { finishCompletion(id, std::unexpected(*restriction)); return; }
         const auto configured = configuredRequest();
         if (!configured) { finishCompletion(id, std::unexpected(configured.error())); return; }
         request = *configured;
@@ -950,7 +962,7 @@ void Summarizer::testModel() {
     if (groqReasoningModel)
         payload.insert(QStringLiteral("reasoning_effort"), QStringLiteral("low"));
     beginDiagnosticOperation(&m_testContext);
-    m_testJob = complete(payload, &m_testContext, [this](std::expected<QString, struct ProviderError> result) {
+    m_testJob = complete(payload, ContentScope::withoutCollection(), &m_testContext, [this](std::expected<QString, struct ProviderError> result) {
         m_testJob = 0; m_testBusy = false;
         if (!result) {
             m_testStatus.clear(); m_testError = result.error().code + QStringLiteral(": ") + result.error().message;
@@ -1080,6 +1092,7 @@ void Summarizer::summarizeRemaining() {
     m_errorDetail.clear();
     m_summary.clear();
     m_pendingCount = 0;
+    m_skippedCount = 0;
     summarizePending(m_app->pendingCards(), QString(), QStringLiteral("the review queue"));
 }
 
@@ -1091,6 +1104,7 @@ void Summarizer::summarizeDeck(const QString &deckId) {
     m_errorDetail.clear();
     m_summary.clear();
     m_pendingCount = 0;
+    m_skippedCount = 0;
 
     QHash<QString, QString> names;
     QHash<QString, QString> parents;
@@ -1154,17 +1168,32 @@ void Summarizer::summarizeDeck(const QString &deckId) {
             }
             if (due > now) continue;
             const QString question = betterflash::model::question(*parsedCard, key);
-            pending.append(QVariantMap{{QStringLiteral("deckName"), names.value(cardDeckId)},
+            pending.append(QVariantMap{{QStringLiteral("id"), parsedCard->id}, {QStringLiteral("deckName"), names.value(cardDeckId)},
                 {QStringLiteral("question"), question}});
         }
     }
     summarizePending(pending, requestedId, names.value(requestedId));
 }
 
-void Summarizer::summarizePending(const QVariantList &pending, const QString &scopeDeckId,
+void Summarizer::summarizePending(const QVariantList &queued, const QString &scopeDeckId,
                                   const QString &scopeName) {
     Q_ASSERT(!m_busy);
-    m_pendingCount = static_cast<int>(pending.size());
+    m_pendingCount = static_cast<int>(queued.size());
+    QVariantList pending;
+    QStringList cardIds;
+    const LocalOnlyIndex marks = localOnlyIndex();
+    for (const QVariant &entry : queued) {
+        const QString id = entry.toMap().value(QStringLiteral("id")).toString();
+        if (remote() && marks.restrictsCard(id)) continue;
+        pending.append(entry); cardIds.append(id);
+    }
+    m_skippedCount = static_cast<int>(queued.size() - pending.size());
+    if (pending.isEmpty() && m_skippedCount > 0) {
+        fail(betterflash::localonly::errorCode(),
+            QStringLiteral("Every card in this summary is marked local only, so nothing was sent to the remote language model. ")
+                + betterflash::localonly::modelAction());
+        return;
+    }
     if (pending.isEmpty()) {
         fail(QStringLiteral("LLM_QUEUE_EMPTY"), scopeDeckId.isEmpty()
             ? QStringLiteral("Start a review with due cards before generating a summary.")
@@ -1200,13 +1229,14 @@ void Summarizer::summarizePending(const QVariantList &pending, const QString &sc
     const QJsonObject payload{{QStringLiteral("model"), m_model}, {QStringLiteral("temperature"), 0.2},
         {QStringLiteral("max_tokens"), 600}, {QStringLiteral("messages"), messages}};
     m_busy = true;
+    m_summaryScope = ContentScope::of(cardIds, scopeDeckId.isEmpty() ? QStringList{} : QStringList{scopeDeckId});
     m_status = prompts.size() == pending.size()
         ? QStringLiteral("Summarizing %1 remaining items in %2.").arg(pending.size())
             .arg(scopeName.isEmpty() ? QStringLiteral("the review queue") : scopeName)
         : QStringLiteral("Summarizing the first %1 of %2 remaining items in %3.").arg(prompts.size()).arg(pending.size())
             .arg(scopeName.isEmpty() ? QStringLiteral("the review queue") : scopeName);
     beginDiagnosticOperation(&m_summaryContext, this);
-    m_summaryJob = complete(payload, &m_summaryContext, [this](std::expected<QString, struct ProviderError> result) {
+    m_summaryJob = complete(payload, m_summaryScope, &m_summaryContext, [this](std::expected<QString, struct ProviderError> result) {
         m_summaryJob = 0;
         if (!result) { fail(result.error().code, result.error().message, result.error().detail); return; }
         if (result->isEmpty() || result->size() > 32000) {
@@ -1217,7 +1247,8 @@ void Summarizer::summarizePending(const QVariantList &pending, const QString &sc
         acceptModelResponse(&m_summaryContext);
         m_summary = *result;
         m_busy = false;
-        m_status = QStringLiteral("Summary generated for %1 remaining items.").arg(m_pendingCount);
+        m_status = QStringLiteral("Summary generated for %1 remaining items.").arg(m_pendingCount - m_skippedCount)
+            + (m_skippedCount > 0 ? QLatin1Char(' ') + betterflash::localonly::skippedMessage(m_skippedCount) : QString());
         emit changed();
     });
     emit changed();

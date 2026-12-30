@@ -1,5 +1,8 @@
 # Ask AI about a card
 
+Cards and decks marked [local only](local-only.md) are never sent to a remote
+model or service.
+
 **Ask AI** is available in a saved card's actions menu, preview, and detail
 view. It opens the card detail modal with a chat pane on the right. The divider
 can be dragged, or focused and adjusted with the left and right arrow keys.

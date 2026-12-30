@@ -1,5 +1,8 @@
 # Voice Control
 
+Cards and decks marked [local only](local-only.md) are never sent to a remote
+model or service.
+
 Speech recognition and reading are local by default. Settings > Voice Control keeps
 provider fields on the page and exposes a separate **Test model** action for
 recognition and reading. A single model box contains the location selector,

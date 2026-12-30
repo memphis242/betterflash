@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QSet>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -18,6 +19,7 @@ class DeckChecker final : public QObject {
     Q_PROPERTY(QString deckName READ deckName NOTIFY changed)
     Q_PROPERTY(int total READ total NOTIFY changed)
     Q_PROPERTY(int completed READ completed NOTIFY changed)
+    Q_PROPERTY(int skipped READ skipped NOTIFY changed)
     Q_PROPERTY(QVariantList results READ results NOTIFY changed)
     Q_PROPERTY(QVariantMap errorInfo READ errorInfo NOTIFY changed)
 public:
@@ -29,6 +31,8 @@ public:
     QString deckName() const { return m_deckName; }
     int total() const { return int(m_cards.size()); }
     int completed() const { return m_completed; }
+    // Local only cards left out because the selected model is remote.
+    int skipped() const { return int(m_skipped.size()); }
     QVariantList results() const { return m_results; }
     QVariantMap errorInfo() const { return m_errorInfo; }
     Q_INVOKABLE void start(const QString &deckId, const QString &mode);
@@ -59,6 +63,7 @@ private:
     QString m_mode{};
     QString m_deckName{};
     QVariantList m_cards{};
+    QSet<QString> m_skipped{};
     QVariantList m_results{};
     QVariantMap m_errorInfo{};
     QHash<QString, QVariantMap> m_currentCards{};

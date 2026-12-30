@@ -124,6 +124,8 @@ private:
         QVariantList literal;
         QVariantList fuzzy;
         QVariantList semantic;
+        // Local only cards that a remote embedding service does not receive.
+        qsizetype textOnly = 0;
         QVariantList results;
         bool active = false;
         bool busy = false;

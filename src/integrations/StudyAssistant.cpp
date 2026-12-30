@@ -294,7 +294,7 @@ void StudyAssistant::requestHelp(const QString &cardId, const QString &variantId
         payload.insert(QStringLiteral("reasoning_effort"), QStringLiteral("low"));
     const quint64 generation = ++m_generation;
     m_busy = true;
-    m_job = m_summarizer->complete(payload, this,
+    m_job = m_summarizer->complete(payload, ContentScope::of({parsedCard->id}, {parsedCard->deckId}), this,
         [this, generation](std::expected<QString, struct ProviderError> response) {
             if (generation != m_generation || !m_busy) return;
             m_job = 0;

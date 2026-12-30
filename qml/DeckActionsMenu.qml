@@ -61,6 +61,18 @@ AppMenu {
         enabled: menu.deckAvailable && !app.busy
         onTriggered: { menu.beforeAction(); menu.ui.openDeckEditor(menu.deckId) }
     }
+    AppMenuItem { glyph: "this-device"
+        objectName: "deckLocalOnly"
+        readonly property bool marked: !!menu.deck && !!menu.deck.localOnly
+        text: marked ? "Remove local only mark" : "Mark local only"
+        enabled: menu.deckAvailable && !app.busy
+        hint: marked
+            ? (menu.ui.deckById(menu.deck.parentId || "").localOnlyEffective
+                ? "Remove this deck's own mark. A parent deck is local only, so this deck stays local only."
+                : "Allow remote models and services to receive this deck again. Cards and subdecks with their own mark keep it.")
+            : "Keep this deck, its subdecks, and their cards away from remote models, embeddings, web search, and cloud speech."
+        onTriggered: app.setDeckLocalOnly(menu.deckId, !marked)
+    }
     AppMenuSeparator {}
     AppMenuItem { glyph: "review-flip"
         text: "Start review"

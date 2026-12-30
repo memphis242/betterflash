@@ -232,8 +232,8 @@ int main(int argc, char **argv) {
     SearchController librarySearch(&app, &ai, dataDirectory, nullptr, &apiKeys);
     Atomicizer atomic(&app, &ai);
     CardGenerator cardGenerator(&app, &ai);
-    WebSearch webSearch(&apiKeys);
-    WebSearch chatWebSearch(&apiKeys);
+    WebSearch webSearch(&app, &apiKeys);
+    WebSearch chatWebSearch(&app, &apiKeys);
     QObject::connect(&webSearch, &WebSearch::changed, &chatWebSearch,
                      [&webSearch, &chatWebSearch] { chatWebSearch.setEnabled(webSearch.enabled()); });
     CardChat cardChat(&app, &ai, &chatWebSearch, dataDirectory);
@@ -251,6 +251,20 @@ int main(int argc, char **argv) {
     });
     CardNarration narration(&app, &voice, dataDirectory, &application);
     voice.attachLanguageModel(&ai);
+    voice.attachCollection(&app);
+    QObject::connect(&app, &AppController::decksSnapshotChanged, &voice, &VoiceController::refreshContentPolicy);
+    QObject::connect(&app, &AppController::cardsSnapshotChanged, &voice, &VoiceController::refreshContentPolicy);
+    // Registered before the handlers that speak or listen for the new card.
+    const auto currentCardScope = [&app] {
+        const QVariantMap card = app.currentCard();
+        return app.reviewing() && !card.isEmpty()
+            ? ContentScope::of({card.value(QStringLiteral("cardId"), card.value(QStringLiteral("id"))).toString()},
+                               {card.value(QStringLiteral("deckId")).toString()})
+            : ContentScope::withoutCollection();
+    };
+    const auto refreshCaptureScope = [&voice, currentCardScope] { voice.setCaptureScope(currentCardScope()); };
+    QObject::connect(&app, &AppController::currentCardChanged, &voice, refreshCaptureScope);
+    QObject::connect(&app, &AppController::reviewingChanged, &voice, refreshCaptureScope);
     ActionHistory actionHistory(&app);
     actionHistory.watchProperties(&app, QStringLiteral("Change review order"), {"reviewOrder"});
     actionHistory.watchProperties(&ai, QStringLiteral("Change language model settings"),
@@ -335,7 +349,7 @@ int main(int argc, char **argv) {
                 voice.reportNarrationError(QStringLiteral("The saved narration could not be opened. Open this card's narration editor and record this side again."));
             return;
         }
-        voice.speak(MarkdownView::spokenText(markdown));
+        voice.speak(MarkdownView::spokenText(markdown), ContentScope::of({cardId}));
     };
     const auto speakQuestion = [&] {
         if (voice.enabled() && app.reviewing() && !app.paused() && !app.startupReviewActive()) {
@@ -368,7 +382,8 @@ int main(int argc, char **argv) {
     QObject::connect(&ai, &Summarizer::changed, &application, [&] {
         if (!voiceSummaryPending || ai.busy()) return;
         voiceSummaryPending = false;
-        if (voice.enabled() && !app.startupReviewActive()) voice.speak(ai.summary().isEmpty() ? ai.error() : MarkdownView::spokenText(ai.summary()));
+        if (voice.enabled() && !app.startupReviewActive()) voice.speak(ai.summary().isEmpty() ? ai.error() : MarkdownView::spokenText(ai.summary()),
+            ai.summary().isEmpty() ? ContentScope::withoutCollection() : ai.summaryScope());
     });
     QObject::connect(&voice, &VoiceController::readyChanged, &application, [&] {
         if (voice.ready() && !app.startupReviewActive()) {
@@ -395,12 +410,12 @@ int main(int argc, char **argv) {
             voice.speak(betterflash::model::gradeLabel(card.value(QStringLiteral("sessionGrade")).toInt())
                 + (app.queueCount() == 0
                     ? QStringLiteral(" selected. All cards are reviewed. Say end review to finish, or previous card to revisit a result.")
-                    : QStringLiteral(" selected. Say next card to continue.")));
+                    : QStringLiteral(" selected. Say next card to continue.")), ContentScope::withoutCollection());
         }
     });
     QObject::connect(&app, &AppController::pendingGradeCorrectionChanged, &application, [&] {
         if (voice.enabled() && !app.startupReviewActive() && !app.pendingGradeCorrection().isEmpty())
-            voice.speak(QStringLiteral("Change the earlier rating? Say confirm rating to change it, or keep rating to cancel. The original review time will be kept."));
+            voice.speak(QStringLiteral("Change the earlier rating? Say confirm rating to change it, or keep rating to cancel. The original review time will be kept."), ContentScope::withoutCollection());
     });
     QObject::connect(&app, &AppController::answerRevealedChanged, &application, [&] {
         if (voice.enabled() && !app.startupReviewActive() && app.answerRevealed() && !app.reviewingCompletedCard()) {
@@ -424,12 +439,15 @@ int main(int argc, char **argv) {
         }
         if (voice.enabled() && !app.startupReviewActive() && !app.reviewing() && app.sessionTotal() > 0)
             voice.speak(QStringLiteral("Review ended. %1 of %2 items reviewed. Say start review to begin again.")
-                .arg(app.reviewedCount()).arg(app.sessionTotal()));
+                .arg(app.reviewedCount()).arg(app.sessionTotal()), ContentScope::withoutCollection());
     });
     QObject::connect(&app, &AppController::lastErrorChanged, &application, [&] {
         if (voice.enabled() && !app.startupReviewActive() && !app.lastError().isEmpty()
             && !app.lastError().value(QStringLiteral("code")).toString().startsWith(QStringLiteral("STARTUP_REVIEW_")))
-            voice.speak(app.lastError().value(QStringLiteral("message")).toString());
+            // An error message can quote saved content of unknown origin.
+            voice.speak(voice.maySpeak(ContentScope::unattributed()) ? app.lastError().value(QStringLiteral("message")).toString()
+                            : QStringLiteral("An error occurred. The message is on the screen."),
+                        voice.maySpeak(ContentScope::unattributed()) ? ContentScope::unattributed() : ContentScope::withoutCollection());
     });
     QObject::connect(&voice, &VoiceController::answerRecognized, &application, [&](const QString &answer) {
         if (app.startupReviewActive() || !app.reviewing() || app.paused() || !app.pendingGradeCorrection().isEmpty()) return;
@@ -468,7 +486,7 @@ int main(int argc, char **argv) {
             if (!app.pendingGradeCorrection().isEmpty()
                 && command != QStringLiteral("confirm_rating") && command != QStringLiteral("cancel_rating")
                 && command != QStringLiteral("stop")) {
-                voice.speak(QStringLiteral("Say confirm rating to change the rating, or keep rating to cancel."));
+                voice.speak(QStringLiteral("Say confirm rating to change the rating, or keep rating to cancel."), ContentScope::withoutCollection());
                 return;
             }
             switch (commandKinds.value(command, VoiceCommand::Unknown)) {
@@ -482,7 +500,7 @@ int main(int argc, char **argv) {
                         if (deck.value(QStringLiteral("name")).toString().compare(name, Qt::CaseInsensitive) == 0)
                             deckId = deck.value(QStringLiteral("id")).toString();
                     }
-                    if (deckId.isEmpty()) { voice.speak(QStringLiteral("That deck was not found. Say start review to review the selected deck.")); return; }
+                    if (deckId.isEmpty()) { voice.speak(QStringLiteral("That deck was not found. Say start review to review the selected deck."), ContentScope::withoutCollection()); return; }
                 }
                 app.startReview(deckId);
                 break;
@@ -505,17 +523,17 @@ int main(int argc, char **argv) {
             case VoiceCommand::Defer: app.deferCard(); break;
             case VoiceCommand::Postpone: app.postponeDays(argument.toInt()); break;
             case VoiceCommand::Pause:
-                app.pauseReview(); voice.speak(QStringLiteral("Review paused. Say resume to continue.")); break;
+                app.pauseReview(); voice.speak(QStringLiteral("Review paused. Say resume to continue."), ContentScope::withoutCollection()); break;
             case VoiceCommand::Resume: app.resumeReview(); break;
             case VoiceCommand::Summarize:
-                if (ai.busy()) { voice.speak(QStringLiteral("A summary is being generated.")); return; }
+                if (ai.busy()) { voice.speak(QStringLiteral("A summary is being generated."), ContentScope::withoutCollection()); return; }
                 voiceSummaryPending = true;
                 ai.summarizeRemaining();
                 break;
             case VoiceCommand::Stop: {
                 const bool active = app.reviewing();
                 app.stopReview();
-                if (!active) voice.speak(QStringLiteral("No review is active. Say start review to begin."));
+                if (!active) voice.speak(QStringLiteral("No review is active. Say start review to begin."), ContentScope::withoutCollection());
                 break;
             }
             case VoiceCommand::Unknown: break;

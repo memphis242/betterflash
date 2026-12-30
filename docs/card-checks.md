@@ -1,5 +1,8 @@
 # Card correctness and completeness checks
 
+Cards and decks marked [local only](local-only.md) are never sent to a remote
+model or service.
+
 The new card, edit card, generated draft, and Atomicize candidate editors offer
 **Check correctness** and **Check completeness** before saving. Each action
 checks a snapshot of the current unsaved front and back, using the configured

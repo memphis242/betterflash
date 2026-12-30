@@ -15,6 +15,8 @@ Dialog {
     property bool savedCard: false
     property string checkedCardId: ""
     property string resultContextKey: ""
+    // Where unsaved text came from: id, deckId, and localOnly.
+    property var draftOrigin: ({})
     signal reportAvailable(string key, string mode, string front, string back, string kind, var report)
     onReportChanged: {
         if (visible && report.verdict)
@@ -41,7 +43,7 @@ Dialog {
         border.color: Theme.rule
     }
     Overlay.modal: Rectangle { color: Theme.scrim }
-    function openFor(mode, front, back, kind, saved = false, cardId = "", contextKey = "") {
+    function openFor(mode, front, back, kind, saved = false, cardId = "", contextKey = "", origin = {}) {
         cardChecker.clear()
         checkMode = mode
         checkedFront = front
@@ -50,6 +52,7 @@ Dialog {
         savedCard = saved
         checkedCardId = cardId
         resultContextKey = contextKey
+        draftOrigin = origin
         open()
         runCheck()
     }
@@ -64,7 +67,7 @@ Dialog {
         modelLabel = ai.provider === "local" ? ai.localModelLabel : ai.model
         searchAllowed = allowSearch && webSearch.enabled
         resultScroll.contentItem.contentY = 0
-        cardChecker.check(checkMode, checkedFront, checkedBack, checkedKind, allowSearch, checkedCardId, saved)
+        cardChecker.check(checkMode, checkedFront, checkedBack, checkedKind, allowSearch, checkedCardId, saved, draftOrigin)
     }
     onClosed: cardChecker.clear()
     header: Item {
@@ -119,6 +122,8 @@ Dialog {
                             + ((dialog.report.sources || []).length === 0 ? " No usable source snippets were available to the model." : "")
                             + (dialog.report.evidenceTruncated ? " Source snippets were shortened to fit the model's context." : "")
                         : "No web search was performed. This result uses the model's intrinsic knowledge.")
+                    : cardChecker.webSearchWithheld
+                        ? "Web search is not used for local only content. Uses the model's intrinsic knowledge."
                     : dialog.searchAllowed
                         ? "Web search allowed through Tavily (up to 3 searches)."
                         : webSearch.enabled

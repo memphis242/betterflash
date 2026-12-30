@@ -82,6 +82,7 @@ ColumnLayout {
                         assessment: panel.weakness
                         visible: !!panel.weakness.assessed
                     }
+                    LocalOnlyBadge { record: app.currentCard }
                 }
                 AppButton {
                     visible: panel.showStudyActions

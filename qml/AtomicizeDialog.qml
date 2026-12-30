@@ -739,7 +739,8 @@ Dialog {
             onCheckRequested: mode => {
                 dialog.updateDraft()
                 const card = dialog.currentDraft
-                dialog.ui.openCardCheck(mode, card.front || "", card.back || "", app.hasClozeMarkers(card.front || "") ? "cloze" : "basic")
+                dialog.ui.openCardCheck(mode, card.front || "", card.back || "", app.hasClozeMarkers(card.front || "") ? "cloze" : "basic",
+                    false, "", {id: atomic.sourceCard.id || "", deckId: card.deckId || ""})
             }
         }
         RowLayout {

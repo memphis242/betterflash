@@ -18,6 +18,7 @@ struct Snapshot {
     QSet<QString> decksWithoutVocabulary{};
     QSet<QString> cardsWithoutCreatedAt{};
     QSet<QString> cardsWithoutModifiedAt{};
+    QSet<QString> recordsWithoutLocalOnly{};
 };
 
 std::expected<struct Snapshot, QString> validateSnapshot(const QVariantMap &value);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/contentscope.h"
 #include <QPointer>
 #include <QVariantMap>
 #include <QObject>
@@ -61,6 +62,8 @@ private:
     void receiveVerification(const QString &response, quint64 generation, bool comparison);
     [[nodiscard]] bool sourceStillCurrent() const;
     void clearVerification();
+    // The source, destination, and draft decks behind the current request.
+    [[nodiscard]] ContentScope requestScope(const QVariantMap &draft) const;
 
     QPointer<AppController> m_app{};
     QPointer<Summarizer> m_summarizer{};

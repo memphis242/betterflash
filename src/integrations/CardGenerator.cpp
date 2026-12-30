@@ -600,7 +600,7 @@ void CardGenerator::requestCompletion(const QString &instructions, const bool re
                               {QStringLiteral("messages"), messages(system, user)}};
     m_busy = true;
     m_error.clear(); m_errorDetail.clear();
-    m_job = m_summarizer->complete(payload, this,
+    m_job = m_summarizer->complete(payload, requestScope(m_requestDraft), this,
         [this, generation](std::expected<QString, struct ProviderError> response) {
             if (generation != m_generation || !m_busy) return;
             m_job = 0;
@@ -736,11 +736,23 @@ void CardGenerator::receiveContent(const QString &response, quint64 generation)
     acceptedDraft.insert(QStringLiteral("back"), back);
     acceptedDraft.insert(QStringLiteral("pointCount"), static_cast<int>(points));
     acceptedDraft.insert(QStringLiteral("kind"), candidate.kind);
+    // The mark follows content derived from a marked source, even into an unmarked deck.
+    acceptedDraft.insert(QStringLiteral("localOnly"), m_draft.value(QStringLiteral("localOnly")).toBool()
+        || LocalOnlyIndex(m_app).restricts(requestScope(m_requestDraft)));
     m_draft = std::move(acceptedDraft);
     m_error.clear(); m_errorDetail.clear();
     m_busy = false;
     emit changed();
     emit generated();
+}
+
+ContentScope CardGenerator::requestScope(const QVariantMap &draft) const
+{
+    QStringList cardIds;
+    QStringList deckIds{draft.value(QStringLiteral("deckId")).toString()};
+    if (m_deckGeneration) deckIds.append(m_generationDeckId);
+    else cardIds.append(m_source.value(QStringLiteral("id")).toString());
+    return ContentScope::of(cardIds, deckIds).withLocalOnly(m_draft.value(QStringLiteral("localOnly")).toBool());
 }
 
 void CardGenerator::clearVerification()
@@ -882,7 +894,7 @@ void CardGenerator::requestVerification(const QString &system, const QJsonObject
                                    : RemoteOutputTokens},
                               {QStringLiteral("response_format"), QJsonObject{{QStringLiteral("type"), QStringLiteral("json_object")}}},
                               {QStringLiteral("messages"), messages(system, user)}};
-    m_job = m_summarizer->complete(payload, this,
+    m_job = m_summarizer->complete(payload, requestScope(m_verificationDraft), this,
         [this, generation, comparison](std::expected<QString, struct ProviderError> response) {
             if (generation != m_generation || !m_busy || !m_verifying) return;
             m_job = 0;

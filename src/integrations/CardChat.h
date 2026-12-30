@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/contentscope.h"
 #include <QObject>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -68,6 +69,8 @@ private:
     void finish(const QString &answer);
     void startTurn();
     void requestTurn();
+    // The chat's card plus every saved card its answers and evidence draw on.
+    [[nodiscard]] ContentScope turnScope() const;
     void receiveTurn(const QJsonObject &message);
     void correctToolCall(const QJsonObject &assistant, const QString &toolId, const QString &problem, bool preserveNativeCall,
                          const QString &providerDetail = {});
@@ -108,4 +111,5 @@ private:
     bool m_busy = false;
     bool m_dirty = false;
     bool m_searchEnabled = false;
+    bool m_webSearchWithheld = false;
 };

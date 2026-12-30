@@ -1,5 +1,8 @@
 # Language model setup
 
+Cards and decks marked [local only](local-only.md) are never sent to a remote
+model or service.
+
 The language model can run locally or through a remote endpoint. Select the
 location in **Settings > Language model**. Local profiles download on demand;
 see [local model support](local-models.md).

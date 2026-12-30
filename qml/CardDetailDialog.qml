@@ -295,6 +295,7 @@ Dialog {
                         spacing: 5
                         Label { text: detail.card.id ? "Card detail" : "Card unavailable"; font.pixelSize: 20; font.bold: true; color: Theme.ink; Layout.fillWidth: true; elide: Text.ElideRight; Layout.minimumWidth: 0 }
                         WeaknessBadge { assessment: detail.weaknessAssessment; visible: !!assessment.assessed && (assessment.tier === "watch" || assessment.tier === "fragile" || assessment.tier === "needs-study") }
+                        LocalOnlyBadge { record: detail.card }
                         Label {
                             Layout.fillWidth: true
                             text: detail.ui.deckById(detail.card.deckId || "").name || ""
@@ -365,6 +366,7 @@ Dialog {
                             onClicked: cardMenu.open()
                             CardActionsMenu {
                                 id: cardMenu
+                                objectName: "cardDetailActionsMenu"
                                 y: parent.height
                                 ui: detail.ui
                                 cardId: detail.cardId

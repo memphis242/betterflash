@@ -9,6 +9,7 @@
 #include <functional>
 
 class ApiKeyBinding;
+class AppController;
 class ApiKeyRegistry;
 class QNetworkReply;
 
@@ -24,7 +25,7 @@ class WebSearch final : public QObject {
     Q_PROPERTY(QString testErrorCode READ testErrorCode NOTIFY changed)
     Q_PROPERTY(QString testErrorDetail READ testErrorDetail NOTIFY changed)
 public:
-    explicit WebSearch(ApiKeyRegistry *registry, QObject *parent = nullptr);
+    WebSearch(const AppController *app, ApiKeyRegistry *registry, QObject *parent = nullptr);
     ~WebSearch() override;
     bool enabled() const { return m_enabled; }
     void setEnabled(bool enabled);
@@ -39,14 +40,16 @@ public:
     Q_INVOKABLE void testConnection();
     Q_INVOKABLE void cancelTest();
     using Completion = std::function<void(std::expected<QVariantList, struct ProviderError>)>;
-    void search(const QString &query, QObject *context, Completion callback);
+    // Local only content never leaves through a query, whichever model wrote it.
+    void search(const QString &query, const ContentScope &scope, QObject *context, Completion callback);
     void cancel();
 signals:
     void changed();
     void configurationChanged();
 private:
-    void startSearch(const QString &query, QObject *context, Completion callback, bool requireEnabled);
+    void startSearch(const QString &query, const ContentScope &scope, QObject *context, Completion callback, bool requireEnabled);
     void clearTestResult();
+    const AppController *const m_app;
     ApiKeyRegistry *const m_registry;
     WebSearch *m_testSearch = nullptr;
     bool m_testBusy = false;

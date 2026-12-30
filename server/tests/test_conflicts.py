@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import main
@@ -241,6 +241,107 @@ class ConflictTests(unittest.TestCase):
         self.assertEqual(resolved["copyId"], copy_deck["id"])
         self.assertEqual(resolved["earlier"], view["earlier"])
         self.assertEqual(self.sync([])["cursor"], 4)
+
+    def card(self, deck_id):
+        return {"id": str(uuid4()), "deckId": deck_id, "kind": "basic", "front": "Question", "back": "Answer",
+                "tags": "", "pointCount": 1, "createdAt": "2026-10-20T00:00:00Z",
+                "modifiedAt": "2026-10-20T00:00:00Z"}
+
+    def upsert_card(self, card, device=None):
+        variant = {"id": str(uuid5(UUID(card["id"]), "forward")), "cardId": card["id"], "key": "forward",
+                   "due": "2026-10-20T00:00:00Z", "reviewCount": 0, "stability": main.MIN_STABILITY_DAYS,
+                   "difficulty": 0.5, "graduated": False}
+        return self.event("card.upsert", {"card": card, "variants": [variant]}, device)
+
+    def resolve(self, choice, **extra):
+        cursor = self.sync([])["cursor"]
+        while True:
+            page = self.sync([], cursor)
+            if page["cursor"] == cursor:
+                break
+            cursor = page["cursor"]
+        view = self.review(cursor)["conflictReview"]
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        result = self.review(cursor, decision={**decision, "choice": choice, **extra})
+        return [wrapper["event"] for wrapper in result["events"]]
+
+    def published(self, events, entity):
+        return [event["payload"][entity] for event in events if event["type"] == entity + ".upsert"]
+
+    def concurrent_card_edit(self, deck_mark, card_marks):
+        deck = self.deck()
+        if deck_mark:
+            deck["localOnly"] = True
+        card = self.card(deck["id"])
+        base = self.sync([self.event("deck.upsert", {"deck": deck}), self.upsert_card(card)])["cursor"]
+        other = str(uuid4())
+        if card_marks:
+            self.sync([self.upsert_card(dict(card, localOnly=mark)) for mark in card_marks], base)
+        else:
+            self.sync([self.upsert_card(dict(card, front="First edit"))], base)
+        self.sync([self.upsert_card(dict(card, front="Second edit"), other)], base, other)
+        return deck, card
+
+    def test_recovery_copy_of_a_card_in_a_marked_deck_carries_its_own_mark(self):
+        for choice in ("earlier", "incoming"):
+            with self.subTest(choice=choice):
+                self.tearDown()
+                self.setUp()
+                _, card = self.concurrent_card_edit(True, [])
+                copies = self.published(self.resolve(choice), "card")
+                self.assertEqual(len(copies), 1)
+                self.assertNotEqual(copies[0]["id"], card["id"])
+                self.assertIs(copies[0].get("localOnly"), True)
+
+    def test_recovery_copy_follows_the_last_ordered_card_mark(self):
+        for marks, expected in (([True], True), ([True, False], False)):
+            with self.subTest(marks=marks):
+                self.tearDown()
+                self.setUp()
+                self.concurrent_card_edit(False, marks)
+                copy_of_card = self.published(self.resolve("incoming"), "card")[0]
+                self.assertIs(copy_of_card.get("localOnly", False), expected)
+
+    def test_missing_parent_recovery_keeps_inherited_protection(self):
+        for choice in ("use-incoming", "incoming"):
+            with self.subTest(choice=choice):
+                self.tearDown()
+                self.setUp()
+                deck = dict(self.deck(), localOnly=True)
+                card = self.card(deck["id"])
+                base = self.sync([self.event("deck.upsert", {"deck": deck}), self.upsert_card(card)])["cursor"]
+                self.sync([self.event("card.delete", {"id": card["id"]}),
+                           self.event("deck.delete", {"id": deck["id"]})], base)
+                other = str(uuid4())
+                self.sync([self.upsert_card(dict(card, front="Offline edit"), other)], base, other)
+                events = self.resolve(choice)
+                recovered = self.published(events, "card")[0]
+                self.assertNotEqual(recovered["deckId"], deck["id"])
+                self.assertIs(recovered.get("localOnly"), True)
+
+    def test_choosing_an_older_version_never_replays_its_unmark(self):
+        deck = self.deck()
+        card = self.card(deck["id"])
+        base = self.sync([self.event("deck.upsert", {"deck": deck}), self.upsert_card(card)])["cursor"]
+        self.sync([self.upsert_card(dict(card, front="Earlier", localOnly=False))], base)
+        other = str(uuid4())
+        self.sync([self.upsert_card(dict(card, front="Offline", localOnly=True), other)], base, other)
+        chosen = self.published(self.resolve("use-earlier"), "card")[0]
+        self.assertEqual(chosen["front"], "Earlier")
+        self.assertIs(chosen.get("localOnly"), True)
+
+    def test_restoring_a_deleted_marked_card_keeps_its_mark(self):
+        # Devices that applied the deletion have no saved mark left to preserve,
+        # so the restoring event has to carry it.
+        deck = self.deck()
+        card = self.card(deck["id"])
+        base = self.sync([self.event("deck.upsert", {"deck": deck}), self.upsert_card(card)])["cursor"]
+        self.sync([self.upsert_card(dict(card, localOnly=True)), self.event("card.delete", {"id": card["id"]})], base)
+        other = str(uuid4())
+        self.sync([self.upsert_card(dict(card, front="Offline edit"), other)], base, other)
+        restored = self.published(self.resolve("use-incoming"), "card")[0]
+        self.assertEqual(restored["id"], card["id"])
+        self.assertIs(restored.get("localOnly"), True)
 
     def test_keep_is_shared_without_rewriting_content_and_pages_are_bounded(self):
         decks = [self.deck(), self.deck()]

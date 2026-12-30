@@ -150,7 +150,7 @@ public:
     bool run()
     {
         const QString selectedCase=qEnvironmentVariable("BETTERFLASH_GUI_CASE");
-        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery"),"gui_case_supported",
+        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
                    QStringLiteral("BETTERFLASH_GUI_CASE=%1; use an empty value for the complete sweep or due-search for the focused case.").arg(selectedCase))) return finish();
         if (!check(m_window != nullptr, "window_created")) return finish();
         assert(m_window);
@@ -199,6 +199,53 @@ public:
             screenshot("recovery-editor");close("cardDialog");
             m_app.startReview(deck);check(waitUntil([this] {return !m_app.busy();}),"recovery_operation_completed");check(m_app.queueCount()==1,"recovery_healthy_review_available");
             m_app.stopReview();check(waitUntil([this] {return !m_app.busy();}),"recovery_operation_completed");
+            return finish();
+        }
+        if (selectedCase==QStringLiteral("local-only")) {
+            if (!check(m_app.cards().isEmpty(),"local_only_isolated_collection")) return finish();
+            const auto settle=[this] { check(waitUntil([this] {return !m_app.busy();})&&m_app.lastError().isEmpty(),"local_only_operation_completed"); };
+            const auto find=[](const QVariantList &records,const QString &field,const QString &value) {
+                for (const QVariant &entry:records) if (entry.toMap().value(field).toString()==value) return entry.toMap();
+                return QVariantMap{};
+            };
+            m_app.createDeck(QStringLiteral("Health"));settle();
+            const QString parent=find(m_app.decks(),"name","Health").value("id").toString();
+            m_app.createDeck(QStringLiteral("Records"),{},parent);settle();
+            m_app.createDeck(QStringLiteral("Geography"));settle();
+            const QString child=find(m_app.decks(),"name","Records").value("id").toString();
+            const QString open=find(m_app.decks(),"name","Geography").value("id").toString();
+            const auto add=[&](const QString &deck,const QString &front) {
+                check(m_app.saveCard({},deck,QStringLiteral("basic"),front,QStringLiteral("Answer"),{},1),"local_only_seed");settle();
+                return find(m_app.cards(),"front",front).value("id").toString();
+            };
+            const QString inherited=add(child,QStringLiteral("Which record is private?"));
+            const QString own=add(open,QStringLiteral("Where is my storage unit?"));
+            const QString plain=add(open,QStringLiteral("What is the capital of Peru?"));
+            const auto trigger=[&](const char *const menuName,const char *const itemName) {
+                QObject *const menu=require(menuName);
+                check(QMetaObject::invokeMethod(menu,"open"),"local_only_menu_opens");QTest::qWait(150);
+                screenshot(QStringLiteral("local-only-%1").arg(QString::fromLatin1(itemName)));
+                QObject *const action=visualObject(menu->property("contentItem").value<QQuickItem *>(),itemName);
+                if (!action) throw std::runtime_error("The local only menu item is unavailable.");
+                check(QMetaObject::invokeMethod(action,"triggered"),"local_only_menu_toggles");settle();
+                check(QMetaObject::invokeMethod(menu,"close"),"local_only_menu_closes");QTest::qWait(100);
+            };
+            const auto effective=[&](const QString &id) { return find(m_app.cards(),"id",id).value("localOnlyEffective").toBool(); };
+            resize(1320,860);m_window->setProperty("page",1);QTest::qWait(150);
+            const auto detail=[&](const QString &id) {
+                check(m_window->setProperty("selectedCardId",id),"local_only_card_selected");call("openSelectedDetail");QTest::qWait(300);
+            };
+            m_app.setSelectedDeckId(parent);settle();QTest::qWait(150);
+            trigger("libraryDeckActionsMenu","deckLocalOnly");
+            detail(own);trigger("cardDetailActionsMenu","cardLocalOnly");close("cardDetailDialog");
+            check(effective(inherited)&&effective(own)&&!effective(plain),"local_only_marks_reach_the_right_cards");
+            screenshot("local-only-library");
+            m_app.setSelectedDeckId(open);settle();QTest::qWait(150);screenshot("local-only-library-mixed");
+            detail(inherited);screenshot("local-only-detail");close("cardDetailDialog");
+            m_app.startReview(child);settle();m_window->setProperty("page",0);QTest::qWait(200);screenshot("local-only-review");
+            m_app.stopReview();settle();
+            m_window->setProperty("page",1);detail(own);trigger("cardDetailActionsMenu","cardLocalOnly");close("cardDetailDialog");
+            check(!effective(own)&&effective(inherited),"local_only_unmark_affects_one_card");
             return finish();
         }
         if (selectedCase==QStringLiteral("startup")) {

@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QVariantMap>
 #include <QVariantList>
@@ -38,6 +39,8 @@ struct Deck {
     QString parentId = {};
     QStringList tagVocabulary{};
     QString tagVocabularyError{};
+    // Marks this deck, its subdecks, and all of their cards as off limits to remote services.
+    bool localOnly = false;
 };
 struct Card {
     QString id;
@@ -54,6 +57,8 @@ struct Card {
     QString createdAt{};
     QString modifiedAt{};
     QString dateMetadataError{};
+    // Marks this card as off limits to remote services, whichever deck holds it.
+    bool localOnly = false;
 };
 struct Variant {
     QString id;
@@ -112,7 +117,13 @@ double readingBudget(const QString &question);
 QString gradeLabel(int grade);
 QVariantMap toMap(const struct Deck &record);
 QVariantMap toMap(const struct Card &record);
+// Compares study content. The local-only mark is a permission, so it neither
+// changes the edit date nor makes an imported copy a different card.
+bool sameDeckContent(const struct Deck &left, const struct Deck &right);
 bool sameCardContent(const struct Card &left, const struct Card &right);
+// Identifiers of decks marked local-only directly or through an ancestor. A deck
+// whose ancestry is missing or cyclic counts as marked when any deck is marked.
+QSet<QString> effectiveLocalOnlyDecks(const QList<struct Deck> &decks);
 void setCardEditDates(struct Card &record, const struct Card *previous, const QString &when);
 QVariantMap toMap(const struct Variant &record);
 QVariantMap toMap(const struct Review &record);

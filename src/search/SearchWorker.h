@@ -21,8 +21,10 @@ public:
     ~SearchWorker() override;
     void search(int channel, quint64 epoch, const QVariantList &cards, const QVariantList &decks,
                 const QString &deck, const QString &query, const QVariantList &collection);
+    // Embeds every document except the excluded ones, which keep only their text matches.
     void semantic(int channel, quint64 epoch, const QString &profile, const QString &directory,
-                  const QString &scope, bool remote);
+                  const QString &scope, bool remote,
+                  const QSet<QString> &excluded);
     void acceptRemote(int channel, quint64 epoch, const QVariantList &vectors);
     void clearCache();
     void testLocal(quint64 epoch, const QString &profile, const QString &directory);

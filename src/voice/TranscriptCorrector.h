@@ -38,7 +38,7 @@ public:
     void attachSummarizer(Summarizer *summarizer);
 
     using Completion = std::function<void(std::expected<QString, struct ProviderError>)>;
-    [[nodiscard]] quint64 correct(const QString &raw, QObject *context, Completion callback, bool requireLive = false);
+    [[nodiscard]] quint64 correct(const QString &raw, const ContentScope &scope, QObject *context, Completion callback, bool requireLive = false);
     void cancel(quint64 id);
     void cancelAll();
 

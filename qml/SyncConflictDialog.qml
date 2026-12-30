@@ -131,6 +131,8 @@ Dialog {
         if (row && key(row) !== focusedKey) inspect(row)
         if (selectedKeys.length) tab = "resolution"
     }
+    readonly property bool hasLocalOnlyVersion: (detail.versions || []).some(version =>
+        !!(version.record || version.lastRecord)?.localOnly)
     function openHistory() {
         category = "resolved"
         tab = "view"
@@ -386,7 +388,9 @@ Dialog {
                     Layout.fillWidth: true
                     Label {
                         Layout.fillWidth: true
-                        text: String(review.detail.entity === "deck" ? "Deck" : "Card")
+                        text: (review.detail.entity === "deck" ? "Deck" : "Card")
+                              + (review.hasLocalOnlyVersion ? " · Local only in one or more versions" : "")
+                        elide: Text.ElideRight
                         color: Theme.ink
                         font.bold: true
                     }

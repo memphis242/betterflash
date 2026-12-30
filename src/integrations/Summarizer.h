@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ApiKeyBinding.h"
+#include "core/contentscope.h"
 #include "models/ModelDownload.h"
 #include <QHash>
 #include <QJsonObject>
@@ -14,6 +15,7 @@
 #include <QVariantMap>
 #include <expected>
 #include <functional>
+#include <optional>
 
 class AppController;
 class QNetworkReply;
@@ -62,6 +64,7 @@ class Summarizer final : public QObject {
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
     Q_PROPERTY(QString summaryDeckId READ summaryDeckId NOTIFY changed)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
+    Q_PROPERTY(int skippedCount READ skippedCount NOTIFY changed)
     Q_PROPERTY(QVariantMap cacheErrorInfo READ cacheErrorInfo NOTIFY cacheChanged)
 public:
     explicit Summarizer(AppController *app, QObject *parent = nullptr, ApiKeyRegistry *registry = nullptr,
@@ -99,6 +102,15 @@ public:
     QString summary() const { return m_summary; }
     QString summaryDeckId() const { return m_summaryDeckId; }
     int pendingCount() const { return m_pendingCount; }
+    // Local only items left out of the last summary.
+    int skippedCount() const { return m_skippedCount; }
+    // The saved content the current summary was derived from.
+    [[nodiscard]] const ContentScope &summaryScope() const { return m_summaryScope; }
+    // Every remote endpoint counts as remote, including one on this computer.
+    [[nodiscard]] bool remote() const { return m_provider != QStringLiteral("local"); }
+    [[nodiscard]] LocalOnlyIndex localOnlyIndex() const { return LocalOnlyIndex(m_app); }
+    // Why the selected provider may not receive this content, if it may not.
+    [[nodiscard]] std::optional<struct ProviderError> contentRestriction(const ContentScope &scope) const;
     [[nodiscard]] QVariantMap cacheErrorInfo() const { return m_cacheErrorInfo; }
     Q_INVOKABLE bool operationFresh(QObject *context) const;
     Q_INVOKABLE void setOperationFresh(QObject *context, bool fresh);
@@ -117,8 +129,8 @@ public:
     Q_INVOKABLE void cancelTest();
     using Completion = std::function<void(std::expected<QString, struct ProviderError>)>;
     using MessageCompletion = std::function<void(std::expected<QJsonObject, struct ProviderError>)>;
-    [[nodiscard]] quint64 complete(const QJsonObject &payload, QObject *context, Completion callback);
-    [[nodiscard]] quint64 completeMessage(const QJsonObject &payload, QObject *context, MessageCompletion callback);
+    [[nodiscard]] quint64 complete(const QJsonObject &payload, const ContentScope &scope, QObject *context, Completion callback);
+    [[nodiscard]] quint64 completeMessage(const QJsonObject &payload, const ContentScope &scope, QObject *context, MessageCompletion callback);
     void cancelCompletion(quint64 id);
     void acceptModelResponse(QObject *context);
     void beginDiagnosticOperation(QObject *context, QObject *policyContext = nullptr, bool aggregateCache = false,
@@ -172,6 +184,7 @@ private:
                                  const QString &code, const QString &message, const QString &detail);
     struct CompletionJob {
         QJsonObject payload{};
+        ContentScope scope = ContentScope::unattributed();
         std::shared_ptr<struct DiagnosticJournal> journal{};
         quint64 id = 0;
         QPointer<QObject> context{};
@@ -240,4 +253,6 @@ private:
     QString m_summaryDeckId;
     bool m_busy = false;
     int m_pendingCount = 0;
+    int m_skippedCount = 0;
+    ContentScope m_summaryScope = ContentScope::withoutCollection();
 };
