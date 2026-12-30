@@ -42,6 +42,8 @@ qint64 reviewClockOffset(const QVariant &sample, const qint64 sent, const qint64
 QString recovery(const int status, const QByteArray &body, const QString &fallback) {
     const QString code = QJsonDocument::fromJson(body.left(16384)).object()
         .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+    if (code == QStringLiteral("NEWER_PROPOSAL"))
+        return QStringLiteral("This record changed after the displayed versions. Refresh the conflict and keep the latest changes or recover a separate copy.");
     if (code == QStringLiteral("CONFLICT_CHANGED"))
         return QStringLiteral("The master ledger changed. Refresh the conflict list before deciding.");
     if (code == QStringLiteral("STORAGE_FULL"))
@@ -81,6 +83,27 @@ QString lastSyncKey(const QString &endpoint) {
     return QStringLiteral("sync/lastSyncByEndpoint/") + QString::fromLatin1(scope);
 }
 
+QString scopedSyncKey(const QString &endpoint, const QString &name) {
+    const QByteArray scope = QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QStringLiteral("sync/") + name + QLatin1Char('/') + QString::fromLatin1(scope);
+}
+
+bool transientFailure(const int status, const QNetworkReply::NetworkError error) {
+    if (status == 429 || status == 502 || status == 503 || status == 504) return true;
+    if (status != 0) return false;
+    switch (error) {
+    case QNetworkReply::ConnectionRefusedError:
+    case QNetworkReply::RemoteHostClosedError:
+    case QNetworkReply::HostNotFoundError:
+    case QNetworkReply::TimeoutError:
+    case QNetworkReply::TemporaryNetworkFailureError:
+    case QNetworkReply::NetworkSessionFailedError:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::optional<qint64> responseCount(const QVariant &value, const qint64 fallback = 0) {
     if (!value.isValid()) return fallback;
     switch (value.metaType().id()) {
@@ -102,7 +125,10 @@ bool validReview(const QVariantMap &response, const QVariantMap &request) {
     const auto position=[](const QVariant &value) {
         return QJsonValue::fromVariant(value).toInteger(-1);
     };
-    if (!count || *count<0 || !offset || *offset<0 || *offset!=qMin(request.value("offset").toLongLong(),qMax<qint64>(0,*count-1))
+    const QVariantMap target=request.value("target").toMap();
+    if (!count || *count<0 || !offset || *offset<0 || *offset>qMax<qint64>(0,*count-1)
+        || (target.isEmpty()&&*offset!=qMin(request.value("offset").toLongLong(),qMax<qint64>(0,*count-1)))
+        || (!target.isEmpty()&&(target.value("entity")!=page.value("entity")||target.value("id")!=page.value("id")))
         || page.value("status").toString()!=status || position(page.value("cursor"))!=cursor) return false;
     if (!*count) return !page.contains("seq");
     const QString entity=page.value("entity").toString();
@@ -165,42 +191,194 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
     Q_ASSERT(m_app);
     m_endpoint = m_settings.value(QStringLiteral("sync/endpoint")).toString();
     m_lastSync = m_settings.value(lastSyncKey(m_endpoint)).toString();
-    m_autoSync = m_settings.value(QStringLiteral("sync/automatic"), false).toBool();
+    m_alwaysManual = m_settings.value(preferenceKey(QStringLiteral("alwaysManual")),
+        !m_settings.value(QStringLiteral("sync/automatic"),true).toBool()).toBool();
+    m_autoReady = m_settings.value(stateKey(QStringLiteral("automaticReady")), false).toBool();
+    m_conflictPaused = m_settings.value(stateKey(QStringLiteral("conflictPaused")), false).toBool();
+    m_localResolutionPending = m_settings.value(stateKey(QStringLiteral("localResolutionPending")), false).toBool();
+    m_pollCollectionId = m_settings.value(stateKey(QStringLiteral("collectionId"))).toString();
+    m_openConflictCount = m_settings.value(stateKey(QStringLiteral("openConflicts")), 0).toLongLong();
     m_autoSyncTimer.setSingleShot(true);
     connect(&m_autoSyncTimer, &QTimer::timeout, this, [this] {
-        if (!m_autoSync || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+        if (!autoSync() || m_conflictPaused || m_automaticFailure || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
         if (m_busy || !m_review.isEmpty() || !hasToken() || normalizedEndpoint(m_endpoint).isEmpty()) {
             scheduleAutoSync(60000);
             return;
         }
+        m_startingAutomatic = true;
         synchronize();
+        m_startingAutomatic = false;
+    });
+    m_conflictCheckTimer.setSingleShot(true);
+    connect(&m_conflictCheckTimer, &QTimer::timeout, this, &SyncController::checkConflictStatus);
+    m_successTimer.setSingleShot(true);
+    connect(&m_successTimer, &QTimer::timeout, this, [this] {
+        if (m_syncOutcome == QStringLiteral("success")) { m_syncOutcome = QStringLiteral("idle"); emit changed(); }
+    });
+    m_outageTimer.setSingleShot(true);
+    connect(&m_outageTimer, &QTimer::timeout, this, [this] {
+        updateOutageClock(false);
+        if (m_outageInProgress && m_outageActiveMs >= 1800000) {
+            m_outageReminder = true;
+            emit changed();
+        } else updateOutageClock(true);
     });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-        if (state == Qt::ApplicationActive) scheduleAutoSync(3000);
-        else m_autoSyncTimer.stop();
+        if (state == Qt::ApplicationActive) {
+            scheduleAutoSync(3000);
+            scheduleConflictCheck(300000);
+            updateOutageClock(true);
+        } else {
+            m_autoSyncTimer.stop();
+            m_conflictCheckTimer.stop();
+            updateOutageClock(false);
+        }
     });
     scheduleAutoSync(3000);
     configureCredentials();
     connect(m_app, &AppController::syncBatchReady, this, &SyncController::handleBatch);
+    connect(m_app, &AppController::syncBatchReady, this, [this](const QVariantMap &batch) {
+        if (m_pollLookupRequestId.isEmpty() || batch.value(QStringLiteral("requestId")).toString() != m_pollLookupRequestId) return;
+        m_pollLookupRequestId.clear();
+        const QString identity = batch.value(QStringLiteral("collectionId")).toString();
+        if (!m_conflictPaused || !betterflash::model::validUuid(identity)) return;
+        m_pollCollectionId = identity;
+        m_settings.setValue(stateKey(QStringLiteral("collectionId")), identity);
+        scheduleConflictCheck(1);
+    });
     connect(m_app, &AppController::syncResponseApplied, this, &SyncController::finishApply);
     connect(m_app, &AppController::syncNoticesChanged, this, &SyncController::setSyncNotices);
     setSyncNotices(m_app->syncNotices());
+    scheduleConflictCheck(300000);
     connect(m_app, &AppController::syncBatchFailedForRequest, this, [this](const QString &requestId, const QString &code, const QString &message) {
+        if (!m_pollLookupRequestId.isEmpty() && requestId == m_pollLookupRequestId) {
+            m_pollLookupRequestId.clear();
+            m_automaticFailure = true;
+            m_error = code + QStringLiteral(": ") + message;
+            emit changed();
+            return;
+        }
         if (active(requestId, Phase::Preparing)) fail(code, message);
     });
 }
+QString SyncController::stateKey(const QString &name) const {
+    return scopedSyncKey(m_app->storagePath() + QLatin1Char('\n') + m_endpoint, name);
+}
+QString SyncController::preferenceKey(const QString &name) const {
+    return scopedSyncKey(m_app->storagePath(), name);
+}
 void SyncController::scheduleAutoSync(const int delayMs) {
-    if (m_autoSync && QGuiApplication::applicationState() == Qt::ApplicationActive)
+    if (autoSync() && !m_conflictPaused && !m_automaticFailure
+        && QGuiApplication::applicationState() == Qt::ApplicationActive)
         m_autoSyncTimer.start(delayMs);
 }
 void SyncController::setAutoSync(const bool enabled) {
-    if (m_autoSync == enabled) return;
-    m_autoSync = enabled;
-    m_settings.setValue(QStringLiteral("sync/automatic"), enabled);
+    if (m_alwaysManual == !enabled) return;
+    m_alwaysManual = !enabled;
+    m_settings.setValue(preferenceKey(QStringLiteral("alwaysManual")), !enabled);
     m_autoSyncTimer.stop();
     m_retryDelayMs = 60000;
     if (enabled) scheduleAutoSync(3000);
     emit configurationChanged();
+}
+void SyncController::updateOutageClock(const bool activeState) {
+    if (m_outageActiveTimer.isValid()) {
+        m_outageActiveMs += m_outageActiveTimer.elapsed();
+        m_outageActiveTimer.invalidate();
+    }
+    m_outageTimer.stop();
+    if (activeState && m_outageInProgress && !m_outageReminder
+        && QGuiApplication::applicationState() == Qt::ApplicationActive) {
+        m_outageActiveTimer.start();
+        m_outageTimer.start(static_cast<int>(qMax<qint64>(1, 1800000 - m_outageActiveMs)));
+    }
+}
+void SyncController::scheduleConflictCheck(const int delayMs) {
+    if (m_conflictPaused && !m_automaticFailure && !m_conflictResolvedRemotely && !m_localResolutionPending
+        && QGuiApplication::applicationState() == Qt::ApplicationActive)
+        m_conflictCheckTimer.start(delayMs);
+}
+void SyncController::pauseForConflicts(const qint64 count) {
+    Q_ASSERT(count > 0);
+    m_conflictPaused = true;
+    m_conflictResolvedRemotely = false;
+    m_localResolutionPending = false;
+    m_openConflictCount = count;
+    if (!m_busy && m_error.isEmpty()) m_syncOutcome = QStringLiteral("conflicts");
+    m_autoSyncTimer.stop();
+    m_settings.setValue(stateKey(QStringLiteral("conflictPaused")), true);
+    m_settings.setValue(stateKey(QStringLiteral("localResolutionPending")), false);
+    m_settings.setValue(stateKey(QStringLiteral("openConflicts")), count);
+    scheduleConflictCheck(300000);
+}
+void SyncController::checkConflictStatus() {
+    if (!m_conflictPaused || m_conflictResolvedRemotely || m_localResolutionPending || m_automaticFailure
+        || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+    if (m_busy || m_pollReply || !m_pollLookupRequestId.isEmpty() || !hasToken() || normalizedEndpoint(m_endpoint).isEmpty()) {
+        scheduleConflictCheck(300000);
+        return;
+    }
+    if (!betterflash::model::validUuid(m_pollCollectionId)) {
+        m_pollLookupRequestId = betterflash::model::uuid();
+        m_app->requestSyncBatch(m_pollLookupRequestId);
+        return;
+    }
+    QUrl url(m_endpoint);
+    QString path = url.path();
+    path.chop(4);
+    url.setPath(path + QStringLiteral("info"));
+    const QString expectedEndpoint = m_endpoint;
+    const QString expectedCollection = m_pollCollectionId;
+    m_pollReply = m_network.get(request(url));
+    QNetworkReply *const reply = m_pollReply;
+    connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64 total) {
+        if (received > 16384 || total > 16384) reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, expectedEndpoint, expectedCollection] {
+        if (m_pollReply != reply) { reply->deleteLater(); return; }
+        m_pollReply = nullptr;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto networkError = reply->error();
+        const QByteArray body = reply->read(16385);
+        const QString detail = responseDetail(reply, body);
+        reply->deleteLater();
+        if (m_endpoint != expectedEndpoint || !m_conflictPaused) return;
+        if (networkError != QNetworkReply::NoError || status != 200) {
+            if (transientFailure(status, networkError)) {
+                m_outageInProgress = true;
+                updateOutageClock(true);
+            } else {
+                m_automaticFailure = true;
+                m_error = QStringLiteral("SYNC_STATUS_%1: %2").arg(status).arg(recovery(status, body,
+                    status == 401 || status == 403 ? QStringLiteral("Check your sync access token.")
+                    : QStringLiteral("The conflict status check failed. Check the server response and retry.")));
+                m_errorDetail = detail;
+                emit changed();
+            }
+            scheduleConflictCheck(300000);
+            return;
+        }
+        m_outageInProgress = false;
+        updateOutageClock(false);
+        m_outageActiveMs = 0;
+        m_outageReminder = false;
+        const QJsonDocument document = QJsonDocument::fromJson(body);
+        const QVariantMap info = document.object().toVariantMap();
+        const auto open = responseCount(info.value(QStringLiteral("conflictSummary")).toMap().value(QStringLiteral("open")), -1);
+        if (body.size() > 16384 || !document.isObject() || info.value(QStringLiteral("collectionId")).toString() != expectedCollection
+            || !open || *open < 0) {
+            m_automaticFailure = true;
+            m_error = QStringLiteral("SYNC_STATUS_RESPONSE: The conflict status response has an invalid collection identity or conflict count. Check the server and sync manually.");
+            m_errorDetail = detail;
+            emit changed();
+            return;
+        }
+        m_openConflictCount = *open;
+        m_conflictResolvedRemotely = *open == 0;
+        m_settings.setValue(stateKey(QStringLiteral("openConflicts")), *open);
+        emit changed();
+        scheduleConflictCheck(300000);
+    });
 }
 void SyncController::configureCredentials() {
     if (m_credentials) m_credentials->deleteLater();
@@ -243,15 +421,34 @@ bool SyncController::saveEndpoint(const QString &endpoint) {
         reportAccountChangeBlocked(error);
         return false;
     }
-    setAutoSync(false);
+    m_autoSyncTimer.stop();
+    m_pollLookupRequestId.clear();
+    if (m_pollReply) { m_pollReply->disconnect(this); m_pollReply->abort(); m_pollReply->deleteLater(); m_pollReply = nullptr; }
+    m_conflictCheckTimer.stop();
     m_status.clear();
     m_review.clear();
     m_endpoint = value;
     m_settings.setValue(QStringLiteral("sync/endpoint"), value);
     m_lastSync = m_settings.value(lastSyncKey(value)).toString();
+    m_alwaysManual = m_settings.value(preferenceKey(QStringLiteral("alwaysManual")),
+        !m_settings.value(QStringLiteral("sync/automatic"),true).toBool()).toBool();
+    m_autoReady = m_settings.value(stateKey(QStringLiteral("automaticReady")), false).toBool();
+    m_conflictPaused = m_settings.value(stateKey(QStringLiteral("conflictPaused")), false).toBool();
+    m_localResolutionPending = m_settings.value(stateKey(QStringLiteral("localResolutionPending")), false).toBool();
+    m_pollCollectionId = m_settings.value(stateKey(QStringLiteral("collectionId"))).toString();
+    m_openConflictCount = m_settings.value(stateKey(QStringLiteral("openConflicts")), 0).toLongLong();
+    m_conflictResolvedRemotely = false;
+    m_automaticFailure = false;
+    m_syncOutcome = m_conflictPaused ? QStringLiteral("conflicts") : QStringLiteral("idle");
+    m_successTimer.stop();
+    m_outageInProgress = false;
+    updateOutageClock(false);
+    m_outageActiveMs = 0;
+    m_outageReminder = false;
     m_error.clear();
     m_errorDetail.clear();
     configureCredentials();
+    scheduleConflictCheck(300000);
     emit configurationChanged();
     emit changed();
     return true;
@@ -278,8 +475,14 @@ void SyncController::setToken(const QString &token) {
         reportAccountChangeBlocked(error);
         return;
     }
+    m_pollLookupRequestId.clear();
+    if (m_pollReply) { m_pollReply->disconnect(this); m_pollReply->abort(); m_pollReply->deleteLater(); m_pollReply = nullptr; }
     closeConflictReview();
     m_credentials->setKey(token);
+    m_automaticFailure = false;
+    scheduleConflictCheck(300000);
+    scheduleAutoSync(3000);
+    emit changed();
 }
 void SyncController::clearToken() {
     if (rejectAccountChangeDuringApply()) return;
@@ -289,7 +492,9 @@ void SyncController::clearToken() {
         reportAccountChangeBlocked(error);
         return;
     }
-    setAutoSync(false);
+    m_autoSyncTimer.stop();
+    m_pollLookupRequestId.clear();
+    if (m_pollReply) { m_pollReply->disconnect(this); m_pollReply->abort(); m_pollReply->deleteLater(); m_pollReply = nullptr; }
     closeConflictReview();
     m_credentials->clear();
 }
@@ -355,13 +560,31 @@ QString SyncController::responseDetail(const QNetworkReply *reply, const QByteAr
         .arg(network.left(1000), truncated ? QStringLiteral(" (truncated)") : QString(),
              response.isEmpty() ? QStringLiteral("(empty)") : response.left(16000));
 }
-void SyncController::fail(const QString &code, const QString &message, const QString &detail) {
+void SyncController::fail(const QString &code, const QString &message, const QString &detail,
+                          const int httpStatus, const bool transientNetwork) {
+    const bool automatic = m_operationAutomatic;
     resetPending();
     m_status = QStringLiteral("Sync interrupted. Your local changes are saved.");
-    m_error = code + QStringLiteral(": ") + message;
-    m_errorDetail = detail;
-    scheduleAutoSync(m_retryDelayMs);
-    m_retryDelayMs = qMin(m_retryDelayMs * 2, 900000);
+    if (automatic && transientNetwork) {
+        m_error.clear(); m_errorDetail.clear();
+        m_syncOutcome = QStringLiteral("idle");
+        m_outageInProgress = true;
+        updateOutageClock(true);
+        scheduleAutoSync(m_retryDelayMs);
+        m_retryDelayMs = qMin(m_retryDelayMs * 2, 900000);
+    } else {
+        m_error = code + QStringLiteral(": ") + message;
+        m_errorDetail = detail;
+        m_syncOutcome = QStringLiteral("error");
+        if (transientNetwork) {
+            scheduleAutoSync(m_retryDelayMs);
+            scheduleConflictCheck(300000);
+        } else if (automatic || autoSync() || httpStatus == 401 || httpStatus == 403) {
+            m_automaticFailure = true;
+            m_autoSyncTimer.stop();
+            m_conflictCheckTimer.stop();
+        }
+    }
     emit changed();
 }
 void SyncController::cancel() {
@@ -379,8 +602,14 @@ void SyncController::cancel() {
         scheduleAutoSync(300000);
         m_status = QStringLiteral("Sync canceled. Your local changes are saved.");
         m_error.clear(); m_errorDetail.clear();
+        m_syncOutcome = m_conflictPaused ? QStringLiteral("conflicts") : QStringLiteral("idle");
         emit changed();
     }
+}
+void SyncController::reviewRecordConflict(const QString &entity, const QString &id) {
+    if (m_busy || (entity!="card"&&entity!="deck") || !betterflash::model::validUuid(id)) return;
+    m_reviewRequest={{"status","open"},{"offset",0},{"target",QVariantMap{{"entity",entity},{"id",id}}}};
+    synchronize();
 }
 void SyncController::reviewConflicts(const QString &status, const qint64 offset) {
     if (m_busy || offset<0 || (status!="open" && status!="resolved")) return;
@@ -409,6 +638,14 @@ void SyncController::closeConflictReview() {
 }
 void SyncController::synchronize() {
     if (m_busy) return;
+    m_autoSyncTimer.stop();
+    m_pollLookupRequestId.clear();
+    if (m_pollReply) { m_pollReply->disconnect(this); m_pollReply->abort(); m_pollReply->deleteLater(); m_pollReply = nullptr; }
+    m_operationAutomatic = m_startingAutomatic;
+    m_operationReview = !m_reviewRequest.isEmpty();
+    m_operationDecision = m_reviewRequest.contains(QStringLiteral("decision"));
+    m_successTimer.stop();
+    m_syncOutcome = QStringLiteral("working");
     m_error.clear(); m_errorDetail.clear();
     if (normalizedEndpoint(m_endpoint).isEmpty()) {
         fail(QStringLiteral("SYNC_ENDPOINT"), QStringLiteral("Set an HTTPS server URL without credentials, query parameters, or a fragment in Sync settings. HTTP is allowed on localhost.")); return;
@@ -484,7 +721,7 @@ void SyncController::identifyCollection() {
         if (!success) {
             fail(QStringLiteral("SYNC_IDENTITY"), recovery(status, body, status == 401 || status == 403
                 ? QStringLiteral("Check your sync access token.")
-                : QStringLiteral("Cannot identify this sync collection. Check the connection and server response, then retry.")), responseDetail(reply, body));
+                : QStringLiteral("Cannot identify this sync collection. Check the connection and server response, then retry.")), responseDetail(reply, body), status, transientFailure(status, reply->error()));
             return;
         }
         const QJsonDocument document = QJsonDocument::fromJson(body);
@@ -500,7 +737,8 @@ void SyncController::identifyCollection() {
         for (const QString &required : {QStringLiteral("independent-schedules"),
                                         QStringLiteral("hierarchy-repair"),
                                         QStringLiteral("short-interval-schedules"),
-                                        QStringLiteral("numbered-cloze-markers"), QStringLiteral("review-timeline")}) {
+                                        QStringLiteral("numbered-cloze-markers"), QStringLiteral("review-timeline"),
+                                        QStringLiteral("active-conflicts")}) {
             if (!capabilities.contains(required)) missingCapabilities.append(required);
         }
         if (!m_reviewRequest.isEmpty() && !capabilities.contains("conflict-recovery"))
@@ -557,7 +795,7 @@ void SyncController::uploadNext() {
         if (!success) { fail(QStringLiteral("SYNC_IMAGE_UPLOAD_%1").arg(status),
             recovery(status, body, status == 401 || status == 403 ? QStringLiteral("The sync server denied image upload. Check your sync access token.")
                                          : QStringLiteral("The sync server could not accept an image. Check the server response and retry.")),
-            responseDetail(reply, body)); return; }
+            responseDetail(reply, body), status, transientFailure(status, reply->error())); return; }
         uploadNext();
     });
     m_status = QStringLiteral("Uploading an attached image.");
@@ -593,7 +831,8 @@ void SyncController::postBatch() {
             const QString message = httpStatus == 401 || httpStatus == 403
                 ? QStringLiteral("The sync server denied access. Check your sync access token.")
                 : QStringLiteral("The sync server could not complete the request. Check the server response, then try again.");
-            fail(QStringLiteral("SYNC_HTTP_%1").arg(httpStatus), recovery(httpStatus, body, message), responseDetail(reply, body)); return;
+            fail(QStringLiteral("SYNC_HTTP_%1").arg(httpStatus), recovery(httpStatus, body, message), responseDetail(reply, body),
+                 httpStatus, transientFailure(httpStatus, reply->error())); return;
         }
         if (body.size() > maxResponseBytes) {
             fail(QStringLiteral("SYNC_RESPONSE_LIMIT"), QStringLiteral("The server returned an oversized sync page. Update the server or try again.")); return;
@@ -690,7 +929,7 @@ void SyncController::downloadNext() {
             fail(QStringLiteral("SYNC_IMAGE_DOWNLOAD_%1").arg(status),
                 recovery(status, bytes, status == 401 || status == 403 ? QStringLiteral("The sync server denied image download. Check your sync access token.")
                     : QStringLiteral("The sync server could not provide an image. Check the server response and retry.")),
-                responseDetail(reply, bytes.left(16385))); return;
+                responseDetail(reply, bytes.left(16385)), status, transientFailure(status, reply->error())); return;
         }
         if (bytes.isEmpty() || bytes.size() > betterflash::model::maxImageBytes) {
             fail(QStringLiteral("SYNC_IMAGE_DOWNLOAD"), QStringLiteral("An image is empty or exceeds the 20 MiB limit. Sync the originating device, then try again.")); return;
@@ -728,9 +967,14 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
         scheduleAutoSync(300000);
         m_status = QStringLiteral("Sync stopped after saving received changes. Sync again to continue.");
         m_error.clear(); m_errorDetail.clear();
+        m_syncOutcome = m_conflictPaused ? QStringLiteral("conflicts") : QStringLiteral("idle");
         emit changed();
         return;
     }
+    const auto open = responseCount(m_response.value(QStringLiteral("conflictSummary")).toMap().value(QStringLiteral("open")), -1);
+    if (open && *open > 0) pauseForConflicts(*open);
+    else if ((!open || *open < 0) && m_response.value(QStringLiteral("contentConflictCount")).toLongLong() > 0)
+        pauseForConflicts(m_response.value(QStringLiteral("contentConflictCount")).toLongLong());
     if (hasMore || m_batchWasFull) { beginBatch(); return; }
     if (!m_reviewRequest.isEmpty()) {
         m_review=m_response.value("conflictReview").toMap();
@@ -741,20 +985,59 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
             m_review.insert(side,version);
         }
     }
+    const QString collectionId = m_collectionId;
+    const bool manual = !m_operationAutomatic && !m_operationReview;
     resetPending();
     m_error.clear(); m_errorDetail.clear();
+    m_automaticFailure = false;
+    m_outageInProgress = false;
+    updateOutageClock(false);
+    m_outageActiveMs = 0;
+    m_outageReminder = false;
+    if (betterflash::model::validUuid(collectionId)) {
+        m_pollCollectionId = collectionId;
+        m_settings.setValue(stateKey(QStringLiteral("collectionId")), collectionId);
+    }
+    if (m_operationReview && m_conflictPaused && open && *open == 0) {
+        m_openConflictCount = 0;
+        m_conflictResolvedRemotely = !m_operationDecision;
+        m_localResolutionPending = m_operationDecision;
+        m_conflictCheckTimer.stop();
+        m_settings.setValue(stateKey(QStringLiteral("openConflicts")), 0);
+        m_settings.setValue(stateKey(QStringLiteral("localResolutionPending")), m_localResolutionPending);
+    }
+    if (manual && open && *open == 0) {
+        m_conflictPaused = false;
+        m_conflictResolvedRemotely = false;
+        m_localResolutionPending = false;
+        m_openConflictCount = 0;
+        m_conflictCheckTimer.stop();
+        m_settings.setValue(stateKey(QStringLiteral("conflictPaused")), false);
+        m_settings.setValue(stateKey(QStringLiteral("localResolutionPending")), false);
+        m_settings.setValue(stateKey(QStringLiteral("openConflicts")), 0);
+        if (!m_autoReady) {
+            m_autoReady = true;
+            m_settings.setValue(stateKey(QStringLiteral("automaticReady")), true);
+            emit configurationChanged();
+        }
+    }
     m_lastSync = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     m_settings.setValue(lastSyncKey(m_endpoint), m_lastSync);
     m_retryDelayMs = 60000;
     scheduleAutoSync(300000);
+    scheduleConflictCheck(300000);
     if (m_syncNotices.value("summary").toMap().value("open").toLongLong()>0) m_status = QStringLiteral("Collection synced. Content conflicts need review.");
     else if (m_contentConflicts > 0) m_status = QStringLiteral("Collection synced with notices.");
     else if (m_hierarchyResolutions > 0) m_status = QStringLiteral("Collection synced with repaired deck moves.");
     else { m_status = QStringLiteral("Collection synced."); }
+    m_syncOutcome = m_conflictPaused ? QStringLiteral("conflicts") : QStringLiteral("success");
+    if (m_syncOutcome == QStringLiteral("success")) m_successTimer.start(3000);
     emit changed();
 }
 void SyncController::setSyncNotices(const QVariantMap &notices) {
     m_syncNotices = notices;
+    const auto open = responseCount(notices.value(QStringLiteral("summary")).toMap().value(QStringLiteral("open")), -1);
+    if (open && *open > 0) pauseForConflicts(*open);
     m_contentConflicts = notices.value(QStringLiteral("contentConflictCount")).toLongLong();
     m_hierarchyResolutions = notices.value(QStringLiteral("hierarchyResolutionCount")).toLongLong();
     m_conflictedRecords = notices.value(QStringLiteral("records")).toStringList();

@@ -73,6 +73,10 @@ Item {
         });
     }
 
+    function openConflictReview(entity, id) {
+        conflictDialog.showCategory("open", entity || "", id || "")
+    }
+
     function selectVoiceTab(index) {
         const next = Math.max(0, Math.min(1, index));
         const positions = Object.assign({}, voiceTabScrollPositions);
@@ -610,43 +614,41 @@ Item {
                             value: sync.lastSync ? settingsPage.ui.dateTime(sync.lastSync) : "No completed sync"
                             Layout.fillWidth: true
                         }
-                        ColumnLayout {
+                        SyncFeedback {
+                            controller: sync
+                            endpointReady: !syncEndpointInline.pending
                             Layout.fillWidth: true
-                            readonly property var totals: sync.syncNotices.summary || ({})
-                            visible: Number(totals.open || 0) + Number(totals.resolved || 0) + Number(totals.scheduleRepairs || 0) > 0
-                            spacing: 8
-                            Label {
-                                Layout.fillWidth: true
-                                color: Theme.ink
-                                wrapMode: Text.Wrap
-                                text: Number(parent.totals.open || 0) + " need review  ·  "
-                                    + Number(parent.totals.resolved || 0) + " resolved  ·  "
-                                    + Number(parent.totals.scheduleRepairs || 0) + " automatic schedule repairs"
-                            }
-                            SettingsButton {
-                                visible: Number(parent.totals.open || 0) > 0
-                                enabled: sync.hasToken && !sync.busy && !app.busy && !syncEndpointInline.pending
-                                text: "Review conflicts"
-                                onClicked: conflictDialog.showCategory("open")
-                            }
-                            SettingsButton {
-                                visible: Number(parent.totals.resolved || 0) > 0
-                                enabled: sync.hasToken && !sync.busy && !app.busy && !syncEndpointInline.pending
-                                text: "Resolution history"
-                                onClicked: conflictDialog.showCategory("resolved")
-                            }
+                            onViewConflictsRequested: settingsPage.openConflictReview()
+                        }
+                        SettingsButton {
+                            readonly property int count: Number(sync.syncNotices.summary?.resolved || 0)
+                            visible: count > 0
+                            enabled: sync.hasToken && !sync.busy && !app.busy && !syncEndpointInline.pending
+                            text: "Resolution history (" + count + ")"
+                            onClicked: conflictDialog.showCategory("resolved")
+                        }
+                        Label {
+                            readonly property int repairs: Number(sync.syncNotices.summary?.scheduleRepairs || 0)
+                            visible: repairs > 0
+                            color: Theme.inkMuted
+                            text: repairs + (repairs === 1 ? " automatic schedule repair" : " automatic schedule repairs")
                         }
                         SettingsSwitch {
-                            text: "Sync automatically"
-                            checked: sync.autoSync
-                            enabled: !syncEndpointInline.pending && !!sync.endpoint && sync.hasToken
-                            onToggled: sync.autoSync = checked
+                            text: "Always sync manually"
+                            checked: sync.alwaysManual
+                            onToggled: sync.alwaysManual = checked
                         }
                         Label {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             color: Theme.inkMuted
-                            text: syncEndpointInline.pending ? "Save the server address before syncing. Editing it turns off automatic sync." : "Sync when you return to BetterFlash and every five minutes while active. Sync manually before switching devices."
+                            text: syncEndpointInline.pending
+                                ? "Save the server address before changing synchronization preferences."
+                                : sync.alwaysManual
+                                    ? "Synchronization runs only when you choose Synchronize now. Conflict status checks still run every five minutes while BetterFlash is active."
+                                    : sync.autoSync
+                                        ? "Automatic synchronization runs when you return to BetterFlash and every five minutes while active. It pauses while content conflicts need review."
+                                        : "After the first successful conflict-free manual sync, automatic synchronization starts unless Always sync manually is selected."
                         }
                         Label { text: "Server address"; color: Theme.inkMuted; font.pixelSize: 15 }
                         TextField {
@@ -654,9 +656,6 @@ Item {
                             Layout.fillWidth: true
                             text: sync.endpoint
                             readonly property bool pending: text.trim() !== sync.endpoint
-                            onTextEdited: {
-                                if (pending && sync.autoSync) sync.autoSync = false
-                            }
                             function saveAddress() {
                                 if (sync.saveEndpoint(text.trim()))
                                     text = Qt.binding(() => sync.endpoint)
@@ -668,13 +667,6 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 10
-                            SettingsButton {
-                                width: Math.min(implicitWidth, parent.width)
-                                objectName: "synchronize"
-                                text: sync.busy ? "Syncing..." : "Synchronize now"
-                                enabled: !sync.busy && !!sync.endpoint && sync.hasToken && !syncEndpointInline.pending
-                                onClicked: sync.synchronize()
-                            }
                             SettingsButton {
                                 text: "Save connection"
                                 primary: true
@@ -730,6 +722,7 @@ Item {
                             Layout.fillWidth: true
                         }
                         SettingsError {
+                            visible: !!sync.error && sync.syncOutcome !== "error"
                             message: sync.error
                             details: sync.errorDetail
                             Layout.fillWidth: true

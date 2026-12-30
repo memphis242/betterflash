@@ -6,6 +6,7 @@
 #include <QSettings>
 #include <QVariantMap>
 #include <QTimer>
+#include <QElapsedTimer>
 
 class AppController;
 class QNetworkReply;
@@ -25,6 +26,14 @@ class SyncController final : public QObject {
     Q_PROPERTY(QString lastSync READ lastSync NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool autoSync READ autoSync WRITE setAutoSync NOTIFY configurationChanged)
+    Q_PROPERTY(bool alwaysManual READ alwaysManual WRITE setAlwaysManual NOTIFY configurationChanged)
+    Q_PROPERTY(bool conflictPaused READ conflictPaused NOTIFY changed)
+    Q_PROPERTY(bool conflictResolvedRemotely READ conflictResolvedRemotely NOTIFY changed)
+    Q_PROPERTY(bool resolutionPendingSync READ resolutionPendingSync NOTIFY changed)
+    Q_PROPERTY(qint64 openConflictCount READ openConflictCount NOTIFY changed)
+    Q_PROPERTY(bool automaticFailure READ automaticFailure NOTIFY changed)
+    Q_PROPERTY(bool outageReminder READ outageReminder NOTIFY changed)
+    Q_PROPERTY(QString syncOutcome READ syncOutcome NOTIFY changed)
 public:
     explicit SyncController(AppController *app, const QString &mediaDirectory, QObject *parent = nullptr);
     QString endpoint() const { return m_endpoint; }
@@ -39,13 +48,23 @@ public:
     QString reviewError() const { return m_error; }
     QString lastSync() const { return m_lastSync; }
     bool busy() const { return m_busy; }
-    bool autoSync() const { return m_autoSync; }
+    bool autoSync() const { return m_autoReady && !m_alwaysManual; }
+    bool alwaysManual() const { return m_alwaysManual; }
+    bool conflictPaused() const { return m_conflictPaused; }
+    bool conflictResolvedRemotely() const { return m_conflictResolvedRemotely; }
+    bool resolutionPendingSync() const { return m_localResolutionPending; }
+    qint64 openConflictCount() const { return m_openConflictCount; }
+    bool automaticFailure() const { return m_automaticFailure; }
+    bool outageReminder() const { return m_outageReminder; }
+    QString syncOutcome() const { return m_syncOutcome; }
     void setAutoSync(bool enabled);
+    void setAlwaysManual(bool enabled) { setAutoSync(!enabled); }
     void setEndpoint(const QString &endpoint);
     Q_INVOKABLE bool saveEndpoint(const QString &endpoint);
     Q_INVOKABLE void setToken(const QString &token);
     Q_INVOKABLE void clearToken();
     Q_INVOKABLE void synchronize();
+    Q_INVOKABLE void reviewRecordConflict(const QString &entity, const QString &id);
     Q_INVOKABLE void reviewConflicts(const QString &status, qint64 offset);
     Q_INVOKABLE void resolveConflict(const QString &choice, const QVariantMap &edits = {});
     Q_INVOKABLE void closeConflictReview();
@@ -65,13 +84,20 @@ private:
     void postBatch();
     void downloadNext();
     void finishApply(const QString &requestId, bool success, bool hasMore);
-    void fail(const QString &code, const QString &message, const QString &detail = {});
+    void fail(const QString &code, const QString &message, const QString &detail = {},
+              int httpStatus = -1, bool transientNetwork = false);
     QString responseDetail(const QNetworkReply *reply, const QByteArray &body) const;
     void configureCredentials();
     bool rejectAccountChangeDuringApply();
     void reportAccountChangeBlocked(const QString &error);
     void setSyncNotices(const QVariantMap &notices);
     void scheduleAutoSync(int delayMs);
+    void scheduleConflictCheck(int delayMs);
+    Q_INVOKABLE void checkConflictStatus();
+    void pauseForConflicts(qint64 count);
+    void updateOutageClock(bool active);
+    QString stateKey(const QString &name) const;
+    QString preferenceKey(const QString &name) const;
     QUrl mediaUrl(const QString &name) const;
     QNetworkRequest request(const QUrl &url) const;
     AppController *const m_app;
@@ -79,9 +105,30 @@ private:
     SecretStore *m_credentials = nullptr;
     QNetworkAccessManager m_network;
     QPointer<QNetworkReply> m_reply;
+    QPointer<QNetworkReply> m_pollReply;
     QSettings m_settings;
     QTimer m_autoSyncTimer;
-    bool m_autoSync = false;
+    QTimer m_conflictCheckTimer;
+    QTimer m_successTimer;
+    QTimer m_outageTimer;
+    QElapsedTimer m_outageActiveTimer;
+    bool m_autoReady = false;
+    bool m_alwaysManual = false;
+    bool m_conflictPaused = false;
+    bool m_conflictResolvedRemotely = false;
+    bool m_localResolutionPending = false;
+    bool m_automaticFailure = false;
+    bool m_outageReminder = false;
+    bool m_outageInProgress = false;
+    bool m_startingAutomatic = false;
+    bool m_operationAutomatic = false;
+    bool m_operationReview = false;
+    bool m_operationDecision = false;
+    qint64 m_openConflictCount = 0;
+    qint64 m_outageActiveMs = 0;
+    QString m_pollCollectionId;
+    QString m_pollLookupRequestId;
+    QString m_syncOutcome = QStringLiteral("idle");
     int m_retryDelayMs = 60000;
     QString m_endpoint;
     QString m_status = QStringLiteral("Stored on this device.");

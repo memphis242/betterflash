@@ -102,18 +102,18 @@ QVariantMap readMetadata(const QString &source, const QString &field, QString *e
     }
     return document.object().toVariantMap();
 }
-struct model::Card readCard(const QSqlQuery &q, QString *metadataError=nullptr)
+struct model::Card readCard(const QSqlQuery &q, QString *metadataError=nullptr, const int offset=0)
 {
     if (metadataError) metadataError->clear();
     if (metadataError) {
-        const int pointsType=q.value(6).metaType().id();
+        const int pointsType=q.value(offset+6).metaType().id();
         const bool numericPoints=pointsType==QMetaType::LongLong||pointsType==QMetaType::Int||pointsType==QMetaType::Double;
-        const double points=q.value(6).toDouble();
+        const double points=q.value(offset+6).toDouble();
         if (!numericPoints||!std::isfinite(points)||std::floor(points)!=points||points<1||points>1000)
-            *metadataError=QStringLiteral("Stored point_count value %1 must be an integer from 1 through 1000. Choose the correct point count when repairing the card.").arg(q.value(6).toString().left(128));
+            *metadataError=QStringLiteral("Stored point_count value %1 must be an integer from 1 through 1000. Choose the correct point count when repairing the card.").arg(q.value(offset+6).toString().left(128));
         for (const int column:{0,1,2,3,4,5,7,8})
-            if (q.value(column).metaType().id()!=QMetaType::QString)
-                *metadataError+=QStringLiteral(" Stored %1 must be text; preserve a recovery copy before repairing it.").arg(q.record().fieldName(column));
+            if (q.value(offset+column).metaType().id()!=QMetaType::QString)
+                *metadataError+=QStringLiteral(" Stored %1 must be text; preserve a recovery copy before repairing it.").arg(q.record().fieldName(offset+column));
     }
     QString dateError;
     const auto date = [&q, &dateError](const QString &name) {
@@ -134,9 +134,9 @@ struct model::Card readCard(const QSqlQuery &q, QString *metadataError=nullptr)
         dateError+=QStringLiteral("The stored last-modified time precedes the creation time. ");
         modifiedAt.clear();
     }
-    return {q.value(0).toString(),q.value(1).toString(),q.value(2).toString(),q.value(3).toString(),q.value(4).toString(),q.value(5).toString(),q.value(6).toInt(),
-            readMetadata(q.value(7).toString(),QStringLiteral("narrations"),metadataError),
-            readMetadata(q.value(8).toString(),QStringLiteral("narration fingerprints"),metadataError),createdAt,modifiedAt,dateError,storedLocalOnly(q)};
+    return {q.value(offset).toString(),q.value(offset+1).toString(),q.value(offset+2).toString(),q.value(offset+3).toString(),q.value(offset+4).toString(),q.value(offset+5).toString(),q.value(offset+6).toInt(),
+            readMetadata(q.value(offset+7).toString(),QStringLiteral("narrations"),metadataError),
+            readMetadata(q.value(offset+8).toString(),QStringLiteral("narration fingerprints"),metadataError),createdAt,modifiedAt,dateError,storedLocalOnly(q)};
 }
 struct model::Variant readVariant(const QSqlQuery &q, QString *storageError=nullptr)
 {
@@ -347,6 +347,7 @@ bool DatabaseWorker::migrate()
             "CREATE TABLE IF NOT EXISTS local_events(id TEXT PRIMARY KEY,target_type TEXT NOT NULL,target_id TEXT NOT NULL,event TEXT NOT NULL,echoed INTEGER NOT NULL DEFAULT 0)",
             "CREATE INDEX IF NOT EXISTS local_events_target ON local_events(target_type,target_id)",
             "CREATE TABLE IF NOT EXISTS change_origins(id TEXT PRIMARY KEY,base_cursor INTEGER NOT NULL,previous_id TEXT)",
+            "CREATE TABLE IF NOT EXISTS active_conflicts(entity TEXT NOT NULL,id TEXT NOT NULL,preserve_local INTEGER NOT NULL,current_page INTEGER NOT NULL,PRIMARY KEY(entity,id))",
             "CREATE TABLE IF NOT EXISTS remote_pending(seq INTEGER PRIMARY KEY,event_id TEXT UNIQUE NOT NULL,event TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS remote_deletion_scopes(seq INTEGER PRIMARY KEY,scopes TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS entity_sequences(entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(entity_type,entity_id))",
@@ -822,11 +823,26 @@ bool DatabaseWorker::publishSnapshot()
     QList<struct model::Deck> savedDecks;
     const QString now=model::nowUtc();
     const QStringList countFields{QStringLiteral("cardCount"),QStringLiteral("totalCount"),QStringLiteral("variantCount"),
-        QStringLiteral("dueCount"),QStringLiteral("laterCount"),QStringLiteral("newDueCount"),QStringLiteral("reviewDueCount"),QStringLiteral("invalidCardCount")};
+        QStringLiteral("dueCount"),QStringLiteral("laterCount"),QStringLiteral("newDueCount"),QStringLiteral("reviewDueCount"),QStringLiteral("invalidCardCount"),QStringLiteral("conflictedCardCount")};
     const auto warning=[this](const QString &code,const QString &message,const QString &detail) {
         m_collectionIssues.append(QVariantMap{{"code",code},{"message",message},{"detail",detail.left(4096)}});
     };
     QSqlQuery query(m_db);
+    QSet<QString> conflictedDecks;
+    QSet<QString> conflictedCards;
+    if (!query.exec("SELECT entity,id FROM active_conflicts")) {
+        fail("STORAGE_READ","Could not check review eligibility. Check collection storage and retry.",query.lastError().text());
+        return false;
+    }
+    while (query.next()) {
+        auto &ids=query.value(0).toString()=="card" ? conflictedCards : conflictedDecks;
+        ids.insert(query.value(1).toString());
+    }
+    if (query.lastError().isValid()) {
+        fail("STORAGE_READ","Reading active conflicts stopped early. Check collection storage and retry.",query.lastError().text());
+        return false;
+    }
+    m_conflictedCards=std::move(conflictedCards);
     if (!query.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks ORDER BY name,id")) {
         fail("STORAGE_READ","Could not read saved decks. No cards have been removed by this failed load. Check storage and retry.",query.lastError().text());return false;
     }
@@ -834,6 +850,7 @@ bool DatabaseWorker::publishSnapshot()
         const struct model::Deck savedDeck=readDeck(query);
         savedDecks.append(savedDeck);
         QVariantMap map=model::toMap(savedDeck);
+        map.insert("syncConflict",conflictedDecks.contains(savedDeck.id));
         if (!savedDeck.tagVocabularyError.isEmpty()) {
             map.insert("tagVocabularyError",savedDeck.tagVocabularyError);
             warning(QStringLiteral("DECK_TAG_VOCABULARY"),QStringLiteral("A deck's tag vocabulary needs repair. Its cards remain available."),savedDeck.tagVocabularyError);
@@ -872,7 +889,8 @@ bool DatabaseWorker::publishSnapshot()
             map.insert("dateMetadataError",note.dateMetadataError);
             warning("CARD_DATE_METADATA","A card has invalid date metadata. Its content and review remain available; preserve a recovery copy before repairing its dates.",QStringLiteral("Card %1: %2").arg(note.id,note.dateMetadataError));
         }
-        map.insert("loadError",issue);map.insert("reviewable",issue.isEmpty());
+        map.insert("loadError",issue);map.insert("reviewable",issue.isEmpty()&&!m_conflictedCards.contains(note.id));
+        map.insert("syncConflict",m_conflictedCards.contains(note.id));
         notes.insert(note.id,note);cards.append(map);
     }
     if (query.lastError().isValid()) {fail("STORAGE_READ","Card reading stopped before completion. Preserve the collection and retry.",query.lastError().text());return false;}
@@ -908,7 +926,7 @@ bool DatabaseWorker::publishSnapshot()
             scheduleMaps.append(saved);
             if (earliest.isEmpty()||schedule.due<earliest) earliest=schedule.due;
             reviewCount+=std::max(0,schedule.reviewCount);
-            if (readable&&schedule.due<=now) {++dueCount;if (schedule.reviewCount==0) ++newDue;else ++reviewDue;}
+            if (map.value("reviewable").toBool()&&schedule.due<=now) {++dueCount;if (schedule.reviewCount==0) ++newDue;else ++reviewDue;}
         }
         map.insert("variants",scheduleMaps);map.insert("due",earliest);map.insert("reviewCount",reviewCount);map.insert("dueCount",dueCount);
         const struct WeaknessSummary unassessed{};
@@ -918,7 +936,7 @@ bool DatabaseWorker::publishSnapshot()
         if (deckIndexes.contains(note.deckId)) {
             QVariantMap deckMap=decks.at(deckIndexes.value(note.deckId)).toMap();
             const QVariantMap increments{{"cardCount",1},{"totalCount",1},{"variantCount",schedules.size()},{"dueCount",dueCount},
-                {"laterCount",readable?schedules.size()-dueCount:0},{"newDueCount",newDue},{"reviewDueCount",reviewDue},{"invalidCardCount",readable?0:1}};
+                {"conflictedCardCount",m_conflictedCards.contains(id)?1:0},{"laterCount",map.value("reviewable").toBool()?schedules.size()-dueCount:0},{"newDueCount",newDue},{"reviewDueCount",reviewDue},{"invalidCardCount",readable?0:1}};
             for (const QString &field:countFields) {
                 const QString own=QStringLiteral("own")+field.left(1).toUpper()+field.mid(1);
                 deckMap[field]=deckMap.value(field).toLongLong()+increments.value(field).toLongLong();
@@ -1180,7 +1198,7 @@ std::optional<QVariantMap> DatabaseWorker::reviewCardByVariant(const QString &va
     const auto schedule=variant(variantId,true);
     const auto note=schedule?card(schedule->cardId):std::nullopt;
     const auto sourceDeck=note?deck(note->deckId):std::nullopt;
-    if (!schedule||!note||!sourceDeck) return std::nullopt;
+    if (!schedule||!note||!sourceDeck||m_conflictedCards.contains(note->id)) return std::nullopt;
     const auto keys=model::variantKeys(*note);
     if (!model::cardFromMap(model::toMap(*note))||!model::variantFromMap(model::toMap(*schedule))
         ||!keys||!keys->contains(schedule->key)||m_cardLoadErrors.contains(note->id)) return std::nullopt;
@@ -1195,7 +1213,7 @@ bool DatabaseWorker::publishQueue(bool resetCurrent)
         QHash<QString,QVariantMap> cache;
         QSqlQuery q(m_db);
         if (m_startupSession) q.setForwardOnly(true);
-        const QString sql=QStringLiteral("SELECT v.id,v.card_id,v.variant_key,v.due,v.review_count,v.stability,v.difficulty,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,d.name,v.graduated AS graduated,n.local_only AS local_only FROM review_variants v JOIN notes n ON n.id=v.card_id JOIN decks d ON d.id=n.deck_id")
+        const QString sql=QStringLiteral("SELECT v.id,v.card_id,v.variant_key,v.due,v.review_count,v.stability,v.difficulty,n.id,n.deck_id,n.kind,n.front,n.back,n.tags,n.point_count,n.narrations,n.narration_fingerprints,n.created_at,n.modified_at,d.name,v.graduated AS graduated,n.local_only AS local_only FROM review_variants v JOIN notes n ON n.id=v.card_id JOIN decks d ON d.id=n.deck_id")
             + (m_startupSession?QStringLiteral(" WHERE v.id=?"):QString{});
         if (!q.prepare(sql)) {fail("REVIEW_LOAD","Could not prepare the review queue. Refresh and try again.",q.lastError().text());return false;}
         if (m_startupSession) {
@@ -1207,12 +1225,12 @@ bool DatabaseWorker::publishQueue(bool resetCurrent)
             QString storageError;
             const struct model::Variant schedule=readVariant(q,&storageError);
             if (!storageError.isEmpty()) continue;
-            if (!members.contains(schedule.id)||(!m_sessionGrades.contains(schedule.id)&&schedule.due>now)) continue;
-            const struct model::Card note{schedule.cardId,q.value(7).toString(),q.value(8).toString(),q.value(9).toString(),q.value(10).toString(),q.value(11).toString(),q.value(12).toInt(),q.value(13).toString().isEmpty()?QVariantMap{}:QJsonDocument::fromJson(q.value(13).toString().toUtf8()).object().toVariantMap(),q.value(14).toString().isEmpty()?QVariantMap{}:QJsonDocument::fromJson(q.value(14).toString().toUtf8()).object().toVariantMap(),{},{},{},storedLocalOnly(q)};
+            if (m_conflictedCards.contains(schedule.cardId)||!members.contains(schedule.id)||(!m_sessionGrades.contains(schedule.id)&&schedule.due>now)) continue;
+            const struct model::Card note=readCard(q,nullptr,7);
             const auto keys=model::variantKeys(note);
             if (!model::cardFromMap(model::toMap(note))||!model::variantFromMap(model::toMap(schedule))
                 ||!keys||!keys->contains(schedule.key)||m_cardLoadErrors.contains(note.id)) continue;
-            cache.insert(schedule.id,reviewCard(note,schedule,q.value(15).toString()));
+            cache.insert(schedule.id,reviewCard(note,schedule,q.value(18).toString()));
         }
         if (q.lastError().isValid()) {fail("REVIEW_LOAD","Could not finish reading the review queue. Refresh and try again.",q.lastError().text());return false;}
         m_queueCache=std::move(cache);
@@ -2266,7 +2284,7 @@ void DatabaseWorker::processStartupReviewSlice(const quint64 generation)
                 }
             }
             if (storageError.isEmpty() && schedule.due<=scan.now && textFieldsValid && validPoints && rotationValid
-                && !m_cardLoadErrors.contains(schedule.cardId)) {
+                && !m_cardLoadErrors.contains(schedule.cardId) && !m_conflictedCards.contains(schedule.cardId)) {
                 QString metadataError;
                 const QVariantMap narrations=readMetadata(due.value(13).toString(),QStringLiteral("narrations"),&metadataError);
                 const QVariantMap fingerprints=readMetadata(due.value(14).toString(),QStringLiteral("narration fingerprints"),&metadataError);
@@ -2619,7 +2637,7 @@ void DatabaseWorker::beginReview(const QString &deckId, const QString &order)
         if (scoped) sessionDeckName=scoped->name;
     }
     QSqlQuery q(m_db);
-    q.prepare("SELECT v.id FROM review_variants v JOIN notes n ON n.id=v.card_id WHERE v.due<=?"+QString(deckId.isEmpty()?"":" AND n.deck_id IN (WITH RECURSIVE descendants(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN descendants ON d.parent_id=descendants.id) SELECT id FROM descendants)")+" ORDER BY v.due,n.id,v.variant_key");
+    q.prepare("SELECT v.id FROM review_variants v JOIN notes n ON n.id=v.card_id WHERE v.due<=? AND NOT EXISTS(SELECT 1 FROM active_conflicts WHERE entity='card' AND id=n.id)"+QString(deckId.isEmpty()?"":" AND n.deck_id IN (WITH RECURSIVE descendants(id) AS (SELECT id FROM decks WHERE id=? UNION SELECT d.id FROM decks d JOIN descendants ON d.parent_id=descendants.id) SELECT id FROM descendants)")+" ORDER BY v.due,n.id,v.variant_key");
     q.addBindValue(model::nowUtc());if (!deckId.isEmpty()) q.addBindValue(deckId);
     if (!q.exec()) {fail("REVIEW_START","Could not start review. Refresh and try again.",q.lastError().text());return;}
     m_sessionId=sessionId;m_sessionStartedAt=sessionStartedAt;m_sessionDeckName=sessionDeckName;
@@ -2733,6 +2751,10 @@ void DatabaseWorker::gradeCard(int grade,double recall,double seconds,const QStr
     if (grade<0||grade>4||!std::isfinite(recall)||recall<0||recall>1||!std::isfinite(seconds)||seconds<0||seconds>86400) {fail("INVALID_GRADE","Choose a grade from 0 to 4 and a recall fraction between 0 and 1.");return;}
     if (!m_sessionActive||!m_sessionOrder.contains(expectedVariant)||m_selectedVariant!=expectedVariant) {fail("REVIEW_STALE","The review card changed. Read the current card and try again.");return;}
     const auto old=variant(expectedVariant,true);
+    if (old&&m_conflictedCards.contains(old->cardId)) {
+        fail("REVIEW_CONFLICT","Resolve the sync conflict before grading this card. Continue with another card.");
+        return;
+    }
     const auto note=old?card(old->cardId):std::nullopt;
     const auto sourceDeck=note?deck(note->deckId):std::nullopt;
     if (!m_sqlDetail.isEmpty()) {
@@ -3267,14 +3289,67 @@ bool DatabaseWorker::applyRemoteEvent(const QVariantMap &event,qint64 seq,bool &
     if (!eventEffects(event,seq,true,applied)) return false;
     return !applied||execute("INSERT INTO seen_events(id,seq) VALUES(?,?)",{event.value("id"),seq});
 }
-bool DatabaseWorker::retryRemoteEvents()
+bool DatabaseWorker::retryRemoteEvents(bool &unresolvedDependencies)
 {
     assert(!m_finalizingHierarchyOrphans);
     const auto resetOrphanPolicy=qScopeGuard([this] { m_finalizingHierarchyOrphans=false; });
     QSqlQuery q(m_db);
-    if (!q.exec("SELECT seq,event FROM remote_pending ORDER BY seq")) {m_sqlDetail=q.lastError().text();return false;}
+    QSet<QString> cards,decks;
+    if (!q.exec("SELECT entity,id FROM active_conflicts WHERE preserve_local=1")) {m_sqlDetail=q.lastError().text();return false;}
+    while (q.next()) (q.value(0).toString()=="card"?cards:decks).insert(q.value(1).toString());
+    if (q.lastError().isValid()) {m_sqlDetail=q.lastError().text();return false;}
+    QSet<QString> protectedContainers;
+    if (!cards.isEmpty()||!decks.isEmpty()) {
+        // A local move can put a protected record under a parent missing from the server's deletion scope.
+        if (!q.exec("WITH RECURSIVE protected(id) AS ("
+                    "SELECT n.deck_id FROM notes n JOIN active_conflicts a ON a.entity='card' AND a.id=n.id WHERE a.preserve_local=1 "
+                    "UNION SELECT id FROM active_conflicts WHERE entity='deck' AND preserve_local=1 "
+                    "UNION SELECT d.parent_id FROM decks d JOIN protected p ON p.id=d.id WHERE d.parent_id!='') "
+                    "SELECT id FROM protected")) {m_sqlDetail=q.lastError().text();return false;}
+        while (q.next()) protectedContainers.insert(q.value(0).toString());
+        if (q.lastError().isValid()) {m_sqlDetail=q.lastError().text();return false;}
+    }
+    const auto competes=[&](const QVariantMap &event,const QString &scopesJson) {
+        if (cards.isEmpty()&&decks.isEmpty()) return false;
+        const QVariantMap payload=object(event,"payload");
+        const QString type=event.value("type").toString();
+        if (type=="card.upsert") return cards.contains(object(payload,"card").value("id").toString());
+        if (type=="card.delete") return cards.contains(payload.value("id").toString());
+        if (type=="deck.upsert") return decks.contains(object(payload,"deck").value("id").toString());
+        if (type=="deck.delete"&&protectedContainers.contains(payload.value("id").toString())) return true;
+        if (type=="history.apply") {
+            for (const QVariant &entry:payload.value("changes").toList()) {
+                const QVariantMap change=entry.toMap();
+                if (change.value("contextOnly").toBool()) continue;
+                const QString id=change.value("id").toString();
+                if ((change.value("entity")=="card"&&cards.contains(id))
+                    ||(change.value("entity")=="deck"&&decks.contains(id))) return true;
+            }
+        }
+        if (scopesJson.isEmpty()) return false;
+        const QVariantMap scopes=QJsonDocument::fromJson(scopesJson.toUtf8()).object().toVariantMap();
+        for (const QVariant &entry:scopes) {
+            const QVariantMap scope=entry.toMap();
+            const QVariantMap deletedCards=object(scope,"cards"),deletedDecks=object(scope,"decks");
+            for (auto it=deletedCards.cbegin();it!=deletedCards.cend();++it) if (cards.contains(it.key())) return true;
+            for (auto it=deletedDecks.cbegin();it!=deletedDecks.cend();++it) if (protectedContainers.contains(it.key())) return true;
+        }
+        return false;
+    };
+    if (!q.exec("SELECT p.seq,p.event,s.id,d.scopes FROM remote_pending p "
+                "LEFT JOIN seen_events s ON p.event_id=s.id LEFT JOIN remote_deletion_scopes d ON d.seq=p.seq ORDER BY p.seq")) {
+        m_sqlDetail=q.lastError().text();return false;
+    }
     QList<QPair<qint64,QVariantMap>> events;
-    while (q.next()) events.append({q.value(0).toLongLong(),QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object().toVariantMap()});
+    QList<QPair<qint64,QVariantMap>> held;
+    while (q.next()) {
+        const QVariantMap event=QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object().toVariantMap();
+        // Record local echoes immediately. Competing writes stay in remote_pending
+        // until the final download page releases the affected records together.
+        if (q.value(2).isNull()&&competes(event,q.value(3).toString())) {held.append({q.value(0).toLongLong(),event});continue;}
+        events.append({q.value(0).toLongLong(),event});
+    }
+    if (q.lastError().isValid()) {m_sqlDetail=q.lastError().text();return false;}
     if (!m_allowHierarchyRepair) {
         QHash<QString,QString> parents;QSqlQuery decks(m_db);
         if (!decks.exec("SELECT id,parent_id FROM decks")) {m_sqlDetail=decks.lastError().text();return false;}
@@ -3296,6 +3371,21 @@ bool DatabaseWorker::retryRemoteEvents()
             return true;
         };
         for (const QString &id : parents.keys()) if (!acyclic(id)) {m_sqlDetail="Deck hierarchy contains a cycle.";return false;}
+    }
+    // Marks have their own server order. A conflict pauses the record's content,
+    // never the protection another device already gave it.
+    for (const auto &[seq,event] : std::as_const(held)) {
+        const QVariantMap payload=object(event,"payload");
+        const QString type=event.value("type").toString();
+        if (type==QStringLiteral("card.upsert") && !applyLocalOnly(QStringLiteral("card"),object(payload,"card"),seq,true)) return false;
+        if (type==QStringLiteral("deck.upsert") && !applyLocalOnly(QStringLiteral("deck"),object(payload,"deck"),seq,true)) return false;
+        if (type!=QStringLiteral("history.apply")) continue;
+        for (const QVariant &entry:payload.value("changes").toList()) {
+            const QVariantMap change=entry.toMap();
+            const QString entity=change.value("entity").toString();
+            if ((entity==QStringLiteral("deck") || entity==QStringLiteral("card"))
+                && !applyLocalOnly(entity,change.value("after").toMap(),seq,true)) return false;
+        }
     }
     const auto hierarchyDeletion=[](const QVariantMap &event) {
         if (event.value("type")==QStringLiteral("deck.delete")) return true;
@@ -3328,6 +3418,7 @@ bool DatabaseWorker::retryRemoteEvents()
             }
         }
     } while (progressed&&!events.isEmpty());
+    unresolvedDependencies=!events.isEmpty();
     return true;
 }
 QVariantMap DatabaseWorker::syncNotices()
@@ -3493,16 +3584,28 @@ void DatabaseWorker::applySyncResponse(const QVariantMap &response)
             // Retryable dependencies remain durable even while the download cursor advances.
             if (!execute("INSERT INTO remote_pending(seq,event_id,event) VALUES(?,?,?) ON CONFLICT(seq) DO UPDATE SET event=CASE WHEN event_id=excluded.event_id THEN event ELSE NULL END",{wrapper.value("seq"),event.value("id"),json(event)})) return false;
         }
+        if (response.contains("activeConflicts")) {
+            // Retain exclusions until the final page has delivered the resolutions.
+            if (!m_hierarchyPageIncomplete&&!execute("UPDATE active_conflicts SET current_page=0")) return false;
+            for (const QVariant &entry : response.value("activeConflicts").toList()) {
+                const QVariantMap record=entry.toMap();
+                if (!execute("INSERT INTO active_conflicts(entity,id,preserve_local,current_page) SELECT input.kind,input.target,"
+                             "EXISTS(SELECT 1 FROM notes WHERE input.kind='card' AND id=input.target) OR "
+                             "EXISTS(SELECT 1 FROM decks WHERE input.kind='deck' AND id=input.target) OR "
+                             "EXISTS(SELECT 1 FROM tombstones WHERE entity_type=input.kind AND entity_id=input.target),1 FROM (SELECT ? AS kind,? AS target) AS input WHERE 1 "
+                             "ON CONFLICT(entity,id) DO UPDATE SET current_page=1",
+                             {record.value("entity"),record.value("id")})) return false;
+            }
+            if (!m_hierarchyPageIncomplete&&!execute("DELETE FROM active_conflicts WHERE current_page=0")) return false;
+        }
         for (const QString &id : acceptedIds) if (!execute("DELETE FROM sync_outbox WHERE id=?",{id})) return false;
-        if (!retryRemoteEvents()
+        if (!retryRemoteEvents(unresolvedDependencies)
             || (!responseCollectionId.isEmpty()
                 && !execute("INSERT INTO metadata(key,value) VALUES('sync_collection_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{responseCollectionId}))
             || !execute("UPDATE metadata SET value=? WHERE key='sync_cursor'",{QString::number(cursor)})) return false;
         QSqlQuery pending(m_db);
         if (!pending.exec("SELECT EXISTS(SELECT 1 FROM sync_outbox)" )||!pending.next()) {m_sqlDetail=pending.lastError().text();return false;}
         hasPendingOutbox=pending.value(0).toBool();
-        if (!pending.exec("SELECT EXISTS(SELECT 1 FROM remote_pending)")||!pending.next()) {m_sqlDetail=pending.lastError().text();return false;}
-        unresolvedDependencies=pending.value(0).toBool();
         notices=syncNotices();
         if (!m_sqlDetail.isEmpty()) return false;
         if (response.contains("conflictSummary")) notices.insert("summary",response.value("conflictSummary"));

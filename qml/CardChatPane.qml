@@ -482,6 +482,8 @@ Item {
     }
     Dialog {
         id: confirmDialog
+        implicitHeight: visible ? implicitHeaderHeight + implicitFooterHeight + topPadding + bottomPadding
+                                  + confirmationText.implicitHeight + 2 * spacing : 0
         property string action: ""
         property string targetThread: ""
         parent: Overlay.overlay
@@ -494,10 +496,15 @@ Item {
         title: action === "delete" ? "Delete chat?" : "Discard unsaved changes?"
         background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.rule }
         Overlay.modal: Rectangle { color: Theme.scrim }
-        contentItem: Label {
-            text: confirmDialog.action === "delete" ? "This removes the selected conversation from this device." : "Restore the last saved chat history and discard changes that could not be saved."
-            color: Theme.ink
-            wrapMode: Text.Wrap
+        contentItem: Item {
+            implicitHeight: confirmationText.implicitHeight
+            Label {
+                id: confirmationText
+                width: Math.max(1, confirmDialog.width - 2 * confirmDialog.padding)
+                text: confirmDialog.action === "delete" ? "This removes the selected conversation from this device." : "Restore the last saved chat history and discard changes that could not be saved."
+                color: Theme.ink
+                wrapMode: Text.Wrap
+            }
         }
         footer: RowLayout {
             spacing: 10

@@ -9,6 +9,7 @@ ColumnLayout {
     property real viewportWidth: ui.width
     property bool showTags: true
     property bool showStudyActions: true
+    property bool gradingBlocked: false
     readonly property bool hasCard: !!app.currentCard.id
     readonly property var weakness: app.currentCard.weakness || ({})
     readonly property var tags: ReviewPresentation.cardTags(app.currentCard)
@@ -223,7 +224,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredHeight: panel.viewportWidth < 600 ? 60 : 68
                     padding: 5
-                    enabled: !app.paused && !app.busy
+                    enabled: !app.paused && !app.busy && !panel.gradingBlocked
                     hint: modelData.label + " recall (" + shortcuts.displayBindings[modelData.action] + ")"
                     contentItem: Column {
                         spacing: 2
@@ -263,7 +264,7 @@ ColumnLayout {
             visible: app.answerRevealed && panel.cardGrade(app.currentCard) === 1
             text: panel.recallLabel(app.currentCard.sessionRecall, app.currentCard.pointCount)
             hint: "Adjust the amount recalled. " + (app.currentCard.pointCount || 1) + " partial answer points: the number of points within this answer that can receive credit for partial grading."
-            enabled: !app.paused && !app.busy
+            enabled: !app.paused && !app.busy && !panel.gradingBlocked
             Layout.alignment: Qt.AlignHCenter
             onClicked: panel.partialRequested()
         }

@@ -299,6 +299,24 @@ std::expected<void,QString> validateResponse(const QVariantMap &response,qint64 
                 return std::unexpected(QStringLiteral("Invalid account conflict totals."));
         if (summary.size()!=3) return std::unexpected(QStringLiteral("Unexpected conflict summary fields."));
     }
+    if (response.contains("activeConflicts")) {
+        const QVariant index=response.value("activeConflicts");
+        const qint64 open=object(response,"conflictSummary").value("open",-1).toLongLong();
+        const QVariantList records=index.toList();
+        if (index.metaType().id()!=QMetaType::QVariantList || records.size()>open
+            || records.size()>model::maxCollectionRecords || (open>0&&records.isEmpty()))
+            return std::unexpected(QStringLiteral("The active conflict list does not match the account summary. Retry sync with a compatible server."));
+        QSet<QString> seen;
+        for (const QVariant &value : records) {
+            const QVariantMap record=value.toMap();
+            const QString entity=record.value("entity").toString();
+            const QString id=record.value("id").toString();
+            if (record.size()!=2 || (entity!="card"&&entity!="deck") || !model::validUuid(id)
+                || seen.contains(entity+id))
+                return std::unexpected(QStringLiteral("The active conflict list contains an invalid or duplicate record. Refresh sync before reviewing."));
+            seen.insert(entity+id);
+        }
+    }
     const QVariant conflicts=response.value("contentConflicts");
     if (conflicts.isValid() && (conflicts.metaType().id()!=QMetaType::QVariantList || conflicts.toList().size()>1000))
         return std::unexpected(QStringLiteral("Content conflicts must be a bounded array."));

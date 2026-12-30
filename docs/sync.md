@@ -19,18 +19,27 @@ delivery independently of the immutable change JSON. Operational logs contain
 diagnostics and are separate from both ledgers.
 
 In Settings > Sync, save the server address, then save a device token.
-Verify the account and synchronize manually before enabling automatic sync.
-Automatic sync defaults to off. When enabled, the app syncs after three
-seconds in the foreground and every five minutes after success. Failures
-retry at increasing intervals up to fifteen minutes while active. Editing
-the server address or clearing the token disables automatic sync. The last
-success time is specific to the saved server address. Old timestamps without
-an associated address are ignored. Sync manually before leaving a device
-to send recent changes immediately.
+Start with **Synchronize now**. A successful manual sync with no open
+conflicts enables automatic sync for this collection and server unless
+**Always sync manually** is selected. Automatic sync runs three seconds
+after returning to the foreground and every five minutes while active.
+Transient failures retry with increasing delays up to fifteen minutes. An
+outage reminder appears after thirty minutes of active use. Authentication
+and other failures requiring intervention pause automatic sync. Check the
+details in Settings, correct the problem and sync manually.
+
+An open content conflict pauses automatic sync across restarts. While
+paused, even in always-manual mode, the active app checks account status
+every five minutes. This authenticated check sends no changes and leaves
+the download cursor and local content alone. If another device resolves the
+conflicts, choose **Sync now** to receive the decisions. A conflict-free
+manual sync is required to resume automatic sync after the last decision.
+Marking notices read does not lift the pause.
 
 ### First sync with independent collections
 
-Before connecting two populated devices, export a separate portable backup
+Select **Always sync manually** on both devices. Before connecting them,
+export a separate portable backup
 on each one and keep both originals. A fresh server starts with an empty
 master ledger. Sync one device to completion, then sync the other, then
 sync the first again. Leave automatic sync off until you have checked both.
@@ -44,7 +53,7 @@ before trying to repair it. Never clear a device to make the other one win.
 
 ### Reviewing conflicts
 
-Open **Settings > Sync > Review conflicts** after a successful sync. The
+Choose **View conflicts** in the banner or in **Settings > Sync**. The
 account totals distinguish content needing a decision, completed decisions
 and automatic schedule repairs. Deck hierarchy repairs have their own notice.
 Totals survive restart and remain available offline. Opening a version or
@@ -69,7 +78,8 @@ browsing resolution history syncs the device and requires the connection.
   folder's metadata. When a version is a deletion or there have been newer
   writes, **Recover copy** copies the selected saved version instead.
 - If newer changes exist, **Keep latest changes** closes the conflict without
-  rewriting the record. Selecting a historical version can replace those changes.
+  rewriting the record. Recover a separate copy to preserve a historical
+  version. An older preview cannot overwrite newer proposals.
 - Confirm the decision, then sync the other devices. **Resolution history**
   shows the original versions and the decision. Marking notices read only
   clears this device's unread indicators.
@@ -300,9 +310,19 @@ the map, and clients that omit it receive request-cursor conflict detection.
 Neither side rewrites the original change JSON.
 
 Servers advertising `conflict-recovery` return `conflictSummary` with account
-counts for `open`, `resolved` and `scheduleRepairs`. An authenticated
-`POST /v1/sync` with the bound `collectionId` can include `conflictReview`
-with `status` (`open` or `resolved`) and a zero-based `offset`. Only the final
+counts for `open`, `resolved` and `scheduleRepairs`. The updated server also provides
+these totals on authenticated `GET /v1/info`. Each sync page carries
+`activeConflicts`, a distinct list of open card and deck IDs across the
+account. Several incidents may concern a single record. The server rejects
+an index over 4 MiB before committing uploads. Upgrade the server first.
+The client checks for the `active-conflicts` capability before uploading.
+An account already over the index limit needs administrator assistance.
+The same response limit applies to decisions.
+
+An authenticated `POST /v1/sync` with the bound `collectionId` can include `conflictReview`
+with `status` (`open` or `resolved`) and a zero-based `offset`. A direct link
+to an open conflict also sends a `target` containing `entity` and `id`. The
+server finds its current position or rejects the stale link. Only the final
 download page includes a preview of one conflict. The preview identifies
 the record, the two source changes, their authors and the ledger position.
 A deletion has a null record. Media references remain ordinary content,
@@ -313,7 +333,7 @@ An open review can submit a `decision` containing its preview's `seq`,
 accept `use-earlier` or `use-incoming` to apply a version, and `merge-earlier`
 or `merge-incoming` with an `edits` object for manual changes to the selected
 base. Plain `earlier` and `incoming` copy that version. The `keep` choice
-leaves live content unchanged. The request must have an empty
+retains the server result. Devices replay held changes on their next sync. The request must have an empty
 upload batch. The server checks the preview position and accepts one
 decision per conflict. It appends a row to `conflict_decisions` and any
 required content changes to the master ledger in the same transaction. Keep
@@ -538,9 +558,17 @@ saving before sync stops; its changes and collection binding are retained, and
 no further page is requested. Endpoint and credential changes are unavailable
 until the local application finishes. Sync again to continue any remaining work.
 
-Concurrent edits of the same card or deck use server arrival order, independent
-of device wall clocks. The later change replaces the whole record, even when
-the edits affect different fields. The server retains both change objects,
+The server orders concurrent edits by arrival and stores whole records.
+For open conflicts the client retains a saved local record or deletion
+and defers competing writes until resolution. This includes a deck deletion
+whose recorded scope contains a conflicting card and an undo that touches
+a conflicting record. A fresh device without a saved version follows server
+order.
+
+Conflicted cards leave the review queue and Review Pit Stop until resolution
+arrives. A deck-only conflict does not exclude its cards.
+
+The server retains both change objects,
 checks for conflicts against the original ledger position and returns the
 conflict details with the affected page. The client reports a completed sync with content conflicts
 and up to ten affected record IDs so the user can inspect the result. The total

@@ -73,10 +73,17 @@ Dialog {
         versions.currentIndex = 0
         sync.reviewConflicts(category, index)
     }
-    function showCategory(status) {
+    function showCategory(status, entity, id) {
         category = status
         open()
-        load(0)
+        if (entity && id) {
+            mergeBase = ""
+            drafting = false
+            pendingChoice = ""
+            draftKey = ""
+            versions.currentIndex = 0
+            sync.reviewRecordConflict(entity, id)
+        } else load(0)
     }
     function describe(value) {
         if (!value) return "This change deleted the record."
@@ -275,7 +282,7 @@ Dialog {
                 if (review.drafting && !review.validDraft)
                     return review.card ? "Enter a question and an answer, or use a cloze prompt." : "Enter a deck name."
                 if (review.merging) return "The draft keeps other settings from the selected starting version."
-                return review.page.newer ? "This record has newer changes. Review them before replacing it."
+                return review.page.newer ? "This record has newer changes. Keep them or recover a separate copy of a displayed version."
                     : "Choose a device version or start a manual merge from the selected version."
             }
         }
@@ -287,6 +294,7 @@ Dialog {
                 primary: true
                 text: (review.record ? "Use version from " : "Use deletion from ")
                       + (review.version.local ? "this device" : review.device(review.version))
+                enabled: !review.page.newer
                 onClicked: review.pendingChoice = "use-" + review.side
             }
             RowLayout {
@@ -294,7 +302,7 @@ Dialog {
                 AppButton {
                     Layout.fillWidth: true
                     text: "Merge manually"
-                    enabled: !!review.record
+                    enabled: !!review.record && !review.page.newer
                     onClicked: review.startDraft()
                 }
                 AppButton {

@@ -186,6 +186,7 @@ private:
     QString m_sqlDetail;
     QHash<QString, QVariantMap> m_cardLoadErrors;
     QSet<QString> m_cardDateErrors;
+    QSet<QString> m_conflictedCards;
     QVariantList m_collectionIssues;
     QString m_lastRecoveryBackup;
     QSet<QString> m_invalidScheduleValues;
@@ -301,7 +302,7 @@ private:
     std::optional<QVariantMap> reviewCardByVariant(const QString &variantId);
     bool migrate();
     bool applyRemoteEvent(const QVariantMap &event, qint64 seq, bool &applied);
-    bool retryRemoteEvents();
+    bool retryRemoteEvents(bool &unresolvedDependencies);
     QVariantMap syncNotices();
     bool pendingEntity(const QString &type, const QString &id);
     bool pendingRestore(const QString &type, const QString &id, bool authoritativeOnly = false);

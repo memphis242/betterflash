@@ -1202,19 +1202,19 @@ ApplicationWindow {
             app.navigateReview(1)
             break
         case "gradeMissed":
-            app.grade(0)
+            if (!app.currentCard.syncConflict) app.grade(0)
             break
         case "gradePartial":
-            partialDialog.open()
+            if (!app.currentCard.syncConflict) partialDialog.open()
             break
         case "gradeHard":
-            app.grade(2)
+            if (!app.currentCard.syncConflict) app.grade(2)
             break
         case "gradeGood":
-            app.grade(3)
+            if (!app.currentCard.syncConflict) app.grade(3)
             break
         case "gradeEasy":
-            app.grade(4)
+            if (!app.currentCard.syncConflict) app.grade(4)
             break
         case "defer":
             app.deferCard()
@@ -1339,6 +1339,15 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
+            AppButton {
+                objectName: "syncConflictNavigation"
+                visible: sync.openConflictCount > 0
+                text: window.compactLayout ? String(sync.openConflictCount)
+                    : sync.openConflictCount + (sync.openConflictCount === 1 ? " conflict" : " conflicts")
+                hint: "Open synchronization conflicts"
+                Accessible.name: "Open " + sync.openConflictCount + " synchronization conflicts"
+                onClicked: window.openConflictReview()
+            }
             Label {
                 textFormat: Text.PlainText
                 visible: window.width >= 700
@@ -1454,6 +1463,15 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
+            SyncStatusBanner {
+                objectName: "syncStatusBanner"
+                Layout.fillWidth: true
+                controller: sync
+                onViewConflictsRequested: window.openConflictReview()
+                onConnectionRequested: window.openSyncConnectionDialog()
+                onSignInRequested: window.openCredentials("sync")
+                onSynchronizeRequested: sync.synchronize()
+            }
             Rectangle {
                 objectName: "collectionIssueNotice"
                 visible: app.collectionLoaded && app.collectionIssues.length > 0
@@ -3670,6 +3688,12 @@ ApplicationWindow {
     function openSyncConfig() {
         page = 3
         settings.section = 4
+    }
+    function openConflictReview(entity, id) {
+        settings.openConflictReview(entity || "", id || "")
+    }
+    function openSyncConnectionDialog() {
+        syncConfigDialog.open()
     }
     function exportData(destination) {
         const path = typeof destination === "string" ? destination.trim() : ""

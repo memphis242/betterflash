@@ -62,6 +62,7 @@ EVENT_BYTES = 3 * 1024 * 1024
 RESPONSE_BYTES = 6 * 1024 * 1024
 DELETION_SCOPE_BYTES = 24 * 1024 * 1024
 MAX_RESPONSE_BYTES = 31 * 1024 * 1024
+MAX_ACTIVE_CONFLICT_BYTES = 4 * 1024 * 1024
 MEDIA_LIMIT = 20 * 1024 * 1024
 NARRATION_SAMPLE_RATE = 16000
 NARRATION_CHANNELS = 1
@@ -1161,10 +1162,31 @@ class Store:
     @staticmethod
     def conflict_summary(database):
         # Schedule repairs are automatic. Content conflicts require a shared decision.
-        total, repaired, resolved = database.execute(
-            "SELECT (SELECT COUNT(*) FROM content_conflicts),"
-            "(SELECT COUNT(*) FROM graduation_resolutions),(SELECT COUNT(*) FROM conflict_decisions)").fetchone()
-        return {"open": total - repaired - resolved, "resolved": resolved, "scheduleRepairs": repaired}
+        unresolved, resolved, repaired = database.execute(
+            "SELECT COUNT(*) FILTER (WHERE d.seq IS NULL), COUNT(*) FILTER (WHERE d.seq IS NOT NULL), "
+            "(SELECT COUNT(*) FROM graduation_resolutions) "
+            "FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+            "WHERE NOT EXISTS (SELECT 1 FROM graduation_resolutions g WHERE g.resolution_seq=c.seq)"
+        ).fetchone()
+        return {"open": unresolved, "resolved": resolved, "scheduleRepairs": repaired}
+
+    @staticmethod
+    def active_conflicts(database):
+        conflicts = []
+        size = 2
+        rows = database.execute(
+            "SELECT DISTINCT c.entity,c.entity_id FROM content_conflicts c "
+            "WHERE NOT EXISTS (SELECT 1 FROM conflict_decisions d WHERE d.seq=c.seq "
+            "AND d.entity=c.entity AND d.entity_id=c.entity_id) "
+            "AND NOT EXISTS (SELECT 1 FROM graduation_resolutions g WHERE g.resolution_seq=c.seq) "
+            "ORDER BY c.entity,c.entity_id")
+        for row in rows:
+            entry = {"entity": row[0], "id": row[1]}
+            size += len(json.dumps(entry, separators=(",", ":"), ensure_ascii=False).encode()) + bool(conflicts)
+            if size > MAX_ACTIVE_CONFLICT_BYTES:
+                raise ProtocolError("CONFLICT_INDEX_LIMIT", "The active conflict index exceeds the sync response limit. Contact the server administrator and retain the local collection.", 413)
+            conflicts.append(entry)
+        return conflicts
 
     @staticmethod
     def conflict_version(database, seq, entity, identifier):
@@ -1184,6 +1206,19 @@ class Store:
     def conflict_page(database, review, summary, cursor):
         status = review["status"]
         offset = min(review["offset"], max(0, summary[status] - 1))
+        if "target" in review:
+            target = review["target"]
+            match = database.execute(
+                "SELECT position FROM (SELECT c.entity,c.entity_id,"
+                "ROW_NUMBER() OVER (ORDER BY c.seq DESC,c.entity DESC,c.entity_id DESC)-1 AS position "
+                "FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+                "WHERE d.seq IS NULL AND NOT EXISTS "
+                "(SELECT 1 FROM graduation_resolutions g WHERE g.resolution_seq=c.seq)) "
+                "WHERE entity=? AND entity_id=? ORDER BY position LIMIT 1",
+                (target["entity"], target["id"])).fetchone()
+            if match is None:
+                raise ProtocolError("CONFLICT_CHANGED", "This record no longer has an open conflict. Sync to refresh the collection.", 409)
+            offset = match[0]
         page = {"status": status, "offset": offset, "cursor": cursor}
         if not summary[status]:
             return page
@@ -1331,6 +1366,9 @@ class Store:
         timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         copy_id, changes = None, []
         if choice.startswith(("use-", "merge-")):
+            head = database.execute("SELECT seq FROM content_heads WHERE entity=? AND entity_id=?", key[1:]).fetchone()
+            if head and head[0] > key[0]:
+                raise ProtocolError("NEWER_PROPOSAL", "This record has newer changes. Keep the latest changes or recover a separate copy.", 409)
             source = row[0] if choice.endswith("-earlier") else key[0]
             record = self.conflict_version(database, source, key[1], key[2])["record"]
             if "edits" in decision:
@@ -1373,7 +1411,10 @@ class Store:
             raise ProtocolError("INVALID_REQUEST", "Review clock adjustment must be whole milliseconds within one day.")
         review = body.get("conflictReview", {})
         if "conflictReview" in body and (
-                not collection_id or not isinstance(review, dict) or not review.keys() <= {"status", "offset", "decision"}
+                not collection_id or not isinstance(review, dict) or not review.keys() <= {"status", "offset", "decision", "target"}
+                or ("target" in review and (review.get("status") != "open" or "decision" in review
+                    or not isinstance(review["target"], dict) or set(review["target"]) != {"entity", "id"}
+                    or review["target"]["entity"] not in ("card", "deck") or not valid_uuid(review["target"]["id"])))
                 or review.get("status") not in ("open", "resolved") or type(review.get("offset")) is not int
                 or not 0 <= review["offset"] <= 9007199254740991
                 or ("decision" in review and (events or review["status"] != "open"))):
@@ -1488,6 +1529,7 @@ class Store:
                             "hierarchyResolutionCount": hierarchy_count}
                 summary = self.conflict_summary(database)
                 response["conflictSummary"] = summary
+                response["activeConflicts"] = self.active_conflicts(database)
                 if review and next_cursor == latest:
                     if response_bytes > RESPONSE_BYTES:
                         # A single oversized deletion can fill the transport envelope.
@@ -1496,6 +1538,8 @@ class Store:
                         response["hasMore"] = True
                     else:
                         response["conflictReview"] = self.conflict_page(database, review, summary, latest)
+                if len(json.dumps(response, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()) > MAX_RESPONSE_BYTES:
+                    raise ProtocolError("SYNC_RESPONSE_LIMIT", "The sync response exceeds the supported size. Contact the server administrator and retain the local collection.", 413)
                 if latest > initial_latest or "decision" in review:
                     self.budget.check_database(database, ProtocolError)
                 database.commit()
@@ -1707,9 +1751,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/info":
             store = self.authorized(body=body)
             if store is not None:
-                self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
-                                     "serverTimeMs": time.time_ns() // 1_000_000,
-                                     "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place"]}, body=body)
+                try:
+                    with closing(store.connect()) as database:
+                        summary = store.conflict_summary(database)
+                except (OSError, sqlite3.Error) as failure:
+                    diagnostics.record(40, "info_storage_failed", request_id=self._request_id, **diagnostics.cause(failure))
+                    self.send_error_value(ProtocolError("STORAGE_ERROR", "Cannot read sync account status. Check server storage and logs, then retry.", 500), body=body)
+                else:
+                    self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
+                                         "serverTimeMs": time.time_ns() // 1_000_000, "conflictSummary": summary,
+                                         "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place", "active-conflicts"]}, body=body)
             return
         match = MEDIA_RE.fullmatch(path)
         if not match:
