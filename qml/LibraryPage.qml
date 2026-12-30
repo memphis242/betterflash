@@ -1034,6 +1034,18 @@ Item {
                             Item { visible: !treeRow.modelData.hasChildren; implicitWidth: 26; implicitHeight: 30 }
                             Icon { kind: treeRow.modelData.expanded ? "folder-open" : "folder"; width: 22; height: 22; stroke: ui.selectedDeck.id === treeRow.modelData.id ? Theme.accent : Theme.inkMuted }
                             Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: treeRow.modelData.deck.name; color: library.searchingDecks && !treeRow.modelData.actualMatch ? Theme.inkMuted : Theme.ink; font.family: Theme.contentFont; font.pixelSize: 17; elide: Text.ElideRight }
+                            AppButton {
+                                visible: !!treeRow.modelData.deck.syncConflict
+                                    || Number(treeRow.modelData.deck.conflictedCardCount || 0) > 0
+                                text: treeRow.modelData.deck.syncConflict ? "Deck conflict"
+                                    : Number(treeRow.modelData.deck.conflictedCardCount || 0) + " card conflicts"
+                                hint: treeRow.modelData.deck.syncConflict
+                                    ? "Open this deck conflict"
+                                    : "Open conflicts involving cards in this deck"
+                                onClicked: treeRow.modelData.deck.syncConflict
+                                    ? ui.openConflictReview("deck", treeRow.modelData.id)
+                                    : ui.openConflictReview()
+                            }
                             Label {
                                 visible: library.searchingDecks && treeRow.modelData.actualMatch
                                 text: library.deckMatchLabel(treeRow.modelData)
@@ -1048,6 +1060,7 @@ Item {
                         }
                         MouseArea {
                             id: treeMouse
+                            z: -1
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
@@ -1491,6 +1504,12 @@ Item {
                                 spacing: 5
                                 RowLayout { Layout.fillWidth: true; spacing: 8
                                     Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    AppButton {
+                                        visible: !!cardRow.modelData.syncConflict
+                                        text: "Conflict"
+                                        hint: "Open this card conflict"
+                                        onClicked: ui.openConflictReview("card", cardRow.modelData.id)
+                                    }
                                     Label {
                                         visible: !!(cardRow.modelData.loadError && cardRow.modelData.loadError.code)
                                         text: "Needs repair"

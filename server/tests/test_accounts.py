@@ -235,6 +235,21 @@ class AccountTests(unittest.TestCase):
                                self.stores["11111111-1111-4111-8111-111111111111"].media)
         self.assertEqual(restarted.collection_id, collection_id)
 
+    def test_info_reports_authenticated_read_only_conflict_summary(self):
+        first = self.event()
+        self.assertEqual(self.sync([first])[0], 200)
+        second = json.loads(json.dumps(first))
+        second["id"] = str(uuid4())
+        second["payload"]["deck"]["name"] = "Another edit"
+        self.assertEqual(self.sync([second])[0], 200)
+        self.assertEqual(self.request("GET", "/v1/info", token="invalid")[0], 401)
+        self.assertEqual(self.request("GET", "/v1/info", token="beta-token")[1]["conflictSummary"]["open"], 0)
+        for _ in range(2):
+            status, info = self.request("GET", "/v1/info")
+            self.assertEqual(status, 200)
+            self.assertEqual(info["conflictSummary"], {"open": 1, "resolved": 0, "scheduleRepairs": 0})
+        self.assertEqual(self.sync([], cursor=2)[1]["cursor"], 2)
+
     def test_old_protocol_cannot_append_events(self):
         event = self.event()
         body = json.dumps({"deviceId": event["deviceId"], "cursor": 0, "events": [event]}).encode()

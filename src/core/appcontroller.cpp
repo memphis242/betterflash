@@ -727,7 +727,7 @@ bool AppController::dueCountsMismatch(const QDateTime &now,QDateTime *earliestFu
     bool mismatch=false;
     for (const QVariant &cardValue : m_cards) {
         const QVariantMap card=cardValue.toMap();
-        if (!card.value("loadError").toMap().isEmpty()) continue;
+        if (card.value("syncConflict").toBool()||!card.value("loadError").toMap().isEmpty()) continue;
         int actualDueCount=0;
         for (const QVariant &variantValue : card.value("variants").toList()) {
             const QString text=variantValue.toMap().value("due").toString();

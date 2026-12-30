@@ -33,6 +33,7 @@ Item {
     }
     onQueueCollapsedChanged: preferences.reviewQueueCollapsed = queueCollapsed
     readonly property var reviewCards: app.reviewCards
+    readonly property int conflictedCardCount: app.cards.filter(card => !!card.syncConflict).length
     readonly property var weakness: app.currentCard.weakness || ({})
     readonly property bool weakCard: !!weakness.assessed && Number(weakness.score) >= 25
     function cardTags(card) { return ReviewPresentation.cardTags(card); }
@@ -204,6 +205,20 @@ Item {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                     }
+                    RowLayout {
+                        visible: !!app.currentCard.syncConflict
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: "This card has a sync conflict. Resolve it before grading."
+                            color: Theme.warning
+                            wrapMode: Text.Wrap
+                        }
+                        AppButton {
+                            text: "View conflict"
+                            onClicked: ui.openConflictReview("card", app.currentCard.cardId || app.currentCard.id)
+                        }
+                    }
                 }
                 GlyphButton {
                     objectName: "reviewMenuButton"
@@ -296,6 +311,22 @@ Item {
                 Layout.fillWidth: true
                 spacing: 4
                 visible: !page.queueCollapsed
+                RowLayout {
+                    visible: page.conflictedCardCount > 0
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: page.conflictedCardCount + (page.conflictedCardCount === 1
+                            ? " card is excluded from review while its conflict is open."
+                            : " cards are excluded from review while their conflicts are open.")
+                        color: Theme.warning
+                        wrapMode: Text.Wrap
+                    }
+                    AppButton {
+                        text: "View conflicts"
+                        onClicked: page.ui.openConflictReview()
+                    }
+                }
                 Flickable {
                     id: reviewQueuePreviewList
                     objectName: "reviewQueuePreview"
@@ -755,6 +786,7 @@ Item {
                         ReviewCardPanel {
                             id: reviewCardPanel
                             ui: page.ui
+                            gradingBlocked: !!app.currentCard.syncConflict
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.minimumHeight: 0
@@ -884,7 +916,7 @@ Item {
                 text: "Change rating"
                 primary: true
                 Layout.alignment: Qt.AlignRight
-                enabled: !app.busy && !app.paused
+                enabled: !app.busy && !app.paused && !app.currentCard.syncConflict
                 onClicked: app.confirmGradeCorrection()
             }
         }

@@ -383,7 +383,7 @@ void CoreTest::deckHierarchyMigratesFromV2()
         QVERIFY(!app.cards().isEmpty());QVERIFY(app.cards().first().toMap().value("id").toString()==cardId);
         QVariantMap found;for (const QVariant &value:app.decks()) if (value.toMap().value("id")==deckId) found=value.toMap();
         QCOMPARE(found.value("parentId").toString(),QString());QVERIFY(variant(found.isEmpty()?QVariantMap{}:card(app,cardId),QStringLiteral("forward")).value("id")==variantId);
-        struct DatabaseAccess db(app.storagePath());QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),8);QVERIFY(db.run("SELECT parent_id FROM decks WHERE id='"+deckId+"'"));
+        struct DatabaseAccess db(app.storagePath());QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),10);QVERIFY(db.run("SELECT parent_id FROM decks WHERE id='"+deckId+"'"));
     }
 }
 void CoreTest::schemaSevenMigrationPreservesShortScheduleAndHistory()
@@ -419,7 +419,7 @@ void CoreTest::schemaSevenMigrationPreservesShortScheduleAndHistory()
         QCOMPARE(migrated.value("stability").toDouble(),0.25);
         QCOMPARE(app.history(),history);
         struct DatabaseAccess db(app.storagePath());
-        QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),8);
+        QSqlQuery query(db.db);QVERIFY(query.exec("PRAGMA user_version"));QVERIFY(query.next());QCOMPARE(query.value(0).toInt(),10);
         QCOMPARE(db.count("reviews"),1);QCOMPARE(db.count("sync_outbox"),outboxCount);
         QCOMPARE(db.count("review_variants"),1);
         app.startReview(deckId);QVERIFY(idle(app));QCOMPARE(app.queueCount(),1);

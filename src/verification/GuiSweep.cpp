@@ -150,11 +150,25 @@ public:
     bool run()
     {
         const QString selectedCase=qEnvironmentVariable("BETTERFLASH_GUI_CASE");
-        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery"),"gui_case_supported",
+        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery"),"gui_case_supported",
                    QStringLiteral("BETTERFLASH_GUI_CASE=%1; use an empty value for the complete sweep or due-search for the focused case.").arg(selectedCase))) return finish();
         if (!check(m_window != nullptr, "window_created")) return finish();
         assert(m_window);
         if (!check(waitUntil([this] { return !m_app.busy(); }), "collection_ready")) return finish();
+        if (selectedCase==QStringLiteral("sync")) {
+            call("openSyncConfig");
+            check(visible("synchronize"),"manual_sync_available");
+            check(!visible("syncStatusBanner"),"no_spurious_sync_alert");
+            emit m_app.syncNoticesChanged({{"summary",QVariantMap{{"open",3},{"resolved",0},{"scheduleRepairs",0}}}});
+            for (const QSize size : {QSize(1320,860),QSize(390,780)}) {
+                resize(size.width(),size.height());
+                const QRectF viewport(QPointF(),size);
+                for (const QString &name : {QStringLiteral("syncStatusBanner"),QStringLiteral("syncConflictNavigation")})
+                    check(visible(name)&&viewport.contains(rect(name)),"sync_control_accessible_"+name);
+                screenshot(QStringLiteral("sync-conflicts-%1").arg(size.width()));
+            }
+            return finish();
+        }
         if (selectedCase==QStringLiteral("recovery")) {
             if (!check(m_app.cards().isEmpty(),"recovery_isolated_collection")) return finish();
             m_app.createDeck(QStringLiteral("Recovery fixture")); check(waitUntil([this] {return !m_app.busy();}),"recovery_operation_completed");

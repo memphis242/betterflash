@@ -46,6 +46,7 @@ class ConflictTests(unittest.TestCase):
         page = self.sync([concurrent], device=other_device)
         self.assertEqual(page["contentConflictCount"], 1001)
         self.assertEqual(len(page["contentConflicts"]), 1000)
+        self.assertEqual({item["id"] for item in page["activeConflicts"]}, {deck["id"] for deck in decks})
         retry = self.sync([concurrent], device=other_device)
         self.assertEqual(retry["contentConflictCount"], 1001)
         with closing(self.store.connect()) as database:
@@ -167,12 +168,60 @@ class ConflictTests(unittest.TestCase):
         self.sync([self.event("deck.upsert", {"deck": {**d, "name": "Edit"}}) for d in decks])
         view = self.review(4, offset=1)["conflictReview"]
         self.assertNotEqual(view["id"], self.review(4)["conflictReview"]["id"])
+        target = {"entity": "deck", "id": view["id"]}
+        self.assertEqual(self.review(4, target=target)["conflictReview"], view)
         decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
         page = self.review(4, offset=1, decision={**decision, "choice": "keep"})
         self.assertEqual(page["events"], [])
+        with self.assertRaises(main.ProtocolError) as rejected:
+            self.review(4, target=target)
+        self.assertEqual(rejected.exception.code, "CONFLICT_CHANGED")
         self.assertEqual(page["conflictReview"]["offset"], 0)
         self.assertEqual(self.sync([], 4, str(uuid4()))["conflictSummary"]["open"], 1)
         self.assertEqual(self.review(4, "resolved")["conflictReview"]["choice"], "keep")
+
+    def test_active_conflicts_are_complete_distinct_and_follow_decisions(self):
+        deck = self.deck()
+        self.sync([self.event("deck.upsert", {"deck": deck})])
+        for name in ("Phone", "Tablet"):
+            other = str(uuid4())
+            self.sync([self.event("deck.upsert", {"deck": {**deck, "name": name}}, other)], device=other)
+        page = self.sync([], 3)
+        self.assertEqual(page["activeConflicts"], [{"entity": "deck", "id": deck["id"]}])
+        self.assertEqual(page["conflictSummary"]["open"], 2)
+        view = self.review(3)["conflictReview"]
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        self.review(3, decision={**decision, "choice": "keep"})
+        self.assertEqual(self.sync([], 3)["activeConflicts"], [{"entity": "deck", "id": deck["id"]}])
+        view = self.review(3)["conflictReview"]
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        self.review(3, decision={**decision, "choice": "keep"})
+        self.assertEqual(self.sync([], 3)["activeConflicts"], [])
+
+    def test_newer_proposal_cannot_be_replaced_by_historical_preview(self):
+        deck = self.deck()
+        self.sync([self.event("deck.upsert", {"deck": deck})])
+        other = str(uuid4())
+        self.sync([self.event("deck.upsert", {"deck": {**deck, "name": "Phone"}}, other)], device=other)
+        self.sync([self.event("deck.upsert", {"deck": {**deck, "name": "Updated"}})], 2)
+        view = self.review(3)["conflictReview"]
+        self.assertTrue(view["newer"])
+        decision = {key: view[key] for key in ("seq", "id", "entity", "cursor")}
+        with self.assertRaises(main.ProtocolError) as rejected:
+            self.review(3, decision={**decision, "choice": "use-earlier"})
+        self.assertEqual(rejected.exception.code, "NEWER_PROPOSAL")
+        self.assertEqual(self.sync([], 3)["conflictSummary"]["open"], 1)
+
+    def test_oversized_active_conflicts_rolls_back_uploaded_events(self):
+        deck = self.deck()
+        self.sync([self.event("deck.upsert", {"deck": deck})])
+        other = str(uuid4())
+        edit = self.event("deck.upsert", {"deck": {**deck, "name": "Phone"}}, other)
+        with patch.object(main, "MAX_ACTIVE_CONFLICT_BYTES", 1):
+            with self.assertRaises(main.ProtocolError) as raised:
+                self.sync([edit], device=other)
+        self.assertEqual(raised.exception.code, "CONFLICT_INDEX_LIMIT")
+        self.assertEqual(self.sync([])["cursor"], 1)
 
     def test_invalid_recovery_requests_leave_ledger_untouched(self):
         for review in (None, {}, {"status": "open", "offset": True}, {"status": "open", "offset": -1},

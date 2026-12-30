@@ -25,6 +25,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWindow>
 #include <QtTest>
 #include <functional>
 #include <optional>
@@ -77,6 +78,7 @@ public:
                         if (m_protocolVersion >= 4) capabilities.append(QStringLiteral("short-interval-schedules"));
                         if (m_protocolVersion >= 5) capabilities.append(QStringLiteral("numbered-cloze-markers"));
                         capabilities.append(QStringLiteral("review-timeline"));
+                        if (advertiseConflictIndex) capabilities.append(QStringLiteral("active-conflicts"));
                         QVariantMap info{
                             {QStringLiteral("collectionId"), m_collectionId},
                             {QStringLiteral("protocolVersion"), m_protocolVersion},
@@ -115,6 +117,7 @@ public:
     QString endpoint() const { return QStringLiteral("http://127.0.0.1:%1/v1/sync").arg(m_server.serverPort()); }
     QList<struct HttpRequest> requests;
     int infoRequests = 0;
+    bool advertiseConflictIndex = true;
     std::optional<qint64> clockSkewMs;
 private:
     QTcpServer m_server;
@@ -421,7 +424,12 @@ private slots:
         QSignalSpy applied(&app, &AppController::syncApplied);
         app.applySyncResponse(response);
         if (applied.isEmpty() && !applied.wait(5000)) return false;
-        return QTest::qWaitFor([&app] { return !app.busy(); }, 5000) && applied.first().first().toBool();
+        const bool idle=QTest::qWaitFor([&app] { return !app.busy(); }, 5000);
+        if (!idle||!applied.first().first().toBool()) {
+            qWarning() << "Could not apply sync page" << response.value("cursor") << app.lastError();
+            return false;
+        }
+        return true;
     }
     bool exchange(AppController &app) { return receive(app, upload(prepare(app))); }
     bool exchangeOneEventPages(AppController &app) {
@@ -524,6 +532,22 @@ private slots:
         QVERIFY(!currentBackup->variants.first().graduated);
         QVERIFY(!collection(6, betterflash::scheduler::minimumStabilityDays, false, false).has_value());
     }
+    bool acceptServerOrder(AppController &app) {
+        SyncController resolver(&app,app.mediaPath());
+        configureSync(resolver,m_endpoint);
+        const auto finished=[&] {
+            return QTest::qWaitFor([&] {return !resolver.busy()&&!app.busy();},10000)
+                && resolver.reviewError().isEmpty();
+        };
+        resolver.reviewConflicts("open",0);
+        if (!finished()||resolver.openConflictCount()<=0) return false;
+        while (resolver.openConflictCount()>0) {
+            const qint64 before=resolver.openConflictCount();
+            resolver.resolveConflict("keep");
+            if (!finished()||resolver.openConflictCount()>=before) return false;
+        }
+        return true;
+    }
     void authoritativeDeletionSurvivesMoveOutAndFreshReplay() {
         AppController desktop(m_temporary.filePath("scope-desktop")), phone(m_temporary.filePath("scope-phone"));
         QVERIFY(waitIdle(desktop)); QVERIFY(waitIdle(phone));
@@ -536,6 +560,9 @@ private slots:
         QVERIFY(phone.moveDeck(child, {})); QVERIFY(waitIdle(phone)); QVERIFY(exchange(phone));
         QVERIFY(exchange(desktop));
         AppController fresh(m_temporary.filePath("scope-fresh")); QVERIFY(waitIdle(fresh)); QVERIFY(exchange(fresh));
+        QVERIFY(deckParents(phone).contains(child));
+        QVERIFY(acceptServerOrder(fresh));
+        QVERIFY(exchange(phone)); QVERIFY(exchange(desktop));
         QCOMPARE(deckParents(phone), deckParents(fresh));
         QCOMPARE(deckParents(desktop), deckParents(fresh));
         QCOMPARE(phone.cards().size(), fresh.cards().size());
@@ -587,6 +614,11 @@ private slots:
         }
         QVERIFY(!more); QVERIFY(exchange(deleting));
         QCOMPARE(together.cards().size(),paged.cards().size());
+        QCOMPARE(author.cards().size(),1);
+        QCOMPARE(deleting.cards().size(),1);
+        QVERIFY(deleting.cards().first().toMap().value("syncConflict").toBool());
+        QVERIFY(acceptServerOrder(together));
+        QVERIFY(exchange(author)); QVERIFY(exchange(deleting)); QVERIFY(exchange(paged));
         QCOMPARE(author.cards().size(),paged.cards().size());
         QCOMPARE(deleting.cards().size(),paged.cards().size());
         QVERIFY(paged.cards().isEmpty());
@@ -632,6 +664,9 @@ private slots:
         QVERIFY(phone.applyHistory(actions.last().first().toString(),false)); QVERIFY(waitIdle(phone));
         QVERIFY(exchange(phone)); QVERIFY(exchange(desktop));
         AppController fresh(m_temporary.filePath("restore-scope-fresh")); QVERIFY(waitIdle(fresh)); QVERIFY(exchange(fresh));
+        QCOMPARE(deckParents(phone).value(child).toString(),parent);
+        QVERIFY(acceptServerOrder(fresh));
+        QVERIFY(exchange(phone)); QVERIFY(exchange(desktop));
         QCOMPARE(deckParents(phone),deckParents(fresh)); QCOMPARE(deckParents(desktop),deckParents(fresh));
         QVERIFY(deckParents(fresh).contains(child)); QCOMPARE(deckParents(fresh).value(child).toString(),QString());
         QVERIFY(phone.cards().isEmpty()); QVERIFY(fresh.cards().isEmpty());
@@ -1261,6 +1296,18 @@ private slots:
         QCOMPARE(server.infoRequests, 1);
         QCOMPARE(server.requests.size(), 0);
     }
+    void missingConflictIndexPreventsUploads() {
+        LocalHttpFixture server([](const struct HttpRequest &request) { return HttpResponse{json(emptyResponse(request))}; });
+        server.advertiseConflictIndex=false;
+        QVERIFY(server.listen());
+        AppController app(m_temporary.filePath("server-without-index"));
+        QVERIFY(waitIdle(app)); QVERIFY(!create(app,"Pending").isEmpty());
+        SyncController sync(&app,app.mediaPath()); configureSync(sync,server.endpoint());
+        sync.synchronize(); QTRY_VERIFY_WITH_TIMEOUT(!sync.busy(),10000);
+        QVERIFY(sync.reviewError().contains("active-conflicts"));
+        QVERIFY(server.requests.isEmpty());
+        QCOMPARE(outboxCount(app.storagePath()),1);
+    }
     void offlineBacklogRetainsOriginalPositionAcrossRestart() {
         AppController desktop(m_temporary.filePath("backlog-desktop"));
         QVERIFY(waitIdle(desktop));
@@ -1299,7 +1346,7 @@ private slots:
         };
         for (AppController *device:{&desktop,&phone,&fresh}) {
             QVERIFY(exchange(*device));
-            QCOMPARE(deckName(*device),QStringLiteral("Phone"));
+            QCOMPARE(deckName(*device),device==&desktop ? QStringLiteral("Desktop") : QStringLiteral("Phone"));
             QCOMPARE(device->syncNotices().value("contentConflictCount").toInt(),1);
             QCOMPARE(outboxCount(device->storagePath()),0);
         }
@@ -1317,7 +1364,8 @@ private slots:
         QVERIFY(waitIdle(fresh)); QVERIFY(exchangeOneEventPages(fresh));
         for (AppController *device:{&desktop,&phone,&fresh}) {
             QVERIFY(exchange(*device));
-            QVERIFY(device->cards().isEmpty()); QVERIFY(device->decks().isEmpty());
+            QCOMPARE(device->cards().size(),device==&phone ? 1 : 0);
+            QCOMPARE(device->decks().size(),device==&phone ? 1 : 0);
             QCOMPARE(device->syncNotices().value("contentConflictCount").toInt(),1);
             QVERIFY(device->syncNotices().value("records").toStringList().contains("card "+card));
             QCOMPARE(outboxCount(device->storagePath()),0);
@@ -1435,6 +1483,9 @@ private slots:
             return app.syncNotices().value("summary").toMap().value(key).toInt();
         };
         QCOMPARE(total(desktop,"open"),1);
+        QVERIFY(desktop.cards().first().toMap().value("syncConflict").toBool());
+        desktop.startReview(deck); QVERIFY(waitIdle(desktop));
+        QVERIFY(desktop.currentCard().isEmpty());
         desktop.acknowledgeSyncNotices(sync.syncNotices().value("revision").toString()); QVERIFY(waitIdle(desktop));
         QCOMPARE(total(desktop,"open"),1);
         sync.reviewConflicts("open",0); QVERIFY2(settled(),qPrintable(sync.reviewError()));
@@ -1458,6 +1509,8 @@ private slots:
         for (AppController *device:{&desktop,&phone,&fresh}) {
             QVERIFY(exchange(*device));
             QCOMPARE(total(*device,"open"),0); QCOMPARE(total(*device,"resolved"),1);
+            for (const QVariant &card : device->cards())
+                QVERIFY(card.toMap().value("reviewable").toBool());
             QCOMPARE(device->cards().size(),copyRequested ? 2 : 1);
             const QString expected=choice=="use-earlier" ? "Desktop" : choice=="merge-earlier" ? "Combined" : "Phone";
             const struct DatabaseSnapshot original=readSnapshot(device->storagePath(),id);
@@ -1472,7 +1525,77 @@ private slots:
             QCOMPARE(outboxCount(device->storagePath()),0);
         }
     }
-    void concurrentCardContentUsesServerOrderAndReportsConflict() {
+    void automaticSyncRequiresSuccessfulManualExchange() {
+        AppController app(m_temporary.filePath("automatic-start")); QVERIFY(waitIdle(app));
+        {
+            SyncController sync(&app,app.mediaPath()); configureSync(sync,m_endpoint);
+            QVERIFY(!sync.autoSync());
+            sync.setAlwaysManual(true);
+            sync.setAlwaysManual(false);
+            QVERIFY(!sync.autoSync());
+            QVERIFY2(synchronize(sync),qPrintable(sync.error()));
+            QVERIFY(sync.autoSync());
+            QCOMPARE(sync.syncOutcome(),QStringLiteral("success"));
+            QTRY_COMPARE_WITH_TIMEOUT(sync.syncOutcome(),QStringLiteral("idle"),5000);
+        }
+        SyncController restarted(&app,app.mediaPath());
+        QVERIFY(restarted.autoSync());
+    }
+    void manualModePollsWithoutApplyingRemoteDecisions() {
+        QWindow foreground;
+        foreground.show();
+        foreground.requestActivate();
+        QTRY_COMPARE(QGuiApplication::applicationState(),Qt::ApplicationActive);
+        const QString path=m_temporary.filePath("paused-device");
+        AppController peer(m_temporary.filePath("resolving-device"));
+        QVERIFY(waitIdle(peer));
+        const QString deck=create(peer,"Shared");
+        QVERIFY(peer.saveCard({},deck,"basic","Original","Answer",{},1)); QVERIFY(waitIdle(peer));
+        const QString id=peer.cards().first().toMap().value("id").toString();
+        QVERIFY(exchange(peer));
+        {
+            AppController app(path); QVERIFY(waitIdle(app));
+            SyncController sync(&app,app.mediaPath()); configureSync(sync,m_endpoint);
+            sync.setAlwaysManual(true);
+            QVERIFY(synchronize(sync));
+            QVERIFY(!sync.autoSync());
+            QVERIFY(peer.saveCard(id,deck,"basic","Remote","Answer",{},1)); QVERIFY(waitIdle(peer));
+            QVERIFY(app.saveCard(id,deck,"basic","Local","Answer",{},1)); QVERIFY(waitIdle(app));
+            QVERIFY(exchange(peer));
+            sync.synchronize(); QTRY_VERIFY_WITH_TIMEOUT(!sync.busy(),10000);
+            QVERIFY(sync.conflictPaused());
+            QCOMPARE(sync.openConflictCount(),1);
+        }
+        AppController app(path); QVERIFY(waitIdle(app));
+        SyncController sync(&app,app.mediaPath()); configureSync(sync,m_endpoint);
+        QVERIFY(sync.alwaysManual());
+        QVERIFY(sync.conflictPaused());
+        QVERIFY(app.cards().first().toMap().value("syncConflict").toBool());
+        SyncController resolver(&peer,peer.mediaPath()); configureSync(resolver,m_endpoint);
+        resolver.reviewRecordConflict("card",id); QTRY_VERIFY_WITH_TIMEOUT(!resolver.busy(),10000);
+        QVERIFY2(resolver.reviewError().isEmpty(),qPrintable(resolver.reviewError()));
+        resolver.resolveConflict("use-earlier"); QTRY_VERIFY_WITH_TIMEOUT(!resolver.busy(),10000);
+        QVERIFY2(resolver.reviewError().isEmpty(),qPrintable(resolver.reviewError()));
+        QVERIFY(resolver.conflictPaused());
+        QVERIFY(resolver.resolutionPendingSync());
+        QCOMPARE(resolver.openConflictCount(),0);
+        const QString pending=create(app,"Pending local work");
+        QVERIFY(!pending.isEmpty());
+        const auto cursor=prepare(app).value("cursor");
+        QVERIFY(QMetaObject::invokeMethod(&sync,"checkConflictStatus"));
+        QTRY_VERIFY_WITH_TIMEOUT(sync.conflictResolvedRemotely(),10000);
+        QCOMPARE(prepare(app).value("cursor"),cursor);
+        QCOMPARE(outboxCount(app.storagePath()),1);
+        QCOMPARE(readSnapshot(app.storagePath(),id).front,QStringLiteral("Local"));
+        QVERIFY(sync.conflictPaused());
+        sync.synchronize(); QTRY_VERIFY_WITH_TIMEOUT(!sync.busy(),10000);
+        QVERIFY2(sync.reviewError().isEmpty(),qPrintable(sync.reviewError()));
+        QVERIFY(!sync.conflictPaused());
+        QVERIFY(!sync.autoSync());
+        QCOMPARE(outboxCount(app.storagePath()),0);
+        QCOMPARE(readSnapshot(app.storagePath(),id).front,QStringLiteral("Remote"));
+    }
+    void concurrentCardContentPreservesLocalProposals() {
         AppController desktop(m_temporary.filePath(QStringLiteral("content-conflict-desktop")));
         AppController phone(m_temporary.filePath(QStringLiteral("content-conflict-phone")));
         QVERIFY(waitIdle(desktop)); QVERIFY(waitIdle(phone));
@@ -1486,16 +1609,24 @@ private slots:
         configureSync(desktopSync, m_endpoint); configureSync(phoneSync, m_endpoint);
         QVERIFY2(synchronize(desktopSync), qPrintable(desktopSync.error()));
         QVERIFY2(synchronize(phoneSync), qPrintable(phoneSync.error()));
+        AppController observer(m_temporary.filePath("content-conflict-observer"));
+        QVERIFY(waitIdle(observer)); QVERIFY(exchange(observer));
         QVERIFY(desktop.saveCard(cardId, deckId, QStringLiteral("basic"), QStringLiteral("PC offline edit"), QStringLiteral("Answer"), {}, 1));
         QVERIFY(phone.saveCard(cardId, deckId, QStringLiteral("basic"), QStringLiteral("Phone offline edit"), QStringLiteral("Answer"), {}, 1));
         QVERIFY(waitIdle(desktop)); QVERIFY(waitIdle(phone));
         QVERIFY2(synchronize(desktopSync), qPrintable(desktopSync.error()));
+        desktop.startReview(deckId); QVERIFY(waitIdle(desktop));
+        QVERIFY(!desktop.currentCard().isEmpty());
         phoneSync.synchronize();
         QVERIFY(QTest::qWaitFor([&] { return !phoneSync.busy(); }, 30000));
         QVERIFY2(phoneSync.error().startsWith(QStringLiteral("SYNC_CONTENT_CONFLICT")), qPrintable(phoneSync.error()));
         desktopSync.synchronize();
         QVERIFY(QTest::qWaitFor([&] { return !desktopSync.busy(); }, 30000));
         QVERIFY(desktopSync.error().startsWith(QStringLiteral("SYNC_CONTENT_CONFLICT")));
+        QVERIFY(exchangeOneEventPages(observer));
+        QCOMPARE(readSnapshot(observer.storagePath(),cardId).front,QStringLiteral("Original"));
+        QVERIFY(desktop.currentCard().isEmpty());
+        QVERIFY(!desktop.cards().first().toMap().value("reviewable").toBool());
         AppController fresh(m_temporary.filePath(QStringLiteral("content-conflict-fresh")));
         QVERIFY(waitIdle(fresh));
         SyncController freshSync(&fresh, fresh.mediaPath());
@@ -1505,7 +1636,7 @@ private slots:
         const struct DatabaseSnapshot state = readSnapshot(fresh.storagePath(), cardId);
         QVERIFY(state.valid);
         QCOMPARE(state.front, QStringLiteral("Phone offline edit"));
-        QCOMPARE(readSnapshot(desktop.storagePath(), cardId).front, state.front);
+        QCOMPARE(readSnapshot(desktop.storagePath(), cardId).front, QStringLiteral("PC offline edit"));
         QCOMPARE(readSnapshot(phone.storagePath(), cardId).front, state.front);
         QCOMPARE(outboxCount(desktop.storagePath()), 0);
         QCOMPARE(outboxCount(phone.storagePath()), 0);
@@ -1856,6 +1987,14 @@ private slots:
         QVariantMap wrongType = valid;
         wrongType.insert(QStringLiteral("hasMore"), QStringLiteral("false"));
         QTest::newRow("field-type") << wrongType;
+        QVariantMap malformedIndex=valid;
+        malformedIndex.insert("conflictSummary",QVariantMap{{"open",1},{"resolved",0},{"scheduleRepairs",0}});
+        malformedIndex.insert("activeConflicts",QVariantList{});
+        QTest::newRow("missing-active-conflict") << malformedIndex;
+        const QVariantMap record{{"entity","card"},{"id",betterflash::model::uuid()}};
+        malformedIndex.insert("conflictSummary",QVariantMap{{"open",2},{"resolved",0},{"scheduleRepairs",0}});
+        malformedIndex.insert("activeConflicts",QVariantList{record,record});
+        QTest::newRow("duplicate-active-conflict") << malformedIndex;
         QString manyImages;
         for (int i = 0; i < 65; ++i) manyImages += QStringLiteral("![diagram](media:%1)\n").arg(imageName(QByteArray::number(i)));
         QTest::newRow("too-many-images") << responseWithEvent(cardEvent(manyImages));
