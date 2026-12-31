@@ -655,8 +655,9 @@ private:
                     return value.toMap().value("kind").toString() == QStringLiteral("basic");
             return false;
         }), "inversion_editor_uncheck_restores_basic_schedule");
-        check(waitUntil([this] { return visible("cardDetailDialog") && !visible("cardDetailDifficulty"); }),
-              "cleared_difficulty_hidden_in_detail");
+        check(waitUntil([this] { return visible("cardDetailDialog") && visible("cardDetailDifficulty")
+                  && require("cardDetailDifficulty")->property("rating").toInt() == 0; }),
+              "cleared_difficulty_shows_unset_in_detail");
         close("cardDetailDialog");
         call("openCardEditor",{editableId});
         check(require("cardDifficulty")->property("currentIndex").toInt() == 0, "manual_difficulty_stays_cleared");

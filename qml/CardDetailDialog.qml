@@ -506,19 +506,19 @@ Dialog {
                                 Layout.fillWidth: false
                                 objectName: "cardDetailDifficulty"
                                 readonly property int rating: CardDifficulty.value(detail.card.tags)
-                                visible: rating > 0
+                                visible: !!detail.card.id
                                 Layout.alignment: Qt.AlignLeft
                                 Layout.maximumWidth: readingPane.width
                                 spacing: 8
                                 Label {
-                                    text: "Difficulty"
+                                    text: "Difficulty:"
                                     font.pixelSize: 14
                                     color: Theme.inkMuted
                                 }
                                 Label {
                                     text: CardDifficulty.label(detail.card.tags)
-                                    font.pixelSize: 15
-                                    font.weight: Font.DemiBold
+                                    font.pixelSize: difficultyRow.rating ? 15 : 14
+                                    font.weight: difficultyRow.rating ? Font.DemiBold : Font.Normal
                                     color: Theme.difficultyColors[difficultyRow.rating]
                                     wrapMode: Text.Wrap
                                     Layout.minimumWidth: 0
