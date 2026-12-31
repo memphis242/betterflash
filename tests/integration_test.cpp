@@ -2292,6 +2292,10 @@ private slots:
     }
     void keyboardBindingsAreValidatedAndPersisted() {
         ShortcutManager bindings;
+        const QString correctness = bindings.get(QStringLiteral("editorCorrectness"));
+        const QString completeness = bindings.get(QStringLiteral("editorCompleteness"));
+        QVERIFY(!correctness.isEmpty() && !completeness.isEmpty() && correctness != completeness);
+        QVERIFY(!bindings.rebind(QStringLiteral("editorCompleteness"), correctness));
         QVERIFY(!bindings.rebind(QStringLiteral("newCard"), bindings.get(QStringLiteral("commandPalette"))));
         QVERIFY(!bindings.lastError().isEmpty());
         QVERIFY(!bindings.rebind(QStringLiteral("newCard"), QStringLiteral("Esc")));

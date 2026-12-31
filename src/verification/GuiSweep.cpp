@@ -530,6 +530,18 @@ private:
         key(Qt::Key_N,Qt::ControlModifier);
         if (!check(visible("cardDialog"), "new_card_keyboard_opens_modal")) throw std::runtime_error("Ctrl+N did not open the card editor.");
         QObject *const editor = require("editorSource");
+        focus("editorSource");
+        key(Qt::Key_J,Qt::ControlModifier | Qt::ShiftModifier);
+        check(visible("cardCheckDialog") && require("cardCheckDialog")->property("checkMode")=="correctness",
+              "correctness_shortcut_uses_draft");
+        key(Qt::Key_H,Qt::ControlModifier | Qt::ShiftModifier);
+        check(require("cardCheckDialog")->property("checkMode")=="correctness","check_shortcuts_suspended_in_result");
+        close("cardCheckDialog");
+        focus("editorSource");
+        key(Qt::Key_H,Qt::ControlModifier | Qt::ShiftModifier);
+        check(visible("cardCheckDialog") && require("cardCheckDialog")->property("checkMode")=="completeness",
+              "completeness_shortcut_uses_draft");
+        close("cardCheckDialog");
         editor->setProperty("text",QStringLiteral("\\[cloze1:Paris\\]\n\n---\n\nA literal example."));
         check(call("currentCardDraft").property("kind").toString()==QStringLiteral("basic"),"escaped_marker_example_remains_basic");
         editor->setProperty("text",QStringLiteral("[cloze1:unfinished\n\n---\n\nAn answer."));

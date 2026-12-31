@@ -733,6 +733,7 @@ Dialog {
     footer: ColumnLayout {
         spacing: 10
         CardCheckActions {
+            keyboardContext: dialog.draftKeyboardContext()
             visible: dialog.draftIndex >= 0
             Layout.fillWidth: true
             enabled: !atomic.busy && !app.busy
