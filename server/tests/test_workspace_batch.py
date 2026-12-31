@@ -60,7 +60,7 @@ class WorkspaceBatchTests(unittest.TestCase):
         page = self.read()
         items = [{key: row[key] for key in ('seq', 'entity', 'id', 'revision')} for row in page['rows']]
         self.assertEqual({item['entity'] for item in items}, {'deck', 'card'})
-        for item, row in zip(items, page['rows']):
+        for item, row in zip(items, page['rows'], strict=True):
             item['results'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
         operation = {'kind': 'resolve', 'batchId': str(uuid4()), 'cursor': page['cursor'], 'items': items}
         request = {'status': 'open', 'offset': 0, 'limit': 20, 'operation': operation}

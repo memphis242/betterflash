@@ -27,8 +27,8 @@ readonly COVERAGE_FLOOR=97
 
 # Every server/tests/test_*.py belongs to exactly one suite; a new file that
 # is in neither fails the run instead of being left out.
-readonly UNIT=(cloze_markers conflicts convergence diagnostics graduation operations
-  provision provision_edges storage validation_edges)
+readonly UNIT=(cloze_markers conflicts convergence diagnostics graduation
+  history_selection operations provision provision_edges storage validation_edges workspace_batch)
 readonly INTEGRATION=(accounts hierarchy http_edges request_bounds security sync)
 
 die() { printf 'ci: %s\n' "$*" >&2; exit 1; }

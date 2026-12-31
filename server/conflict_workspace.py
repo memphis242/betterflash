@@ -63,6 +63,8 @@ def _versions(database, entity, identifier, start, stop):
         "WHERE rank=1 ORDER BY seq,device_id", (entity, identifier, start, stop)).fetchall()
 
 
+# Queries below are assembled only from constant SQL fragments such as this one;
+# every value is bound as a parameter. That is what their "nosec B608" relies on.
 def _open_condition():
     return ("d.seq IS NULL AND NOT EXISTS (SELECT 1 FROM graduation_resolutions g "
             "WHERE g.resolution_seq=c.seq)")
@@ -75,8 +77,8 @@ def workspace(database, request, head, fail):
                "LEFT JOIN workspace_resolution_incidents wi USING(seq,entity,entity_id) WHERE " + condition +
                " GROUP BY c.entity,c.entity_id" +
                (",COALESCE(wi.batch_id,'legacy:'||c.seq)" if status == "resolved" else ""))
-    total = database.execute("SELECT COUNT(*) FROM (SELECT 1" + grouped + ")").fetchone()[0]
-    groups = database.execute("SELECT c.entity,c.entity_id,MAX(c.seq) AS seq,MIN(c.previous_seq) AS first_seq" + grouped +
+    total = database.execute("SELECT COUNT(*) FROM (SELECT 1" + grouped + ")").fetchone()[0]  # nosec B608
+    groups = database.execute("SELECT c.entity,c.entity_id,MAX(c.seq) AS seq,MIN(c.previous_seq) AS first_seq" + grouped +  # nosec B608
                               " ORDER BY MAX(c.seq) DESC,c.entity,c.entity_id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
 
     def describe(group, detailed=False):
@@ -110,7 +112,7 @@ def workspace(database, request, head, fail):
         current = database.execute("SELECT record_json FROM conflict_content_versions WHERE entity=? AND entity_id=? "
                                    "AND record_json IS NOT NULL AND seq<=? ORDER BY seq DESC LIMIT 1", (entity, identifier, version_head)).fetchone()
         record = json.loads(current[0]) if current else {}
-        incidents = database.execute("SELECT c.seq,c.previous_seq,c.event_id FROM content_conflicts c "
+        incidents = database.execute("SELECT c.seq,c.previous_seq,c.event_id FROM content_conflicts c "  # nosec B608
             "LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
             "LEFT JOIN workspace_resolution_incidents wi USING(seq,entity,entity_id) WHERE c.entity=? AND c.entity_id=? AND " +
             condition + (" AND wi.batch_id=?" if status == "resolved" and batch else " AND c.seq=?" if status == "resolved" else "") + " ORDER BY c.seq",
@@ -285,7 +287,7 @@ def prepare_resolution(database, operation, current, store, now, fail, history_s
         if live_copies.keys() != seen_copies:
             raise fail("INVALID_WORKSPACE", "Choose whether to retain or delete each linked copy.")
         versions = {version["seq"]: version["record"] for version in detail["versions"]}
-        pending = database.execute("SELECT c.seq FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+        pending = database.execute("SELECT c.seq FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "  # nosec B608
             "WHERE c.entity=? AND c.entity_id=? AND " + _open_condition(), key).fetchall()
         decisions.extend((row[0], *key) for row in pending)
         outputs = item["results"]
@@ -402,7 +404,7 @@ def prepare_reopen(database, operation, current, store, now, fail, validate_even
         if key in seen:
             raise fail("INVALID_WORKSPACE", "A batch cannot reopen the same record twice.")
         seen.add(key)
-        if database.execute("SELECT 1 FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "
+        if database.execute("SELECT 1 FROM content_conflicts c LEFT JOIN conflict_decisions d USING(seq,entity,entity_id) "  # nosec B608
                             "WHERE c.entity=? AND c.entity_id=? AND " + _open_condition(), key).fetchone():
             raise fail("CONFLICT_CHANGED", "This record already has an open conflict. Refresh the conflict list.", 409)
         state = workspace(database, {"status": "resolved", "offset": 0, "limit": 1,

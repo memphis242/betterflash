@@ -149,12 +149,14 @@ class Issues:
         return found
 
 
-def newest_releases():
-    """The version each source is pinned to and the newest one published."""
+def newest_releases(github_headers):
+    """The version each source is pinned to and the newest one published.
+
+    GitHub limits anonymous requests by address, and hosted runners share theirs."""
     pinned = re.search(r"^readonly CADDY_VERSION=(v[0-9.]+)$", BUILD_RELEASE.read_text(encoding="utf-8"), re.M)
     if not pinned:
         sys.exit(f"vulnerabilities: no CADDY_VERSION in {BUILD_RELEASE}")
-    caddy = request("api.github.com", "GET", "/repos/caddyserver/caddy/releases/latest")["tag_name"]
+    caddy = request("api.github.com", "GET", "/repos/caddyserver/caddy/releases/latest", headers=github_headers)["tag_name"]
     pillow = request("pypi.org", "GET", "/pypi/pillow/json")["info"]["version"]
     return {"govulncheck": (pinned[1], caddy), "pip-audit": (None, pillow)}
 
@@ -190,7 +192,7 @@ def track(dry_run):
                         and (not item["fixed"] or PLAIN.fullmatch(item["fixed"]))):
                     sys.exit(f"vulnerabilities: unexpected text in a finding of {source}: {item!r}")
     issues = Issues(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN"), dry_run)
-    releases, known = newest_releases(), issues.tracked()
+    releases, known = newest_releases(issues.headers), issues.tracked()
     if reports and not known and not any(label["name"] == LABEL for label in issues.read("/labels?per_page=100")):
         issues.write(f"create the label {LABEL}", "POST", "/labels",
                      {"name": LABEL, "color": "b60205", "description": "Published vulnerability in what a release carries"})
