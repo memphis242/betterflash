@@ -12,7 +12,7 @@ Item {
     readonly property bool expanded: !preferences.collapsed && availableHeight >= 190
     readonly property real defaultFraction: 0.5
     implicitHeight: expanded ? Math.min(availableHeight - 82, Math.max(168, availableHeight * preferences.fraction))
-                             : header.implicitHeight + 3
+                             : header.implicitHeight + handle.implicitHeight + 10
     clip: true
 
     Settings {
@@ -30,10 +30,12 @@ Item {
         anchors.fill: parent
         spacing: 0
         Rectangle {
-            color: Theme.previewHeader
             id: handle
+            color: Theme.previewDivider
+            topLeftRadius: 8
+            topRightRadius: 8
             Layout.fillWidth: true
-            Layout.preferredHeight: preview.expanded ? 12 : 3
+            implicitHeight: 14
             activeFocusOnTab: preview.expanded
             Accessible.name: "Resize card preview. Use Up or Down, or Home to reset."
             Keys.onUpPressed: preview.resizeTo(preferences.fraction + 0.05)
@@ -47,8 +49,8 @@ Item {
             Rectangle {
                 visible: preview.expanded
                 anchors.centerIn: parent
-                width: 54; height: 3
-                color: handle.activeFocus || grip.containsMouse ? Theme.accent : Theme.inkMuted
+                width: 44; height: 3; radius: 1.5
+                color: handle.activeFocus || grip.containsMouse ? Theme.ink : Theme.inkMuted
             }
             MouseArea {
                 id: grip
@@ -67,46 +69,36 @@ Item {
                 onDoubleClicked: preview.resizeTo(preview.defaultFraction)
             }
         }
-        Rectangle {
+        ColumnLayout {
             id: header
             Layout.fillWidth: true
-            color: Theme.previewHeader
-            implicitHeight: controls.implicitHeight + (preview.expanded ? 12 : 14)
-            ColumnLayout {
-                id: controls
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                y: preview.expanded ? 3 : 5
-                spacing: 5
-                RowLayout {
-                    Layout.alignment: Qt.AlignLeft
-                    Layout.fillWidth: false
-                    spacing: 8
-                    AppButton {
-                        objectName: "libraryPreviewDetails"
-                        text: "View details"
-                        fill: Theme.surface
-                        onClicked: preview.detailsRequested()
-                    }
-                    GlyphButton {
-                        objectName: "libraryPreviewToggle"
-                        visible: preview.availableHeight >= 190
-                        glyph: preview.expanded ? "down" : "up"
-                        hint: preview.expanded ? "Collapse card preview" : "Expand card preview"
-                        onClicked: preferences.collapsed = !preferences.collapsed
-                    }
+            Layout.topMargin: 10
+            spacing: 5
+            RowLayout {
+                Layout.alignment: Qt.AlignLeft
+                Layout.fillWidth: false
+                spacing: 8
+                AppButton {
+                    objectName: "libraryPreviewDetails"
+                    text: "View details"
+                    onClicked: preview.detailsRequested()
                 }
-                Label {
-                    visible: preview.expanded
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: "Double-click a card to view details."
-                    color: Theme.inkMuted
-                    font.pixelSize: 13
-                    wrapMode: Text.Wrap
+                GlyphButton {
+                    objectName: "libraryPreviewToggle"
+                    visible: preview.availableHeight >= 190
+                    glyph: preview.expanded ? "down" : "up"
+                    hint: preview.expanded ? "Collapse card preview" : "Expand card preview"
+                    onClicked: preferences.collapsed = !preferences.collapsed
                 }
+            }
+            Label {
+                visible: preview.expanded
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "Double-click a card to view details."
+                color: Theme.inkMuted
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
             }
         }
         ScrollView {
