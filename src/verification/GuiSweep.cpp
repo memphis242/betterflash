@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1323,6 +1324,28 @@ private:
         const qreal modalWidth = require("cardDialog")->property("width").toDouble();
         const qreal modalHeight = require("cardDialog")->property("height").toDouble();
         check(modalWidth <= m_window->width() && modalHeight <= m_window->height(), "phone_editor_fits_window_" + theme);
+        require("editorTabs")->setProperty("currentIndex", 0);
+        focus("editorSource");
+        QTest::qWait(100);
+        QQuickItem *const source = item("editorSource");
+        const QPoint press = source->mapToScene(QPointF(40, 24)).toPoint();
+        QPointingDevice *const screen = QTest::createTouchDevice();
+        QTest::touchEvent(m_window, screen).press(0, press, m_window);
+        QTest::qWait(100);
+        // Android can deliver a word selection before TextArea recognizes its own hold.
+        const QString word = source->property("text").toString().section(' ', 0, 0);
+        const int length = static_cast<int>(word.size());
+        QInputMethodEvent selection({}, {{QInputMethodEvent::Selection, length, -length, {}}});
+        check(QCoreApplication::sendEvent(source, &selection) && !word.isEmpty()
+              && source->property("selectedText").toString() == word, "phone_ime_selects_word_" + theme);
+        QTest::touchEvent(m_window, screen).release(0, press, m_window);
+        QTest::qWait(100);
+        check(source->property("selectedText").toString() == word, "phone_selection_survives_release_" + theme);
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 20);
+        QTest::touchEvent(m_window, screen).press(0, press, m_window);
+        QTest::touchEvent(m_window, screen).release(0, press, m_window);
+        QTest::qWait(100);
+        check(source->property("selectedText").toString().isEmpty(), "phone_tap_places_caret_" + theme);
         require("editorTabs")->setProperty("currentIndex",1);
         QTest::qWait(100);
         wheel("editorPreviewScroll",theme + "_phone_preview");

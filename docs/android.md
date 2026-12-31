@@ -131,7 +131,7 @@ Debug builds install as BetterFlash Preview (`org.betterflash.app.preview`),
 with separate storage, credentials and identity. Use disposable server accounts
 and data there. The daily-use package is `org.betterflash.app`. Both builds
 disable development reset actions. For each new release, increase
-`BETTERFLASH_ANDROID_VERSION_CODE` (default 4) and build with `--release`.
+`BETTERFLASH_ANDROID_VERSION_CODE` (default 6) and build with `--release`.
 
 ### Release signing
 

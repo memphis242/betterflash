@@ -1910,6 +1910,7 @@ ApplicationWindow {
         readonly property bool narrow: width < 600
         property bool sourceKeyboardFocus: false
         readonly property bool composing: typingOnPhone && sourceKeyboardFocus && editorTabs.currentIndex === 0
+        readonly property bool hideSourceHeader: composing && !sourceTouch.holdLayout
         objectName: "cardDialog"
         focus: true
         title: editingGeneratedCard ? "Generated card draft" : repairingStoredCard ? "Repair card" : editingCardId ? "Edit card" : "New card"
@@ -2084,7 +2085,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !cardDialog.composing
+                visible: !cardDialog.hideSourceHeader
                 AppComboBox {
                     Layout.minimumWidth: 0
                     id: cardDeck
@@ -2128,7 +2129,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !cardDialog.composing && (cardKind.currentValue !== "cloze" || (!editingCardId && !editingGeneratedCard))
+                visible: !cardDialog.hideSourceHeader && (cardKind.currentValue !== "cloze" || (!editingCardId && !editingGeneratedCard))
                 CheckBox {
                     id: createInverted
                     enabled: !window.editorModelBusy
@@ -2263,8 +2264,26 @@ ApplicationWindow {
                     onAvailableHeightChanged: Qt.callLater(editorSource.followCursor)
                     clip: true
                     contentWidth: availableWidth
-                    TextArea {
+                    background: Rectangle {
+                        radius: 10
+                        color: Theme.editorField
+                        border.width: editorSource.activeFocus ? 2 : 1
+                        border.color: editorSource.activeFocus ? Theme.timelineDue : Theme.rule
+                    }
+                    // Process the touch press before Android sends its native word selection.
+                    TextEdit {
                         id: editorSource
+                        activeFocusOnTab: true
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.onAccent
+                        // Android hit-tests the held word in screen coordinates while the keyboard opens.
+                        TapHandler {
+                            id: sourceTouch
+                            enabled: window.androidPlatform
+                            acceptedDevices: PointerDevice.TouchScreen
+                            property bool holdLayout: false
+                            onPressedChanged: holdLayout = pressed && !cardDialog.composing
+                        }
                         persistentSelection: true
                         ContextMenu.menu: window.androidPlatform ? null : editorTextMenu
                         TextEditingMenu {
@@ -2280,7 +2299,7 @@ ApplicationWindow {
                         readOnly: window.editorModelBusy
                         objectName: "editorSource"
                         function followCursor() {
-                            if (!cardDialog.composing) return
+                            if (!activeFocus || !editorScroll.visible) return
                             const view = editorScroll.contentItem
                             const maximum = Math.max(0, view.contentHeight - view.height)
                             const top = cursorRectangle.y - topPadding
@@ -2292,12 +2311,6 @@ ApplicationWindow {
                         }
                         onCursorRectangleChanged: Qt.callLater(followCursor)
                         onActiveFocusChanged: if (activeFocus) cardDialog.sourceKeyboardFocus = true
-                        onPressAndHold: event => {
-                            if (!window.androidPlatform || readOnly) return
-                            cursorPosition = positionAt(event.x, event.y)
-                            selectWord()
-                            event.accepted = true
-                        }
                         Keys.priority: Keys.BeforeItem
                         Keys.onShortcutOverride: function(event) {
                             if (window.editorKeyboardContext() && window.isEditorTabNavigationKey(event))
@@ -2322,14 +2335,16 @@ ApplicationWindow {
                         topPadding: 14
                         bottomPadding: 14
                         color: Theme.ink
-                        cursorVisible: true
-                        background: Rectangle {
-                            radius: 10
-                            color: Theme.editorField
-                            border.width: editorSource.activeFocus ? 2 : 1
-                            border.color: editorSource.activeFocus ? Theme.timelineDue : Theme.rule
+                        Label {
+                            visible: !editorSource.length && !editorSource.preeditText.length
+                            x: editorSource.leftPadding
+                            y: editorSource.topPadding
+                            width: editorSource.width - x - editorSource.rightPadding
+                            text: "Question in Markdown\n\n---\n\nAnswer in Markdown"
+                            color: Theme.inkMuted
+                            font: editorSource.font
+                            wrapMode: Text.Wrap
                         }
-                        placeholderText: "Question in Markdown\n\n---\n\nAnswer in Markdown"
                     }
                 }
                 ScrollView {
