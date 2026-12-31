@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml
 import QtCore
+import "CardDifficulty.js" as CardDifficulty
 
 Dialog {
     id: detail
@@ -441,6 +442,7 @@ Dialog {
                             Layout.fillHeight: true
                             Layout.minimumWidth: 0
                             Layout.minimumHeight: cardSides.Layout.minimumHeight
+                                + (difficultyRow.visible ? difficultyRow.implicitHeight + spacing : 0)
                                 + (clozeKey.visible ? clozeKey.implicitHeight + spacing : 0)
                             Layout.preferredHeight: readingPane.Layout.minimumHeight
                             spacing: 8
@@ -497,6 +499,29 @@ Dialog {
                                             baseFontSize: 19
                                         }
                                     }
+                                }
+                            }
+                            RowLayout {
+                                id: difficultyRow
+                                Layout.fillWidth: false
+                                objectName: "cardDetailDifficulty"
+                                readonly property int rating: CardDifficulty.value(detail.card.tags)
+                                visible: rating > 0
+                                Layout.alignment: Qt.AlignLeft
+                                Layout.maximumWidth: readingPane.width
+                                spacing: 8
+                                Label {
+                                    text: "Difficulty"
+                                    font.pixelSize: 14
+                                    color: Theme.inkMuted
+                                }
+                                Label {
+                                    text: CardDifficulty.label(detail.card.tags)
+                                    font.pixelSize: 15
+                                    font.weight: Font.DemiBold
+                                    color: Theme.difficultyColors[difficultyRow.rating]
+                                    wrapMode: Text.Wrap
+                                    Layout.minimumWidth: 0
                                 }
                             }
                             ClozePreviewKey {

@@ -629,6 +629,19 @@ private:
             return false;
         }), "inversion_editor_saves_reverse_card",
         QStringLiteral("id=%1 kind=%2 dialog=%3").arg(editableId).arg(card.value("kind").toString()).arg(visible("cardDialog")));
+        check(waitUntil([this] { return visible("cardDetailDifficulty"); }), "rated_card_shows_difficulty");
+        QObject *const detail = require("cardDetailDialog");
+        QObject *const palette = m_engine.singletonInstance<QObject *>(qmlTypeId("BetterFlash",1,0,"Theme"));
+        for (const int side : {0, 1}) {
+            if (side == 1) check(QMetaObject::invokeMethod(palette, "toggle"), "detail_switch_theme");
+            check(detail->setProperty("activeSide", side) && visible("cardDetailDifficulty")
+                  && require("cardDetailDifficulty")->property("rating").toInt() == 7,
+                  QStringLiteral("detail_difficulty_on_side_%1").arg(side));
+            QTest::qWait(100);
+            screenshot(QStringLiteral("difficulty-side-%1").arg(side));
+        }
+        check(QMetaObject::invokeMethod(palette, "toggle"), "detail_restore_theme");
+        close("cardDetailDialog");
         call("openCardEditor",{editableId});
         check(require("createInverted")->property("checked").toBool(), "inversion_editor_restores_checked_state");
         check(require("cardDifficulty")->property("currentIndex").toInt() == 7, "manual_difficulty_survives_reopening");
@@ -642,6 +655,9 @@ private:
                     return value.toMap().value("kind").toString() == QStringLiteral("basic");
             return false;
         }), "inversion_editor_uncheck_restores_basic_schedule");
+        check(waitUntil([this] { return visible("cardDetailDialog") && !visible("cardDetailDifficulty"); }),
+              "cleared_difficulty_hidden_in_detail");
+        close("cardDetailDialog");
         call("openCardEditor",{editableId});
         check(require("cardDifficulty")->property("currentIndex").toInt() == 0, "manual_difficulty_stays_cleared");
         click("createInverted");
