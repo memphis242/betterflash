@@ -23,6 +23,9 @@ Electron or a browser engine.
 - Defer a card to the end of the queue or postpone its next review date.
 - Review in the main application with a timeline queue, progress bar, keyboard
   controls, voice control, custom narration, and optional speech models.
+- Select one card in Library to preview its front and back below the list.
+  Drag the divider to resize the preview or collapse it with the arrow.
+  Double-click the row or choose **View details** to inspect the card.
 - Browse cards and decks in Library, inspect card history on a calendar trace,
   and view review history with learning statistics and a calendar heatmap.
 - Search cards using exact, prefix, substring, fuzzy, and optional local

@@ -689,6 +689,42 @@ private:
             for (const QVariant &value:list(object,property)) if (value.toMap().value("id").toString()==id) return true;
             return false;
         };
+        library->setProperty("selectedCardIds", QVariantList{});
+        check(!visible("libraryCardPreview"), "library_preview_requires_selection");
+        QObject *const cards = require("libraryCardList");
+        focus("libraryCardList");
+        cards->setProperty("currentIndex", 0);
+        QTest::qWait(150);
+        const auto *const firstRow = cards->property("currentItem").value<QQuickItem *>();
+        if (!firstRow) throw std::runtime_error("No Library card to select.");
+        QTest::mouseClick(m_window, Qt::LeftButton, Qt::NoModifier,
+                          firstRow->mapToScene(firstRow->boundingRect().center()).toPoint());
+        check(waitUntil([this] { return visible("libraryPreviewContent"); })
+              && !visible("cardDetailDialog"), "library_selection_previews_without_dialog");
+        const QString previewId = m_window->property("selectedCardId").toString();
+        check(!previewId.isEmpty() && list(library, "selectedCardIds") == QVariantList{previewId},
+              "library_preview_tracks_selection");
+        screenshot("library-selected");
+        wheel("libraryPreviewContent", "preview");
+        click("libraryPreviewToggle");
+        check(!visible("libraryPreviewContent") && visible("libraryPreviewToggle"), "library_preview_collapses");
+        click("libraryPreviewToggle");
+        check(visible("libraryPreviewContent"), "library_preview_reopens");
+        click("libraryPreviewDetails");
+        check(visible("cardDetailDialog") && require("cardDetailDialog")->property("cardId").toString() == previewId,
+              "library_preview_opens_selected_details");
+        close("cardDetailDialog");
+        library->setProperty("selectedCardIds", QVariantList{});
+        QTest::qWait(100);
+        const auto *const row = cards->property("currentItem").value<QQuickItem *>();
+        if (!row) throw std::runtime_error("No current card row for preview double-click.");
+        const QPoint center = row->mapToScene(row->boundingRect().center()).toPoint();
+        QTest::mouseDClick(m_window, Qt::LeftButton, Qt::NoModifier, center);
+        check(waitUntil([this] { return visible("cardDetailDialog"); })
+              && require("cardDetailDialog")->property("cardId").toString() == previewId,
+              "library_double_click_opens_same_details");
+        close("cardDetailDialog");
+
         QString childCard,otherCard;
         QSet<QString> own,descendants,all;
         for (const QVariant &value:m_app.cards()) {
@@ -708,6 +744,7 @@ private:
             }),"library_scope_visible_"+scope);
         }
         library->setProperty("selectedCardIds",QVariantList{m_longCard,otherCard});
+        check(!visible("libraryCardPreview"), "library_preview_hidden_for_multiple_cards");
         library->setProperty("cardSelectionAnchorId",otherCard);
         library->setProperty("cardScope",QStringLiteral("deck"));
         const QString selectionAnchor=library->property("cardSelectionAnchorId").toString();

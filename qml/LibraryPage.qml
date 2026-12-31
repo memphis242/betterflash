@@ -410,7 +410,7 @@ Item {
     function paginateCards() {
         const pages = []
         const cards = visibleCards
-        const available = Math.max(82, Math.floor(cardList.height))
+        const available = Math.max(82, Math.floor(cardWorkspace.height))
         let start = 0
         while (start < cards.length) {
             let end = start
@@ -1380,247 +1380,275 @@ Item {
                     Layout.fillWidth: true
                     AppButton { text: "Retry search"; onClicked: library.searchEngine.retry() }
                 }
-                ListView {
-                    id: cardList; objectName: "libraryCardList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; model: library.pageCards; currentIndex: -1; keyNavigationEnabled: false; boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {}
-                    interactive: !library.dragging && contentHeight > height
-                    Component.onCompleted: Qt.callLater(function() {
-                        library.restoreScroll(ui.libraryScrollY)
-                        library.hydrateCardSelection()
-                    })
-                    delegate: Item {
-                        id: cardRow
-                        required property var modelData
-                        required property int index
-                        readonly property int libraryIndex: modelData.libraryIndex
-                        readonly property int headingHeight: modelData.groupStart ? 44 : 0
-                        width: cardList.width
-                        height: headingHeight + 82
-                        function openContextMenu() { cardActionsMenu.popup(cardRow, 0, height) }
-                        RowLayout {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            height: cardRow.headingHeight
-                            visible: cardRow.headingHeight > 0
-                            spacing: 12
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                Layout.minimumWidth: 16
-                                height: 1
-                                color: Theme.ledgerRule
-                            }
-                            Label {
-                                textFormat: Text.PlainText
-                                text: cardRow.modelData.searchGroup || ""
-                                color: Theme.ink
-                                font.family: Theme.monoFont
-                                font.pixelSize: 16
-                                font.weight: Font.DemiBold
-                                horizontalAlignment: Text.AlignHCenter
-                                elide: Text.ElideRight
-                                Layout.maximumWidth: Math.max(0, cardRow.width - 72)
-                                ToolTip.visible: groupHover.hovered
-                                ToolTip.text: "Search layer: results are ordered from exact matches through semantic matches."
-                                HoverHandler { id: groupHover }
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                Layout.minimumWidth: 16
-                                height: 1
-                                color: Theme.ledgerRule
-                            }
-                        }
-                        ItemDelegate {
-                            id: cardButton
-                            y: cardRow.headingHeight
-                            width: cardRow.width
-                            height: 82
-                            highlighted: library.selectedCardIds.indexOf(cardRow.modelData.id) >= 0
-                            readonly property var recallAssessment: library.cardAssessment(cardRow.modelData)
-                            readonly property string recallDescription: {
-                                if (!recallAssessment.assessed)
-                                    return "Recall strength: Not assessed. Review this card to establish its recall strength."
-                                const count = Number(recallAssessment.sampleCount || 0)
-                                const early = recallAssessment.provisional ? " Early estimate based on " + count + (count === 1 ? " review." : " reviews.") : ""
-                                return "Recall strength: " + recallAssessment.label + ", " + Math.round(Number(recallAssessment.recallStrength)) + "/100; higher is stronger." + early
-                            }
-                            readonly property color recallColor: {
-                                switch (recallAssessment.assessed ? recallAssessment.tier : "unassessed") {
-                                case "needs-study": return ReviewPresentation.gradeColor(0, Theme)
-                                case "fragile": return ReviewPresentation.gradeColor(1, Theme)
-                                case "watch": return ReviewPresentation.gradeColor(2, Theme)
-                                case "steady": return ReviewPresentation.gradeColor(3, Theme)
-                                default: return Theme.rule
-                                }
-                            }
-                            Accessible.description: recallDescription
-                            ToolTip.visible: cardMouse.containsMouse && cardMouse.mouseX <= 12
-                            ToolTip.text: recallDescription
-                            CardActionsMenu {
-                                id: cardActionsMenu
-                                ui: library.ui
-                                cardId: cardRow.modelData.id
-                                onBeforeAction: library.chooseCard(cardRow.libraryIndex)
-                            }
-                            MouseArea {
-                                id: cardMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                property point pressPosition: Qt.point(0, 0)
-                                property bool dragged: false
-                                preventStealing: true
-                                cursorShape: library.dragging ? (library.dropValid ? Qt.DragMoveCursor : Qt.ForbiddenCursor) : Qt.ArrowCursor
-                                onPressed: function(mouse) { pressPosition = mapToItem(library, mouse.x, mouse.y); dragged = false }
-                                onPositionChanged: function(mouse) {
-                                    if (!(pressedButtons & Qt.LeftButton)) return
-                                    const position = mapToItem(library, mouse.x, mouse.y)
-                                    if (!dragged && Math.hypot(position.x - pressPosition.x, position.y - pressPosition.y) >= Qt.styleHints.startDragDistance) {
-                                        dragged = library.beginDrag("cards", cardRow.modelData.id, position)
-                                    }
-                                    if (library.dragging) library.updateDrag(position)
-                                }
-                                onReleased: function(mouse) { if (dragged) library.finishDrag() }
-                                onCanceled: library.cancelDrag()
-                                onClicked: function(mouse) {
-                                    if (dragged) return
-                                    cardList.forceActiveFocus()
-                                    if (mouse.button === Qt.RightButton) {
-                                        cardActionsMenu.cardId = cardRow.modelData.id
-                                        cardActionsMenu.popup()
-                                    } else {
-                                        library.chooseCardWithModifiers(cardRow.libraryIndex, mouse.modifiers)
-                                    }
-                                }
-                                onDoubleClicked: function(mouse) {
-                                    if (!dragged && mouse.button === Qt.LeftButton)
-                                        library.openCard(cardRow.modelData)
-                                }
-                            }
-                            contentItem: ColumnLayout {
-                                spacing: 5
-                                RowLayout { Layout.fillWidth: true; spacing: 8
-                                    Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
-                                    LocalOnlyBadge { record: cardRow.modelData; compact: true }
-                                    AppButton {
-                                        visible: !!cardRow.modelData.syncConflict
-                                        text: "Conflict"
-                                        hint: "Open this card conflict"
-                                        onClicked: ui.openConflictReview("card", cardRow.modelData.id)
-                                    }
-                                    Label {
-                                        visible: !!(cardRow.modelData.loadError && cardRow.modelData.loadError.code)
-                                        text: "Needs repair"
-                                        color: Theme.error
-                                        font.pixelSize: 12
-                                        ToolTip.visible: issueHover.hovered
-                                        ToolTip.text: (cardRow.modelData.loadError || {}).message || ""
-                                        HoverHandler { id: issueHover }
-                                    }
-                                    Rectangle {
-                                        readonly property var followUpTags: library.cardTags(cardRow.modelData).filter(tag => tag === "check-correctness" || tag === "check-completeness")
-                                        visible: followUpTags.length > 0
-                                        implicitWidth: followUpLabel.implicitWidth + 12
-                                        implicitHeight: followUpLabel.implicitHeight + 8
-                                        radius: 4
-                                        color: Theme.transparent
-                                        border.color: Theme.warning
-                                        Label { id: followUpLabel; anchors.centerIn: parent; text: "Check follow-up"; color: Theme.warning; font.pixelSize: 11 }
-                                        ToolTip.visible: followUpHover.hovered
-                                        ToolTip.text: "Marked for " + followUpTags.map(tag => tag.substring(6)).join(" and ") + " follow-up. Filter by these tags. Dismiss from Card actions or card detail; saving edits or starting another check clears the marks."
-                                        HoverHandler { id: followUpHover }
-                                    }
-                                }
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label {
-                                        visible: library.effectiveCardScope() !== "deck"
-                                        textFormat: Text.PlainText
-                                        text: ui.deckPath(cardRow.modelData.deckId)
-                                        color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 11
-                                        elide: Text.ElideRight; Layout.maximumWidth: cardRow.width * 0.45
-                                        ToolTip.visible: deckNameHover.hovered
-                                        ToolTip.text: text
-                                        HoverHandler { id: deckNameHover }
-                                    }
-                                    Label {
-                                        text: cardRow.modelData.kind === "reverse" ? "Both directions" : cardRow.modelData.kind === "cloze" ? "Cloze" : "Basic"
-                                        color: Theme.inkMuted
-                                        font.family: Theme.monoFont
-                                        font.pixelSize: 10
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    Label {
-                                        textFormat: Text.PlainText
-                                        text: cardRow.modelData.tags || ""
-                                        color: Theme.inkMuted
-                                        font.family: Theme.monoFont
-                                        font.pixelSize: 10
-                                        elide: Text.ElideRight
-                                        Layout.maximumWidth: cardRow.width * 0.45
-                                    }
-                                }
-                            }
-                            background: Rectangle {
-                                color: cardButton.highlighted || cardMouse.containsMouse ? Theme.accentSoft : Theme.transparent
-                                border.width: cardButton.highlighted ? 2 : (cardList.activeFocus && cardList.currentIndex === cardRow.index ? 1 : 0)
-                                border.color: cardButton.highlighted ? Theme.accent : Theme.rule
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    anchors.leftMargin: 3
-                                    anchors.topMargin: 5
-                                    anchors.bottomMargin: 5
-                                    width: 5
-                                    radius: 2
-                                    color: cardButton.recallColor
-                                }
-                                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.rule }
-                            }
-                        }
+                Item {
+                    id: cardWorkspace
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    // Keep the clicked row under the pointer through the double-click interval.
+                    Timer { id: previewDelay; interval: Qt.styleHints.mouseDoubleClickInterval }
+                    LibraryCardPreview {
+                        id: preview
+                        objectName: "libraryCardPreview"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        availableHeight: cardWorkspace.height
+                        card: library.selectedCardIds.length === 1
+                              ? library.pageCards.find(row => row.id === library.selectedCardIds[0]) || null : null
+                        visible: !!card && !previewDelay.running
+                        onDetailsRequested: library.openCard(card)
+                        onVisibleChanged: if (visible) Qt.callLater(cardWorkspace.revealSelection)
+                        onHeightChanged: if (visible) Qt.callLater(cardWorkspace.revealSelection)
                     }
-                    Keys.onPressed: function(event) {
-                        if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
-                            library.changePage(library.boundedPageIndex + (event.key === Qt.Key_PageUp ? -1 : 1))
-                            if (cardList.count > 0) cardList.currentIndex = 0
-                            event.accepted = true
-                            return
+                    function revealSelection() {
+                        if (!preview.visible || !preview.card) return
+                        const index = library.pageCards.findIndex(row => row.id === preview.card.id)
+                        if (index >= 0) cardList.positionViewAtIndex(index, ListView.Contain)
+                    }
+                    ListView {
+                        id: cardList; objectName: "libraryCardList"; anchors.fill: parent; anchors.bottomMargin: preview.visible ? preview.height : 0; clip: true; model: library.pageCards; currentIndex: -1; keyNavigationEnabled: false; boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+                        interactive: !library.dragging && contentHeight > height
+                        Component.onCompleted: Qt.callLater(function() {
+                            library.restoreScroll(ui.libraryScrollY)
+                            library.hydrateCardSelection()
+                        })
+                        delegate: Item {
+                            id: cardRow
+                            required property var modelData
+                            required property int index
+                            readonly property int libraryIndex: modelData.libraryIndex
+                            readonly property int headingHeight: modelData.groupStart ? 44 : 0
+                            width: cardList.width
+                            height: headingHeight + 82
+                            function openContextMenu() { cardActionsMenu.popup(cardRow, 0, height) }
+                            RowLayout {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                height: cardRow.headingHeight
+                                visible: cardRow.headingHeight > 0
+                                spacing: 12
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.minimumWidth: 16
+                                    height: 1
+                                    color: Theme.ledgerRule
+                                }
+                                Label {
+                                    textFormat: Text.PlainText
+                                    text: cardRow.modelData.searchGroup || ""
+                                    color: Theme.ink
+                                    font.family: Theme.monoFont
+                                    font.pixelSize: 16
+                                    font.weight: Font.DemiBold
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: Math.max(0, cardRow.width - 72)
+                                    ToolTip.visible: groupHover.hovered
+                                    ToolTip.text: "Search layer: results are ordered from exact matches through semantic matches."
+                                    HoverHandler { id: groupHover }
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.minimumWidth: 16
+                                    height: 1
+                                    color: Theme.ledgerRule
+                                }
+                            }
+                            ItemDelegate {
+                                id: cardButton
+                                y: cardRow.headingHeight
+                                width: cardRow.width
+                                height: 82
+                                highlighted: library.selectedCardIds.indexOf(cardRow.modelData.id) >= 0
+                                readonly property var recallAssessment: library.cardAssessment(cardRow.modelData)
+                                readonly property string recallDescription: {
+                                    if (!recallAssessment.assessed)
+                                        return "Recall strength: Not assessed. Review this card to establish its recall strength."
+                                    const count = Number(recallAssessment.sampleCount || 0)
+                                    const early = recallAssessment.provisional ? " Early estimate based on " + count + (count === 1 ? " review." : " reviews.") : ""
+                                    return "Recall strength: " + recallAssessment.label + ", " + Math.round(Number(recallAssessment.recallStrength)) + "/100; higher is stronger." + early
+                                }
+                                readonly property color recallColor: {
+                                    switch (recallAssessment.assessed ? recallAssessment.tier : "unassessed") {
+                                    case "needs-study": return ReviewPresentation.gradeColor(0, Theme)
+                                    case "fragile": return ReviewPresentation.gradeColor(1, Theme)
+                                    case "watch": return ReviewPresentation.gradeColor(2, Theme)
+                                    case "steady": return ReviewPresentation.gradeColor(3, Theme)
+                                    default: return Theme.rule
+                                    }
+                                }
+                                Accessible.description: recallDescription
+                                ToolTip.visible: cardMouse.containsMouse && cardMouse.mouseX <= 12
+                                ToolTip.text: recallDescription
+                                CardActionsMenu {
+                                    id: cardActionsMenu
+                                    ui: library.ui
+                                    cardId: cardRow.modelData.id
+                                    onBeforeAction: library.chooseCard(cardRow.libraryIndex)
+                                }
+                                MouseArea {
+                                    id: cardMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    property point pressPosition: Qt.point(0, 0)
+                                    property bool dragged: false
+                                    preventStealing: true
+                                    cursorShape: library.dragging ? (library.dropValid ? Qt.DragMoveCursor : Qt.ForbiddenCursor) : Qt.ArrowCursor
+                                    onPressed: function(mouse) { pressPosition = mapToItem(library, mouse.x, mouse.y); dragged = false }
+                                    onPositionChanged: function(mouse) {
+                                        if (!(pressedButtons & Qt.LeftButton)) return
+                                        const position = mapToItem(library, mouse.x, mouse.y)
+                                        if (!dragged && Math.hypot(position.x - pressPosition.x, position.y - pressPosition.y) >= Qt.styleHints.startDragDistance) {
+                                            dragged = library.beginDrag("cards", cardRow.modelData.id, position)
+                                        }
+                                        if (library.dragging) library.updateDrag(position)
+                                    }
+                                    onReleased: function(mouse) { if (dragged) library.finishDrag() }
+                                    onCanceled: library.cancelDrag()
+                                    onClicked: function(mouse) {
+                                        if (dragged) return
+                                        cardList.forceActiveFocus()
+                                        if (mouse.button === Qt.RightButton) {
+                                            cardActionsMenu.cardId = cardRow.modelData.id
+                                            cardActionsMenu.popup()
+                                        } else {
+                                            if (!preview.visible && cardRow.y + cardRow.height - cardList.contentY > cardWorkspace.height - preview.height)
+                                                previewDelay.restart()
+                                            library.chooseCardWithModifiers(cardRow.libraryIndex, mouse.modifiers)
+                                        }
+                                    }
+                                    onDoubleClicked: function(mouse) {
+                                        if (!dragged && mouse.button === Qt.LeftButton)
+                                            library.openCard(cardRow.modelData)
+                                    }
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 5
+                                    RowLayout { Layout.fillWidth: true; spacing: 8
+                                        Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        LocalOnlyBadge { record: cardRow.modelData; compact: true }
+                                        AppButton {
+                                            visible: !!cardRow.modelData.syncConflict
+                                            text: "Conflict"
+                                            hint: "Open this card conflict"
+                                            onClicked: ui.openConflictReview("card", cardRow.modelData.id)
+                                        }
+                                        Label {
+                                            visible: !!(cardRow.modelData.loadError && cardRow.modelData.loadError.code)
+                                            text: "Needs repair"
+                                            color: Theme.error
+                                            font.pixelSize: 12
+                                            ToolTip.visible: issueHover.hovered
+                                            ToolTip.text: (cardRow.modelData.loadError || {}).message || ""
+                                            HoverHandler { id: issueHover }
+                                        }
+                                        Rectangle {
+                                            readonly property var followUpTags: library.cardTags(cardRow.modelData).filter(tag => tag === "check-correctness" || tag === "check-completeness")
+                                            visible: followUpTags.length > 0
+                                            implicitWidth: followUpLabel.implicitWidth + 12
+                                            implicitHeight: followUpLabel.implicitHeight + 8
+                                            radius: 4
+                                            color: Theme.transparent
+                                            border.color: Theme.warning
+                                            Label { id: followUpLabel; anchors.centerIn: parent; text: "Check follow-up"; color: Theme.warning; font.pixelSize: 11 }
+                                            ToolTip.visible: followUpHover.hovered
+                                            ToolTip.text: "Marked for " + followUpTags.map(tag => tag.substring(6)).join(" and ") + " follow-up. Filter by these tags. Dismiss from Card actions or card detail; saving edits or starting another check clears the marks."
+                                            HoverHandler { id: followUpHover }
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            visible: library.effectiveCardScope() !== "deck"
+                                            textFormat: Text.PlainText
+                                            text: ui.deckPath(cardRow.modelData.deckId)
+                                            color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 11
+                                            elide: Text.ElideRight; Layout.maximumWidth: cardRow.width * 0.45
+                                            ToolTip.visible: deckNameHover.hovered
+                                            ToolTip.text: text
+                                            HoverHandler { id: deckNameHover }
+                                        }
+                                        Label {
+                                            text: cardRow.modelData.kind === "reverse" ? "Both directions" : cardRow.modelData.kind === "cloze" ? "Cloze" : "Basic"
+                                            color: Theme.inkMuted
+                                            font.family: Theme.monoFont
+                                            font.pixelSize: 10
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            textFormat: Text.PlainText
+                                            text: cardRow.modelData.tags || ""
+                                            color: Theme.inkMuted
+                                            font.family: Theme.monoFont
+                                            font.pixelSize: 10
+                                            elide: Text.ElideRight
+                                            Layout.maximumWidth: cardRow.width * 0.45
+                                        }
+                                    }
+                                }
+                                background: Rectangle {
+                                    color: cardButton.highlighted || cardMouse.containsMouse ? Theme.accentSoft : Theme.transparent
+                                    border.width: cardButton.highlighted ? 2 : (cardList.activeFocus && cardList.currentIndex === cardRow.index ? 1 : 0)
+                                    border.color: cardButton.highlighted ? Theme.accent : Theme.rule
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.leftMargin: 3
+                                        anchors.topMargin: 5
+                                        anchors.bottomMargin: 5
+                                        width: 5
+                                        radius: 2
+                                        color: cardButton.recallColor
+                                    }
+                                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.rule }
+                                }
+                            }
                         }
-                        if (event.key === Qt.Key_Escape && library.dragging) {
-                            library.cancelDrag(); event.accepted = true; return
-                        }
-                        const card = library.pageCards[currentIndex]
-                        if (!card) {
-                            if ((event.key === Qt.Key_Down || event.key === Qt.Key_Up) && count > 0) {
-                                library.chooseCardWithModifiers(library.currentPage.start, event.modifiers)
+                        Keys.onPressed: function(event) {
+                            if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                                library.changePage(library.boundedPageIndex + (event.key === Qt.Key_PageUp ? -1 : 1))
+                                if (cardList.count > 0) cardList.currentIndex = 0
+                                event.accepted = true
+                                return
+                            }
+                            if (event.key === Qt.Key_Escape && library.dragging) {
+                                library.cancelDrag(); event.accepted = true; return
+                            }
+                            const card = library.pageCards[currentIndex]
+                            if (!card) {
+                                if ((event.key === Qt.Key_Down || event.key === Qt.Key_Up) && count > 0) {
+                                    library.chooseCardWithModifiers(library.currentPage.start, event.modifiers)
+                                    event.accepted = true
+                                }
+                                return
+                            }
+                            if (event.key === Qt.Key_Menu || event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                                if (currentItem) currentItem.openContextMenu()
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.ShiftModifier))
+                                    library.chooseCardWithModifiers(card.libraryIndex, event.modifiers)
+                                else library.openCard(card)
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Space) {
+                                library.chooseCardWithModifiers(card.libraryIndex, event.modifiers)
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                                const next = Math.max(0, Math.min(library.visibleCards.length - 1, card.libraryIndex + (event.key === Qt.Key_Up ? -1 : 1)))
+                                if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) library.chooseCard(next)
+                                else library.chooseCardWithModifiers(next, event.modifiers)
                                 event.accepted = true
                             }
-                            return
                         }
-                        if (event.key === Qt.Key_Menu || event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
-                            if (currentItem) currentItem.openContextMenu()
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.ShiftModifier))
-                                library.chooseCardWithModifiers(card.libraryIndex, event.modifiers)
-                            else library.openCard(card)
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Space) {
-                            library.chooseCardWithModifiers(card.libraryIndex, event.modifiers)
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
-                            const next = Math.max(0, Math.min(library.visibleCards.length - 1, card.libraryIndex + (event.key === Qt.Key_Up ? -1 : 1)))
-                            if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) library.chooseCard(next)
-                            else library.chooseCardWithModifiers(next, event.modifiers)
-                            event.accepted = true
-                        }
+                        Label { parent: cardList; visible: cardList.count === 0 && (!library.searchEngine.busy || !library.searchingCards); anchors.centerIn: parent; text: library.activeFilterCount > 0 ? "No cards match these filters." : ui.cardSearchText ? "No cards match this search." : ui.selectedDeck.id ? "This deck has no cards yet." : "No cards in the library yet."; color: Theme.inkMuted; wrapMode: Text.Wrap }
                     }
-                    Label { parent: cardList; visible: cardList.count === 0 && (!library.searchEngine.busy || !library.searchingCards); anchors.centerIn: parent; text: library.activeFilterCount > 0 ? "No cards match these filters." : ui.cardSearchText ? "No cards match this search." : ui.selectedDeck.id ? "This deck has no cards yet." : "No cards in the library yet."; color: Theme.inkMuted; wrapMode: Text.Wrap }
                 }
             }
         }
