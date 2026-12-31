@@ -1560,7 +1560,7 @@ Item {
                                     Item { Layout.fillWidth: true }
                                     Label {
                                         textFormat: Text.PlainText
-                                        text: [library.cardDifficulty(cardRow.modelData) ? "Difficulty " + library.cardDifficulty(cardRow.modelData) : "", library.cardTags(cardRow.modelData).join(", ")].filter(value => value).join("  ")
+                                        text: [library.cardDifficulty(cardRow.modelData) ? CardDifficulty.label(cardRow.modelData.tags) : "", library.cardTags(cardRow.modelData).join(", ")].filter(value => value).join("  ")
                                         color: Theme.inkMuted
                                         font.family: Theme.monoFont
                                         font.pixelSize: 10

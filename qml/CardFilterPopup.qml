@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "CardDifficulty.js" as CardDifficulty
 
 Popup {
     id: popup
@@ -101,7 +102,7 @@ Popup {
                     Label { text: "Difficulty"; color: Theme.inkMuted; font.family: Theme.uiFont; font.pixelSize: 13; Layout.preferredWidth: 70 }
                     AppComboBox {
                         Layout.fillWidth: true
-                        model: [{value: "", label: "Any difficulty"}, {value: "unset", label: "Not set"}, {value: "1", label: "1"}, {value: "2", label: "2"}, {value: "3", label: "3"}, {value: "4", label: "4"}, {value: "5", label: "5"}]
+                        model: CardDifficulty.filterOptions()
                         textRole: "label"; valueRole: "value"
                         currentIndex: Math.max(0, model.findIndex(row => row.value === popup.selectedDifficulty))
                         Accessible.name: "Filter by card difficulty"

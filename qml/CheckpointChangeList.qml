@@ -33,7 +33,7 @@ ScrollView {
         if (deckChanges) return "Name: " + record.name + "\nDescription: " + (record.description || "(none)")
             + "\nParent: " + (record.parentId || "Root deck")
         return "Front\n" + record.front + "\n\nBack\n" + record.back
-            + "\n\nTags: " + (CardDifficulty.ordinaryTags(record.tags).join(", ") || "(none)") + "\nDifficulty: " + (CardDifficulty.value(record.tags) || "Not set") + "\nType: " + record.kind
+            + "\n\nTags: " + (CardDifficulty.ordinaryTags(record.tags).join(", ") || "(none)") + "\nDifficulty: " + CardDifficulty.label(record.tags) + "\nType: " + record.kind
             + "\nPartial answer points: " + record.pointCount + "\nDeck: " + record.deckId
             + "\nNarration: " + Object.keys(record.narrations || {}).length + " recorded sides"
     }

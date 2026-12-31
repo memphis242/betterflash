@@ -128,7 +128,7 @@ Item {
             return deck ? deck.name + " (" + value.slice(0,8) + ")" : value
         }
         case "tags": return CardDifficulty.ordinaryTags(value).join(", ")
-        case "manualDifficulty": return String(CardDifficulty.value(record.tags) || "Not set")
+        case "manualDifficulty": return CardDifficulty.label(record.tags)
         case "tagVocabulary": return (value || []).join(", ")
         case "narrations": return Object.keys(value || {}).map(k => k + " · " + JSON.stringify(value[k])).join("\n")
         default: return value === undefined || value === null ? "" : String(value)

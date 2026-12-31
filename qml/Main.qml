@@ -2351,13 +2351,13 @@ ApplicationWindow {
                 }
                 AppComboBox {
                     id: cardDifficulty
-                    Layout.preferredWidth: 155
-                    displayText: currentIndex > 0 ? "Difficulty " + currentIndex : "Difficulty"
-                    comboHint: "Optional rating from 1 (easiest) to 5 (hardest). Does not change scheduling."
+                    Layout.preferredWidth: 210
+                    displayText: currentIndex > 0 ? currentText : "Difficulty"
+                    comboHint: "Optional card difficulty. Does not change scheduling."
                     objectName: "cardDifficulty"
                     enabled: !window.editorModelBusy
                     Accessible.name: "Card difficulty"
-                    model: ["Not set", "1", "2", "3", "4", "5"]
+                    model: CardDifficulty.labels()
                 }
             }
             RowLayout {
