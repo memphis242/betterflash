@@ -1910,7 +1910,6 @@ ApplicationWindow {
         readonly property bool narrow: width < 600
         property bool sourceKeyboardFocus: false
         readonly property bool composing: typingOnPhone && sourceKeyboardFocus && editorTabs.currentIndex === 0
-        readonly property bool hideSourceHeader: composing && !sourceTouch.holdLayout
         objectName: "cardDialog"
         focus: true
         title: editingGeneratedCard ? "Generated card draft" : repairingStoredCard ? "Repair card" : editingCardId ? "Edit card" : "New card"
@@ -2085,7 +2084,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !cardDialog.hideSourceHeader
+                visible: !cardDialog.composing
                 AppComboBox {
                     Layout.minimumWidth: 0
                     id: cardDeck
@@ -2129,7 +2128,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !cardDialog.hideSourceHeader && (cardKind.currentValue !== "cloze" || (!editingCardId && !editingGeneratedCard))
+                visible: !cardDialog.composing && (cardKind.currentValue !== "cloze" || (!editingCardId && !editingGeneratedCard))
                 CheckBox {
                     id: createInverted
                     enabled: !window.editorModelBusy
@@ -2201,6 +2200,15 @@ ApplicationWindow {
                         }
                     }
                     onCurrentIndexChanged: window.focusEditorSource()
+                }
+                GlyphButton {
+                    objectName: "editorKeyboardButton"
+                    visible: window.androidPlatform && editorTabs.currentIndex === 0
+                    glyph: "keyboard"
+                    hint: "Show keyboard for the current selection"
+                    focusPolicy: Qt.NoFocus
+                    enabled: !editorSource.readOnly
+                    onClicked: editorSource.requestKeyboard()
                 }
                 GlyphButton {
                     glyph: "image"
@@ -2276,13 +2284,24 @@ ApplicationWindow {
                         activeFocusOnTab: true
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.onAccent
-                        // Android hit-tests the held word in screen coordinates while the keyboard opens.
+                        activeFocusOnPress: !window.androidPlatform
+                        signal requestKeyboard()
+                        onRequestKeyboard: {
+                            forceActiveFocus(Qt.MouseFocusReason)
+                            Qt.inputMethod.show()
+                            Qt.callLater(followCursor)
+                        }
+                        // Android needs a focused input target for native selection handles.
+                        // Only a completed tap should also open the keyboard.
                         TapHandler {
-                            id: sourceTouch
-                            enabled: window.androidPlatform
-                            acceptedDevices: PointerDevice.TouchScreen
-                            property bool holdLayout: false
-                            onPressedChanged: holdLayout = pressed && !cardDialog.composing
+                            enabled: !editorSource.activeFocusOnPress && !editorSource.readOnly
+                            gesturePolicy: TapHandler.DragThreshold
+                            onPressedChanged: if (pressed) editorSource.forceActiveFocus(Qt.MouseFocusReason)
+                            onTapped: Qt.callLater(function() {
+                                if (editorSource.activeFocus && !editorSource.readOnly
+                                        && editorSource.selectionStart === editorSource.selectionEnd)
+                                    editorSource.requestKeyboard()
+                            })
                         }
                         persistentSelection: true
                         ContextMenu.menu: window.androidPlatform ? null : editorTextMenu
