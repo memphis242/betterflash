@@ -33,6 +33,7 @@ Item {
     readonly property bool compactLayout: ui.compactLayout
     readonly property bool touchNavigation: Qt.platform.os === "android" || Qt.platform.os === "ios"
     property bool phoneCardsOpen: false
+    readonly property bool previewSupported: !compactLayout && !touchNavigation
     readonly property bool cardsVisible: compactLayout ? phoneCardsOpen : rightOpen
     property bool restoringTree: true
     readonly property bool effectiveLeftOpen: compactLayout ? !cardsVisible : leftOpen && (!cardsVisible || width >= 720)
@@ -885,7 +886,7 @@ Item {
                     GlyphButton { glyph: "expand-tree"; hint: "Expand all decks"; enabled: app.decks.length > 0; onClicked: library.expandAllDecks(true) }
                     GlyphButton { glyph: "collapse-tree"; hint: "Collapse all decks"; enabled: app.decks.length > 0; onClicked: library.expandAllDecks(false) }
                     Item { Layout.fillWidth: true }
-                    GlyphButton { visible: library.compactLayout; glyph: "cards"; hint: "Show cards in the selected deck or collection"; onClicked: library.setCardsVisible(true) }
+                    AppButton { visible: library.compactLayout; text: "Cards"; glyph: "chevron-right-bold"; hint: "Show cards in the selected deck or collection"; onClicked: library.setCardsVisible(true) }
                     PaneToggleButton { visible: !library.compactLayout; hint: "Collapse deck pane"; onClicked: library.leftOpen = false }
                 }
                 RowLayout {
@@ -1351,7 +1352,7 @@ Item {
                         Layout.preferredWidth: cardPane.width < 440 ? 90 : implicitWidth
                         horizontalAlignment: Text.AlignRight
                         wrapMode: Text.Wrap
-                        text: library.touchNavigation ? "Hold for actions." : cardPane.width < 440 ? "Double-click for details." : "Double-click a card to view details."
+                        text: !library.previewSupported ? "Tap for details." : cardPane.width < 440 ? "Double-click for details." : "Double-click a card to view details."
                         color: Theme.inkMuted
                         font.family: Theme.uiFont
                         font.pixelSize: cardPane.width < 440 ? 12 : 13
@@ -1414,7 +1415,7 @@ Item {
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         availableHeight: cardWorkspace.height
-                        card: library.selectedCardIds.length === 1
+                        card: library.previewSupported && library.selectedCardIds.length === 1
                               ? library.pageCards.find(row => row.id === library.selectedCardIds[0]) || null : null
                         visible: !!card && !previewDelay.running
                         onDetailsRequested: library.openCard(card)
@@ -1542,13 +1543,15 @@ Item {
                                         if (mouse.button === Qt.RightButton) {
                                             cardActionsMenu.popup()
                                         } else {
-                                            if (!preview.visible && cardRow.y + cardRow.height - cardList.contentY > cardWorkspace.height - preview.height)
+                                            if (library.previewSupported && !preview.visible && cardRow.y + cardRow.height - cardList.contentY > cardWorkspace.height - preview.height)
                                                 previewDelay.restart()
                                             library.chooseCardWithModifiers(cardRow.libraryIndex, mouse.modifiers)
+                                            if (!library.previewSupported && mouse.modifiers === Qt.NoModifier)
+                                                library.openCard(cardRow.modelData)
                                         }
                                     }
                                     onDoubleClicked: function(mouse) {
-                                        if (!dragged && mouse.button === Qt.LeftButton)
+                                        if (library.previewSupported && !dragged && mouse.button === Qt.LeftButton)
                                             library.openCard(cardRow.modelData)
                                     }
                                 }

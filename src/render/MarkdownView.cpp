@@ -44,6 +44,12 @@
 static void initializeMathResource() { Q_INIT_RESOURCE(math_assets); }
 
 namespace {
+bool touchMouseEvent(const QMouseEvent &event) {
+    const QPointingDevice *const device = event.pointingDevice();
+    return (device && device->type() == QInputDevice::DeviceType::TouchScreen)
+        || event.source() != Qt::MouseEventNotSynthesized;
+}
+
 QString initializeMath() {
     Q_ASSERT(QThread::currentThread() == qApp->thread());
     static QString result;
@@ -235,7 +241,7 @@ void MarkdownView::copySelection() const {
     clipboard->setText(document.toPlainText());
 }
 void MarkdownView::mousePressEvent(QMouseEvent *event) {
-    if (!m_selectable) { event->ignore(); return; }
+    if (!m_selectable || touchMouseEvent(*event)) { event->ignore(); return; }
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() == Qt::RightButton) {
         emit contextMenuRequested(event->position().x(), event->position().y());
@@ -250,19 +256,20 @@ void MarkdownView::mousePressEvent(QMouseEvent *event) {
     event->accept();
 }
 void MarkdownView::mouseMoveEvent(QMouseEvent *event) {
-    if (!m_selectable || !m_selecting) { event->ignore(); return; }
+    if (!m_selectable || !m_selecting || touchMouseEvent(*event)) { event->ignore(); return; }
     QTextCursor cursor = m_selection;
     cursor.setPosition(textPosition(event->position()), QTextCursor::KeepAnchor);
     setSelection(cursor);
     event->accept();
 }
 void MarkdownView::mouseReleaseEvent(QMouseEvent *event) {
+    if (touchMouseEvent(*event)) { event->ignore(); return; }
     m_selecting = false;
     setKeepMouseGrab(false);
     event->setAccepted(m_selectable);
 }
 void MarkdownView::mouseDoubleClickEvent(QMouseEvent *event) {
-    if (!m_selectable || event->button() != Qt::LeftButton) { event->ignore(); return; }
+    if (!m_selectable || event->button() != Qt::LeftButton || touchMouseEvent(*event)) { event->ignore(); return; }
     QTextCursor cursor(&m_document);
     cursor.setPosition(textPosition(event->position()));
     cursor.select(QTextCursor::WordUnderCursor);

@@ -97,9 +97,11 @@ permissions, audio routes and output still need device verification.
 ## Phone navigation and packaging
 
 At widths up to 600 logical pixels, pinned bottom tabs replace the desktop
-navigation rail. Library shows either decks or cards at full width, with a Decks
+navigation rail. Library shows either decks or cards at full width, with a Cards button and a Decks
 return action. Phone pane changes retain the desktop split-pane preferences.
-Swipe a deck or card row to scroll. Hold a row to open its actions. In the
+Swipe a deck or card row to scroll. Tap a card to open its details directly.
+The Library preview pane is reserved for wider desktop windows. Hold a row to
+open its actions. Swipe over either side of a card to scroll its details. In the
 card editor, hold a word on the front and tap the closed eye to make a cloze.
 The editor follows the caret as the keyboard opens. Dismissing an inline error
 hides the notice and leaves the draft intact.
@@ -129,7 +131,7 @@ Debug builds install as BetterFlash Preview (`org.betterflash.app.preview`),
 with separate storage, credentials and identity. Use disposable server accounts
 and data there. The daily-use package is `org.betterflash.app`. Both builds
 disable development reset actions. For each new release, increase
-`BETTERFLASH_ANDROID_VERSION_CODE` (default 3) and build with `--release`.
+`BETTERFLASH_ANDROID_VERSION_CODE` (default 4) and build with `--release`.
 
 ### Release signing
 

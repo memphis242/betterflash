@@ -867,10 +867,18 @@ private:
         QTest::qWait(150);
         const QVariantList phoneCards = list(library, "pageCards");
         if (!phoneCards.isEmpty()) {
-            library->setProperty("selectedCardIds", QVariantList{phoneCards.first().toMap().value("id")});
-            check(waitUntil([this] {return visible("libraryPreviewContent");}), "phone_card_preview_available");
+            cards->setProperty("currentIndex", 0);
+            QTest::qWait(100);
+            const auto *const row = cards->property("currentItem").value<QQuickItem *>();
+            if (!row) throw std::runtime_error("No phone Library card to open.");
+            QTest::mouseClick(m_window, Qt::LeftButton, Qt::NoModifier,
+                              row->mapToScene(row->boundingRect().center()).toPoint());
+            check(waitUntil([this] { return visible("cardDetailDialog"); })
+                  && require("cardDetailDialog")->property("cardId") == phoneCards.first().toMap().value("id"),
+                  "phone_tap_opens_card_details");
+            close("cardDetailDialog");
+            check(!visible("libraryCardPreview"), "phone_selection_keeps_full_list");
             screenshot("library-selected-phone");
-            wheel("libraryPreviewContent", "phone_preview");
         }
         resize(1320, 860);
         call("setDeck", {m_deckChild});

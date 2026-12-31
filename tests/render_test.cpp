@@ -6,6 +6,9 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QPainter>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -19,6 +22,47 @@ private:
         view.setAccent(QColor(QStringLiteral("#e7a17d")));
     }
 private slots:
+    void touchSwipeScrollsSelectableMarkdown() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nFlickable { width: 320; height: 240; clip: true }", QUrl());
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QQuickWindow window;
+        window.resize(320, 240);
+        auto *const flickable = qobject_cast<QQuickItem *>(component.create());
+        QVERIFY(flickable);
+        flickable->setParentItem(window.contentItem());
+        flickable->setParent(&window);
+        auto *const content = flickable->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        MarkdownView view(content);
+        style(view);
+        view.setWidth(320);
+        view.setSelectable(true);
+        view.setMarkdown(QStringLiteral("Long readable card details with enough words to scroll.\n\n").repeated(30));
+        QTRY_VERIFY(view.implicitHeight() > 480);
+        view.setHeight(view.implicitHeight());
+        QVERIFY(flickable->setProperty("contentHeight", view.height()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QPointingDevice *const touchscreen = QTest::createTouchDevice();
+        QTest::touchEvent(&window, touchscreen).press(0, QPoint(140, 180), &window);
+        QTest::qWait(30);
+        QTest::touchEvent(&window, touchscreen).move(0, QPoint(140, 140), &window);
+        QTest::qWait(30);
+        QTest::touchEvent(&window, touchscreen).move(0, QPoint(140, 80), &window);
+        QTest::qWait(30);
+        QTest::touchEvent(&window, touchscreen).release(0, QPoint(140, 80), &window);
+        QTRY_VERIFY(flickable->property("contentY").toReal() > 0);
+        QVERIFY(!view.hasSelection());
+        QVERIFY(QMetaObject::invokeMethod(flickable, "cancelFlick"));
+        QVERIFY(flickable->setProperty("contentY", 0));
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        QTest::mouseMove(&window, QPoint(240, 100), 30);
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, QPoint(240, 100));
+        QVERIFY(view.hasSelection());
+        QCOMPARE(flickable->property("contentY").toReal(), 0);
+    }
     void rendersMarkdownCodeAndMath() {
         QTest::failOnWarning(QRegularExpression(QStringLiteral("render glyph failed.*")));
         MarkdownView view;
