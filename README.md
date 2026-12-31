@@ -24,7 +24,8 @@ Electron or a browser engine.
 - Review in the main application with a timeline queue, progress bar, keyboard
   controls, voice control, custom narration, and optional speech models.
 - Select one card in Library to preview its front and back below the list.
-  Drag the divider to resize the preview or collapse it with the arrow.
+  Drag the divider down to collapse the preview or up to reopen it.
+  The arrow also toggles the preview.
   Double-click the row or choose **View details** to inspect the card.
 - Browse cards and decks in Library, inspect card history on a calendar trace,
   and view review history with learning statistics and a calendar heatmap.

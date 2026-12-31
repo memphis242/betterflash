@@ -9,10 +9,14 @@ Item {
     required property var card
     required property real availableHeight
     signal detailsRequested()
-    readonly property bool expanded: !preferences.collapsed && availableHeight >= 190
+    readonly property bool resizable: availableHeight >= 190
+    readonly property real foldedHeight: handle.implicitHeight + header.implicitHeight + 20
+    readonly property real maximumHeight: Math.min(availableHeight - 82, availableHeight * 0.75)
     readonly property real defaultFraction: 0.5
-    implicitHeight: expanded ? Math.min(availableHeight - 82, Math.max(168, availableHeight * preferences.fraction))
-                             : header.implicitHeight + handle.implicitHeight + 10
+    property real dragHeight: -1
+    readonly property bool expanded: resizable && (dragHeight >= 0 ? dragHeight > foldedHeight : !preferences.collapsed)
+    implicitHeight: !expanded ? foldedHeight : dragHeight >= 0 ? dragHeight
+                    : Math.min(maximumHeight, Math.max(foldedHeight + 1, availableHeight * preferences.fraction))
     clip: true
 
     Settings {
@@ -21,8 +25,13 @@ Item {
         property bool collapsed: false
         property real fraction: preview.defaultFraction
     }
-    function resizeTo(fraction) {
-        preferences.fraction = Math.max(0.2, Math.min(0.75, fraction))
+    function boundedHeight(value) {
+        return Math.max(foldedHeight, Math.min(maximumHeight, value))
+    }
+    function resizeTo(value) {
+        const target = boundedHeight(value)
+        preferences.collapsed = target <= foldedHeight
+        if (!preferences.collapsed) preferences.fraction = target / availableHeight
     }
     onCardChanged: if (card && scroll?.contentItem) scroll.contentItem.contentY = 0
 
@@ -43,23 +52,24 @@ Item {
         spacing: 0
         Rectangle {
             id: handle
+            objectName: "libraryPreviewDivider"
             color: Theme.previewDivider
             topLeftRadius: 8
             topRightRadius: 8
             Layout.fillWidth: true
             implicitHeight: 18
-            activeFocusOnTab: preview.expanded
+            activeFocusOnTab: preview.resizable
             Accessible.name: "Resize card preview. Use Up or Down, or Home to reset."
-            Keys.onUpPressed: preview.resizeTo(preferences.fraction + 0.05)
-            Keys.onDownPressed: preview.resizeTo(preferences.fraction - 0.05)
+            Keys.onUpPressed: preview.resizeTo(preview.height + preview.availableHeight * 0.05)
+            Keys.onDownPressed: preview.resizeTo(preview.height - preview.availableHeight * 0.05)
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Home) {
-                    preview.resizeTo(preview.defaultFraction)
+                    preview.resizeTo(preview.availableHeight * preview.defaultFraction)
                     event.accepted = true
                 }
             }
             Rectangle {
-                visible: preview.expanded
+                visible: preview.resizable
                 anchors.centerIn: parent
                 width: 44; height: 3; radius: 1.5
                 color: handle.activeFocus || grip.containsMouse ? Theme.ink : Theme.inkMuted
@@ -67,52 +77,46 @@ Item {
             MouseArea {
                 id: grip
                 anchors.fill: parent
-                enabled: preview.expanded
+                enabled: preview.resizable
                 hoverEnabled: true
                 cursorShape: Qt.SplitVCursor
-                property real offset: 0
+                property real startY: 0
+                property real startHeight: 0
                 onPressed: mouse => {
                     handle.forceActiveFocus()
-                    offset = mouse.y
+                    startY = mapToItem(preview.parent, mouse.x, mouse.y).y
+                    startHeight = preview.height
                 }
                 onPositionChanged: mouse => {
-                    if (pressed) preview.resizeTo((preview.height + offset - mouse.y) / preview.availableHeight)
+                    if (!pressed) return
+                    const pointerY = mapToItem(preview.parent, mouse.x, mouse.y).y
+                    preview.dragHeight = preview.boundedHeight(startHeight + startY - pointerY)
                 }
-                onDoubleClicked: preview.resizeTo(preview.defaultFraction)
+                onReleased: {
+                    if (preview.dragHeight >= 0) preview.resizeTo(preview.dragHeight)
+                    preview.dragHeight = -1
+                }
+                onCanceled: preview.dragHeight = -1
+                onDoubleClicked: preview.resizeTo(preview.availableHeight * preview.defaultFraction)
             }
         }
-        ColumnLayout {
+        RowLayout {
             id: header
             Layout.fillWidth: true
-            Layout.leftMargin: 10
-            Layout.rightMargin: 10
-            Layout.topMargin: 10
-            spacing: 5
-            RowLayout {
-                Layout.alignment: Qt.AlignLeft
-                Layout.fillWidth: false
-                spacing: 8
-                AppButton {
-                    objectName: "libraryPreviewDetails"
-                    text: "View details"
-                    onClicked: preview.detailsRequested()
-                }
-                GlyphButton {
-                    objectName: "libraryPreviewToggle"
-                    visible: preview.availableHeight >= 190
-                    glyph: preview.expanded ? "down" : "up"
-                    hint: preview.expanded ? "Collapse card preview" : "Expand card preview"
-                    onClicked: preferences.collapsed = !preferences.collapsed
-                }
+            Layout.margins: 10
+            spacing: 8
+            AppButton {
+                objectName: "libraryPreviewDetails"
+                text: "View details"
+                onClicked: preview.detailsRequested()
             }
-            Label {
-                visible: preview.expanded
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: "Double-click a card to view details."
-                color: Theme.inkMuted
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
+            Item { Layout.fillWidth: true }
+            GlyphButton {
+                objectName: "libraryPreviewToggle"
+                visible: preview.resizable
+                glyph: preview.expanded ? "down" : "up"
+                hint: preview.expanded ? "Collapse card preview" : "Expand card preview"
+                onClicked: preferences.collapsed = !preferences.collapsed
             }
         }
         ScrollView {
@@ -122,7 +126,6 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: 10
             Layout.rightMargin: 10
-            Layout.topMargin: 10
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             clip: true

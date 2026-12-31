@@ -710,6 +710,27 @@ private:
         check(!visible("libraryPreviewContent") && visible("libraryPreviewToggle"), "library_preview_collapses");
         click("libraryPreviewToggle");
         check(visible("libraryPreviewContent"), "library_preview_reopens");
+        const auto *const pane = item("libraryCardPreview");
+        const auto *const divider = item("libraryPreviewDivider");
+        const auto dragDivider = [&](int distance) {
+            const QPoint start = divider->mapToScene(divider->boundingRect().center()).toPoint();
+            const QPoint end = start + QPoint(0, distance);
+            QTest::mousePress(m_window, Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(m_window, end);
+            QTest::qWait(50);
+            QTest::mouseRelease(m_window, Qt::LeftButton, Qt::NoModifier, end);
+            QTest::qWait(50);
+        };
+        const qreal initialHeight = pane->height();
+        dragDivider(qRound(initialHeight) - 25);
+        check(!visible("libraryPreviewContent"), "library_drag_collapses_preview");
+        const qreal foldedHeight = pane->height();
+        dragDivider(-12);
+        check(visible("libraryPreviewContent") && qAbs(pane->height() - foldedHeight - 12) <= 1,
+              "library_drag_reopens_without_jump");
+        dragDivider(9);
+        check(qAbs(pane->height() - foldedHeight - 3) <= 1, "library_drag_near_collapse_tracks_pointer");
+        dragDivider(qRound(pane->height() - initialHeight));
         click("libraryPreviewDetails");
         check(visible("cardDetailDialog") && require("cardDetailDialog")->property("cardId").toString() == previewId,
               "library_preview_opens_selected_details");
