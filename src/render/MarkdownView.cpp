@@ -401,6 +401,7 @@ void MarkdownView::rebuild() {
     static const QRegularExpression fencePattern(QStringLiteral(R"(^ {0,3}(`{3,}|~{3,})(.*)$)"));
     Q_ASSERT(mathPattern.isValid() && inlinePattern.isValid() && fencePattern.isValid());
     QString sourceMarkdown = m_markdown.left(256 * 1024);
+    sourceMarkdown = betterflash::model::parseAnswerParts(sourceMarkdown).markdown;
     sourceMarkdown.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     sourceMarkdown.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     struct ClozeMarker { QString start; QString end; int group = 1; };
@@ -807,7 +808,7 @@ QString MarkdownView::plainText(const QString &markdown) {
     };
     PlainDocument document;
     document.setLayoutEnabled(false);
-    QString text = markdown;
+    QString text = betterflash::model::parseAnswerParts(markdown).markdown;
     static const QRegularExpression images(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
     text.replace(images, QStringLiteral("[Image: \\1]"));
     document.setMarkdown(text, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);
@@ -819,7 +820,7 @@ QString MarkdownView::spokenText(const QString &markdown) {
     protected:
         QVariant loadResource(int, const QUrl &) override { return QImage(); }
     } document;
-    QString source = markdown;
+    QString source = betterflash::model::parseAnswerParts(markdown).markdown;
     static const QRegularExpression images(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
     source.replace(images, QStringLiteral("[Image: \\1]"));
     document.setMarkdown(source, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);

@@ -118,6 +118,14 @@ QVariantMap response(const QVariantList &events,qint64 cursor,const QVariantList
 class CoreTest final : public QObject {
     Q_OBJECT
 private slots:
+    void answerPartsRespectMarkdown() {
+        const QString examples = QStringLiteral("\\[part:literal] `[part:inline]`\n```cpp\n[part:code]\n```\n[part:link](url)\n");
+        const auto parsed = model::parseAnswerParts(examples + QStringLiteral("[part:**one**] and [part:two]"));
+        QCOMPARE(parsed.count, 2);
+        QCOMPARE(model::parseAnswerParts(QStringLiteral("[part:a][part:b]")).count, 2);
+        QCOMPARE(parsed.markdown, examples + QStringLiteral("**one** and two"));
+        QCOMPARE(model::parseAnswerParts(QStringLiteral("[part: ] [part:unfinished")).count, 0);
+    }
     void schedulerGradesFractionsLatencyAndBounds();
     void schedulerShortIntervalsAndMatureMisses();
     void learningCanGraduateDespiteLargeReviewCount();

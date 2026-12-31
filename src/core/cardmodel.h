@@ -22,6 +22,12 @@ inline constexpr qsizetype maxSyncEventBytes = 3 * 1024 * 1024;
 inline constexpr qsizetype maxSyncBatchBytes = 3584 * 1024;
 static_assert(maxSyncBatchBytes > maxSyncEventBytes);
 
+struct MarkedAnswer {
+    QString markdown;
+    int count = 0;
+};
+[[nodiscard]] struct MarkedAnswer parseAnswerParts(const QString &source);
+
 struct ClozePart {
     int start = 0;
     int length = 0;

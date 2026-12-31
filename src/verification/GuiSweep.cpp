@@ -530,6 +530,16 @@ private:
         key(Qt::Key_N,Qt::ControlModifier);
         if (!check(visible("cardDialog"), "new_card_keyboard_opens_modal")) throw std::runtime_error("Ctrl+N did not open the card editor.");
         QObject *const editor = require("editorSource");
+        editor->setProperty("text",QStringLiteral("Question\n---\none two"));
+        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,13),Q_ARG(int,16)), "select_first_part");
+        call("markAnswerSelection");
+        const int end = editor->property("text").toString().size();
+        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,end-3),Q_ARG(int,end)), "select_second_part");
+        call("markAnswerSelection");
+        check(call("currentCardDraft").property("points").toInt()==2, "marked_parts_derive_tally");
+        call("markAnswerSelection");
+        check(call("currentCardDraft").property("points").toInt()==2, "empty_selection_preserves_tally");
+        m_window->setProperty("localCardError",QString{});
         editor->setProperty("text",QStringLiteral("\\[cloze1:Paris\\]\n\n---\n\nA literal example."));
         check(call("currentCardDraft").property("kind").toString()==QStringLiteral("basic"),"escaped_marker_example_remains_basic");
         editor->setProperty("text",QStringLiteral("[cloze1:unfinished\n\n---\n\nAn answer."));

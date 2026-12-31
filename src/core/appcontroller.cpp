@@ -126,6 +126,11 @@ QString AppController::clozePlainText(const QString &source) const
     }
     return result + source.mid(offset);
 }
+int AppController::answerPartCount(const QString &source) const
+{
+    return betterflash::model::parseAnswerParts(source).count;
+}
+
 bool AppController::hasClozeMarkers(const QString &source) const
 {
     for (qsizetype offset = source.indexOf(QStringLiteral("[cloze")); offset >= 0;

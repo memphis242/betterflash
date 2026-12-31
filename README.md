@@ -220,3 +220,10 @@ development target; Android, Windows, and iOS remain future platform work.
 Cloze notes use numbered markers such as `[cloze1:Paris]`; repeated numbers share
 one review direction, while different numbers have independent schedules.
 See [cloze marker syntax](docs/cloze-markers.md).
+
+For partial credit, select a phrase below the `---` line in the card editor
+and choose **Mark answer part**. Each `[part:phrase]` counts as one point.
+Remove the wrapper to unmark it. With no markers the manual count applies.
+Parts use a single line without brackets. Code examples and escaped markers
+such as `\[part:literal]` do not count. The count applies to the whole card,
+including reverse directions. Markdown exports retain the markers.
