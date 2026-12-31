@@ -10,9 +10,9 @@ Item {
     required property real availableHeight
     signal detailsRequested()
     readonly property bool expanded: !preferences.collapsed && availableHeight >= 190
-    readonly property real defaultFraction: 0.42
-    implicitHeight: expanded ? Math.min(availableHeight - 82, Math.max(110, availableHeight * preferences.fraction))
-                             : header.implicitHeight + 6
+    readonly property real defaultFraction: 0.5
+    implicitHeight: expanded ? Math.min(availableHeight - 82, Math.max(168, availableHeight * preferences.fraction))
+                             : header.implicitHeight + 3
     clip: true
 
     Settings {
@@ -28,8 +28,9 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 3
-        Item {
+        spacing: 0
+        Rectangle {
+            color: Theme.previewHeader
             id: handle
             Layout.fillWidth: true
             Layout.preferredHeight: preview.expanded ? 12 : 3
@@ -43,7 +44,6 @@ Item {
                     event.accepted = true
                 }
             }
-            Rectangle { anchors.centerIn: parent; width: parent.width; height: 1; color: Theme.rule }
             Rectangle {
                 visible: preview.expanded
                 anchors.centerIn: parent
@@ -67,28 +67,46 @@ Item {
                 onDoubleClicked: preview.resizeTo(preview.defaultFraction)
             }
         }
-        RowLayout {
+        Rectangle {
             id: header
             Layout.fillWidth: true
-            Label {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: preview.expanded ? "Double-click a card to view details." : "Card preview"
-                color: Theme.inkMuted
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
-            }
-            AppButton {
-                objectName: "libraryPreviewDetails"
-                text: "View details"
-                onClicked: preview.detailsRequested()
-            }
-            GlyphButton {
-                objectName: "libraryPreviewToggle"
-                visible: preview.availableHeight >= 190
-                glyph: preview.expanded ? "down" : "up"
-                hint: preview.expanded ? "Collapse card preview" : "Expand card preview"
-                onClicked: preferences.collapsed = !preferences.collapsed
+            color: Theme.previewHeader
+            implicitHeight: controls.implicitHeight + (preview.expanded ? 12 : 14)
+            ColumnLayout {
+                id: controls
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                y: preview.expanded ? 3 : 5
+                spacing: 5
+                RowLayout {
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.fillWidth: false
+                    spacing: 8
+                    AppButton {
+                        objectName: "libraryPreviewDetails"
+                        text: "View details"
+                        fill: Theme.surface
+                        onClicked: preview.detailsRequested()
+                    }
+                    GlyphButton {
+                        objectName: "libraryPreviewToggle"
+                        visible: preview.availableHeight >= 190
+                        glyph: preview.expanded ? "down" : "up"
+                        hint: preview.expanded ? "Collapse card preview" : "Expand card preview"
+                        onClicked: preferences.collapsed = !preferences.collapsed
+                    }
+                }
+                Label {
+                    visible: preview.expanded
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: "Double-click a card to view details."
+                    color: Theme.inkMuted
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
             }
         }
         ScrollView {
@@ -96,6 +114,7 @@ Item {
             objectName: "libraryPreviewContent"
             visible: preview.expanded
             Layout.fillWidth: true
+            Layout.topMargin: 10
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             clip: true
@@ -112,7 +131,7 @@ Item {
                         readonly property string source: preview.card ? preview.card[modelData] || "" : ""
                         visible: source.length > 0
                         Layout.fillWidth: true
-                        spacing: 4
+                        spacing: side.modelData === "back" ? 12 : 4
                         Label {
                             text: side.modelData === "front" ? "Front" : "Back"
                             color: Theme.inkMuted

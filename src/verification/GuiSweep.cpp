@@ -725,6 +725,26 @@ private:
               "library_double_click_opens_same_details");
         close("cardDetailDialog");
 
+        resize(390, 780);
+        library->setProperty("phoneCardsOpen", true);
+        QTest::qWait(150);
+        const QVariantList phoneCards = list(library, "pageCards");
+        if (!phoneCards.isEmpty()) {
+            library->setProperty("selectedCardIds", QVariantList{phoneCards.first().toMap().value("id")});
+            check(waitUntil([this] {return visible("libraryPreviewContent");}), "phone_card_preview_available");
+            screenshot("library-selected-phone");
+            wheel("libraryPreviewContent", "phone_preview");
+        }
+        resize(1320, 860);
+        call("setDeck", {m_deckChild});
+        const QVariantList childRows = list(library, "pageCards");
+        if (!childRows.isEmpty()) {
+            library->setProperty("selectedCardIds", QVariantList{childRows.first().toMap().value("id")});
+            check(waitUntil([this] {return visible("libraryPreviewContent");}), "preview_after_deck_change");
+            QTest::qWait(150);
+            screenshot("library-selected-back");
+        }
+        call("setDeck", {m_deckA});
         QString childCard,otherCard;
         QSet<QString> own,descendants,all;
         for (const QVariant &value:m_app.cards()) {

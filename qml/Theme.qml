@@ -12,6 +12,7 @@ QtObject {
     readonly property color canvas: dark ? "#211722" : "#eee9e0"
     readonly property color surface: dark ? "#2c202c" : "#f8f3ea"
     readonly property color surfaceRaised: dark ? "#362838" : "#ffffff"
+    readonly property color previewHeader: dark ? "#453647" : "#ded7cc"
     readonly property color rule: dark ? "#594454" : "#b8a69a"
     readonly property color ledgerSurface: dark ? "#312531" : "#f8f3ea"
     readonly property color ledgerSurfaceRaised: dark ? "#3a2c39" : "#ffffff"
