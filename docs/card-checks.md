@@ -10,6 +10,10 @@ language model. A correctness check examines factual accuracy and internal
 logic. A completeness check looks for missing answer components, necessary
 qualifications, and misleading partial truths within the question's scope.
 
+In these editors, press **Ctrl+Shift+J** for correctness or **Ctrl+Shift+H**
+for completeness. Both shortcuts can be changed in Settings. They act on the
+active draft and never start a deck check.
+
 The result appears in a separate, bounded dialog with a summary, possible
 findings, suggested adjustments, and any retrieved source links. Suggestions
 are advisory. Return to the editor to make changes and run another check on

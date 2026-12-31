@@ -335,6 +335,14 @@ ApplicationWindow {
             label: "Open Settings"
         },
         {
+            action: "editorCorrectness",
+            label: "Check correctness"
+        },
+        {
+            action: "editorCompleteness",
+            label: "Check completeness"
+        },
+        {
             action: "editorSplit",
             label: "Split front and back, or move between them"
         },
@@ -2596,6 +2604,7 @@ ApplicationWindow {
         footer: ColumnLayout {
             spacing: 10
             CardCheckActions {
+                keyboardContext: window.editorKeyboardContext()
                 Layout.fillWidth: true
                 enabled: !window.editorSavePending && !window.editorModelBusy && !media.busy && !app.busy
                 onCheckRequested: mode => {
