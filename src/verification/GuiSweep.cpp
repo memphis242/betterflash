@@ -150,11 +150,72 @@ public:
     bool run()
     {
         const QString selectedCase=qEnvironmentVariable("BETTERFLASH_GUI_CASE");
-        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
+        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("partial")||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
                    QStringLiteral("BETTERFLASH_GUI_CASE=%1; use an empty value for the complete sweep or due-search for the focused case.").arg(selectedCase))) return finish();
         if (!check(m_window != nullptr, "window_created")) return finish();
         assert(m_window);
         if (!check(waitUntil([this] { return !m_app.busy(); }), "collection_ready")) return finish();
+        if (selectedCase == QStringLiteral("partial")) {
+            resize(1200, 820);
+            m_window->requestActivate();
+            m_app.createDeck(QStringLiteral("Partial recall fixture"));
+            if (!check(waitUntil([this] { return !m_app.busy() && !m_app.decks().isEmpty(); }), "partial_deck_ready")) return finish();
+            const QString deck = m_app.decks().first().toMap().value("id").toString();
+            check(m_app.saveCard({}, deck, "basic", "What belongs in a field notebook?",
+                "Include [part:the date] and [part:the location].\n\n- [part:**Observations** with supporting detail]", {}, 3), "partial_card_saved");
+            if (!check(waitUntil([this] { return !m_app.busy() && !m_app.cards().isEmpty(); }), "partial_card_ready")) return finish();
+            m_window->setProperty("page", 0);
+            m_app.startReview(deck);
+            if (!check(waitUntil([this] { return !m_app.busy() && visible("revealAnswer"); }), "partial_review_ready")) return finish();
+            click("revealAnswer");
+            click("grade1");
+            if (!check(waitUntil([this] { return object("answerPart2") && visible("answerPart2"); }), "inline_parts_ready")) return finish();
+            click("answerPart1");
+            check(require("answerPart1")->property("checked").toBool(), "partial_checkbox_toggles");
+            click("cancelPartial");
+            check(m_app.history().isEmpty() && m_app.answerRevealed(), "cancel_preserves_revealed_answer");
+            focus("reviewQuestion");
+            key(Qt::Key_2);
+            if (!check(waitUntil([this] { return object("answerPart2") && visible("answerPart2"); }), "keyboard_inline_parts_ready")) return finish();
+            check(!require("answerPart1")->property("checked").toBool(), "cancel_clears_choices");
+            const QRectF first = rect("answerPart0");
+            QTest::mouseClick(m_window, Qt::LeftButton, Qt::NoModifier,
+                              QPointF(first.right() + first.width(), first.center().y()).toPoint());
+            check(waitUntil([this] { return require("answerPart0")->property("checked").toBool(); }), "partial_phrase_toggles");
+            click("answerPart2");
+            screenshot("inline-parts");
+            resize(390,780);
+            QTest::qWait(150);
+            screenshot("inline-parts-phone");
+            const QRectF viewport = rect("reviewScroll");
+            for (int index = 0; index < 3; ++index) {
+                const QRectF target = rect(QStringLiteral("answerPart%1").arg(index));
+                check(target.left() >= viewport.left() && target.right() <= viewport.right(),
+                      QStringLiteral("partial_target_within_width_%1").arg(index));
+            }
+            check(require("answerPart2")->property("checked").toBool(), "partial_reflow_keeps_selection");
+            click("gradePartialConfirm");
+            check(waitUntil([this] {return !m_app.busy() && m_app.history().size()==1;}), "partial_committed_once");
+            if (!m_app.history().isEmpty()) {
+                const QVariantMap record = m_app.history().first().toMap();
+                check(record.value("grade").toInt()==1 && std::abs(record.value("recallFraction").toDouble()-2.0/3.0)<0.001,
+                      "partial_fraction_matches_parts");
+            }
+            m_app.stopReview();
+            check(waitUntil([this] {return !m_app.busy() && !m_app.reviewing();}), "partial_review_finished");
+            check(m_app.saveCard({}, deck, "basic", "An unmarked question", "A plain answer", {}, 1), "unmarked_saved");
+            check(waitUntil([this] {return !m_app.busy() && m_app.cards().size()==2;}), "unmarked_ready");
+            m_app.startReview(deck);
+            if (!check(waitUntil([this] {return !m_app.busy() && visible("revealAnswer");}), "unmarked_review_ready")) return finish();
+            focus("reviewQuestion");
+            key(Qt::Key_Space);
+            check(m_app.answerRevealed() && visible("grade1"), "unmarked_revealed");
+            click("grade1");
+            check(visible("recallFraction") && visible("partialControls"), "unmarked_inline_fraction");
+            click("cancelPartial");
+            check(m_app.history().size()==1 && m_app.answerRevealed(), "unmarked_cancel_preserves_history");
+            return finish();
+        }
         if (selectedCase==QStringLiteral("sync")) {
             call("openSyncConfig");
             check(visible("synchronize"),"manual_sync_available");
@@ -603,6 +664,18 @@ private:
         call("openCardEditor",{editableId});
         check(visible("cardDialog"), "inversion_editor_opens_existing_card");
         check(require("cardDifficulty")->setProperty("currentIndex", 7), "set_manual_difficulty");
+        editor->setProperty("text",QStringLiteral("Question\n---\none two"));
+        focus("editorSource");
+        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,13),Q_ARG(int,16)), "select_first_part");
+        click("markAnswerPart");
+        const int end = editor->property("text").toString().size();
+        focus("editorSource");
+        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,end-3),Q_ARG(int,end)), "select_second_part");
+        click("markAnswerPart");
+        check(call("currentCardDraft").property("points").toInt()==2, "marked_parts_derive_tally");
+        call("markAnswerSelection");
+        check(call("currentCardDraft").property("points").toInt()==2, "empty_selection_preserves_tally");
+        m_window->setProperty("localCardError",QString{});
         require("cardKind")->setProperty("currentIndex",0);
         QTest::qWait(100);
         require("editorSource")->setProperty("text",QStringLiteral("Inversion source question\n\n---\n\nInversion source answer"));
@@ -674,7 +747,7 @@ private:
     void seedCards(const QString &image)
     {
         QString question;
-        QString answer;
+        QString answer = QStringLiteral("[part:First] [part:Second] [part:Third]\n\n");
         for (int paragraph = 0; paragraph < 60; ++paragraph) {
             question += QStringLiteral("Recall point %1, then explain its relationship to the next point.\n\n").arg(paragraph + 1);
             answer += QStringLiteral("Explanation %1 gives a concrete example with enough detail to require scrolling.\n\n").arg(paragraph + 1);
@@ -1074,10 +1147,10 @@ private:
         const int history=m_app.history().size(),queue=m_app.queueCount();
         check(m_app.currentCard().value("pointCount").toInt()==3,"partial_grade_three_point_fixture_"+theme);
         focus("reviewQuestion"); key(Qt::Key_2);
-        check(visible("partialDialog"),"partial_grade_keyboard_opens_dialog_"+theme);
-        require("recalledPoints")->setProperty("value",1);
+        check(waitUntil([this] { return object("answerPart0") && visible("answerPart0"); }),"partial_grade_keyboard_shows_parts_"+theme);
+        click("answerPart0");
         click("gradePartialConfirm");
-        check(waitUntil([this,history,queue] {return !m_app.busy()&&m_app.history().size()==history+1&&m_app.queueCount()==queue-1&&!visible("partialDialog");}),
+        check(waitUntil([this,history,queue] {return !m_app.busy()&&m_app.history().size()==history+1&&m_app.queueCount()==queue-1&&!visible("partialControls");}),
               "partial_grade_commits_and_advances_"+theme);
         bool partialRecorded=false;
         for (const QVariant &value:m_app.history()) {
@@ -1193,8 +1266,6 @@ private:
         for (const QString &action:{QStringLiteral("openVoiceConfig"),QStringLiteral("openAiConfig"),QStringLiteral("openSyncConfig")}) {
             call(action); check(m_window->property("page").toInt()==3&&visible("settingsPage"),"settings_action_opens_page_"+theme+"_"+action);
         }
-        call("openPartial");
-        checkDialog("partialDialog");
         call("openPostpone");
         checkDialog("postponeDialog");
         call("openSummary");
@@ -1398,12 +1469,11 @@ private:
         call("openAtomicize",{sourceId});
         check(waitUntil([this,atomic] { return !atomic->property("busy").toBool() && atomic->property("decision").toString() == QStringLiteral("split")
                      && require("atomicTabs")->property("count").toInt() == 3; }), "atomicize_split_proposal_received");
-        const QString edited = QStringLiteral("An edited focused question?\n\n---\n\nAn edited focused answer.");
+        const QString edited = QStringLiteral("An edited focused question?\n\n---\n\n[part:An edited] [part:focused answer.]");
         require("atomicDraftSource")->setProperty("text",edited);
-        require("atomicPoints")->setProperty("value",2);
         require("atomicTabs")->setProperty("currentIndex",2);
         require("atomicTabs")->setProperty("currentIndex",1);
-        check(require("atomicDraftSource")->property("text").toString() == edited && require("atomicPoints")->property("value").toInt() == 2,
+        check(require("atomicDraftSource")->property("text").toString() == edited,
               "atomicize_edits_survive_tab_switching");
         resize(390,780);
         check(require("atomicDialog")->property("width").toDouble() <= 390 && require("atomicDialog")->property("height").toDouble() <= 780,
@@ -1422,7 +1492,6 @@ private:
         check(visible("atomicDialog") && !atomic->property("applying").toBool() && sourceExists()
               && !require("atomicDialog")->property("localError").toString().isEmpty(), "atomicize_invalid_draft_stays_open");
         require("atomicDraftSource")->setProperty("text",edited);
-        require("atomicPoints")->setProperty("value",2);
         const int history = m_app.history().size();
         QSignalSpy applied(atomic,SIGNAL(applied()));
         bool protectedDuringApply = false;
@@ -1446,7 +1515,7 @@ private:
         for (const QVariant &value : m_app.cards()) {
             const QVariantMap card = value.toMap();
             if (card.value("front").toString() == QStringLiteral("An edited focused question?"))
-                editedSaved = card.value("back").toString() == QStringLiteral("An edited focused answer.") && card.value("pointCount").toInt() == 2
+                editedSaved = card.value("back").toString() == QStringLiteral("[part:An edited] [part:focused answer.]") && card.value("pointCount").toInt() == 2
                     && card.value("kind").toString() == QStringLiteral("basic");
         }
         check(editedSaved, "atomicize_saves_edited_markdown_and_points");

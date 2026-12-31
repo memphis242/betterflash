@@ -126,6 +126,11 @@ QString AppController::clozePlainText(const QString &source) const
     }
     return result + source.mid(offset);
 }
+int AppController::answerPartCount(const QString &source) const
+{
+    return betterflash::model::parseAnswerParts(source).count;
+}
+
 bool AppController::hasClozeMarkers(const QString &source) const
 {
     for (qsizetype offset = source.indexOf(QStringLiteral("[cloze")); offset >= 0;
@@ -273,7 +278,8 @@ bool AppController::saveCard(const QString &id,const QString &deckId,const QStri
         emit cardSaved(id,requestId,false);
         return false;
     }
-    const bool queued = invoke([=](DatabaseWorker *worker){worker->saveCard(id,deckId,kind,front,back,savedTags,points,requestId,localOnly);});
+    const int derivedPoints = betterflash::model::answerPoints(back);
+    const bool queued = invoke([=](DatabaseWorker *worker){worker->saveCard(id,deckId,kind,front,back,savedTags,derivedPoints,requestId,localOnly);});
     if (!queued) emit cardSaved(id,requestId,false);
     return queued;
 }

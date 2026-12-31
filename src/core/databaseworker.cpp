@@ -102,6 +102,14 @@ QVariantMap readMetadata(const QString &source, const QString &field, QString *e
     }
     return document.object().toVariantMap();
 }
+// Historical sync and undo records retain their original serialized metadata.
+QVariantMap studyCardMap(const struct model::Card &note)
+{
+    QVariantMap result = model::toMap(note);
+    result.insert("pointCount", model::answerPoints(note.back));
+    return result;
+}
+
 struct model::Card readCard(const QSqlQuery &q, QString *metadataError=nullptr, const int offset=0)
 {
     if (metadataError) metadataError->clear();
@@ -883,7 +891,7 @@ bool DatabaseWorker::publishSnapshot()
         if (issue.isEmpty()&&!deckIndexes.contains(note.deckId))
             issue={{"code","CARD_DECK"},{"cardId",note.id},{"message","This card's deck is missing. Its saved content and history are retained. Choose an existing deck when repairing it."},{"detail",QStringLiteral("Card %1 refers to missing deck %2.").arg(note.id,note.deckId)}};
         if (!issue.isEmpty()) m_cardLoadErrors.insert(note.id,issue);
-        QVariantMap map=model::toMap(note);
+        QVariantMap map=studyCardMap(note);
         if (!note.dateMetadataError.isEmpty()) {
             m_cardDateErrors.insert(note.id);
             map.insert("dateMetadataError",note.dateMetadataError);
@@ -1170,7 +1178,7 @@ void DatabaseWorker::snapshot()
 }
 QVariantMap DatabaseWorker::reviewCard(const struct model::Card &note,const struct model::Variant &schedule,const QString &deckName)
 {
-    QVariantMap result=model::toMap(note);
+    QVariantMap result=studyCardMap(note);
     result.insert("localOnlyEffective",note.localOnly||m_localOnlyDecks.contains(note.deckId));
     result.insert("variantId",schedule.id);result.insert("variantKey",schedule.key);
     result.insert("due",schedule.due);result.insert("reviewCount",schedule.reviewCount);
@@ -1459,7 +1467,7 @@ void DatabaseWorker::applySuggestedTags(const QVariantList &proposals, const QSt
                 failureMessage=QStringLiteral("A selected card needs repair. No tags were applied. Repair it and try again.");
                 failureDetail=QStringLiteral("Card %1: %2").arg(id,m_cardLoadErrors.value(id).value("detail").toString()); return false;
             }
-            if (model::toMap(*current)!=model::toMap(proposal.snapshot)) {
+            if (studyCardMap(*current)!=studyCardMap(proposal.snapshot)) {
                 failureCode=QStringLiteral("SUGGESTED_TAGS_CARD_CHANGED");
                 failureMessage=QStringLiteral("A selected card changed after suggestions were generated. No tags were applied. Generate suggestions again.");
                 failureDetail=QStringLiteral("Card %1 no longer matches the reviewed snapshot.").arg(id); return false;
@@ -1762,7 +1770,7 @@ void DatabaseWorker::replaceCardWithAtomicCards(const QVariantMap &expectedSourc
         if (!m_sqlDetail.isEmpty()) return false;
         if (m_cardLoadErrors.contains(sourceId)) {m_sqlDetail=m_cardLoadErrors.value(sourceId).value("detail").toString();return false;}
         if (stored && !stored->dateMetadataError.isEmpty()) {m_sqlDetail=QStringLiteral("Card %1: %2 Preserve a recovery copy before repairing its dates.").arg(sourceId,stored->dateMetadataError);return false;}
-        if (!stored||model::toMap(*stored)!=model::toMap(*expected)) {stale=true;return false;}
+        if (!stored||studyCardMap(*stored)!=studyCardMap(*expected)) {stale=true;return false;}
         if (!eraseCard(sourceId)||!appendLocalChange("card.delete",{{"id",sourceId}})) return false;
         for (struct model::Card replacement:*replacements) {
             model::setCardEditDates(replacement,nullptr,model::nowUtc());
@@ -4321,12 +4329,12 @@ void DatabaseWorker::loadExample()
     if (!ready()) return;
     const struct model::Deck example{model::uuid(),"BetterFlash examples","Markdown, code, mathematics, partial recall, reverse cards, and grouped cloze deletion.",model::nowUtc()};
     QList<struct model::Card> notes;
-    const auto add=[&](const QString &kind,const QString &front,const QString &back,const QString &tags,int points=1) {
-        notes.append(model::Card{model::uuid(),example.id,kind,front,back,tags,points});
+    const auto add=[&](const QString &kind,const QString &front,const QString &back,const QString &tags) {
+        notes.append(model::Card{model::uuid(),example.id,kind,front,back,tags,model::answerPoints(back)});
     };
     add("basic","What does `std::expected<T, E>` represent?","Either a value of type `T` or an error of type `E`, represented explicitly in the type.","C++, types");
     add("basic","What keeps a resource's lifetime tied to an object's lifetime?","Resource Acquisition Is Initialization (RAII). The destructor releases the owned resource.","C++, lifetime");
-    add("basic","Name three properties of a well-defined transaction.","- Its changes commit together.\n- A failed mutation rolls back.\n- Durable changes survive a restart.","storage, partial recall",3);
+    add("basic","Name three properties of a well-defined transaction.","- [part:Its changes commit together.]\n- [part:A failed mutation rolls back.]\n- [part:Durable changes survive a restart.]","storage, partial recall");
     add("basic","What does this C++ function return for a negative input?\n\n```cpp\nstd::expected<int, std::string> twice(const int value) {\n    if (value < 0) return std::unexpected(\"negative\");\n    return value * 2;\n}\n```","An error containing `negative`, rather than an integer.","C++, code");
     add("basic","Write Euler's identity.","$$e^{i\\pi}+1=0$$","mathematics");
     add("reverse","Derivative of $\\sin x$","$\\cos x$","mathematics, reverse");

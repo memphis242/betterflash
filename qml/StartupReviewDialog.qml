@@ -307,6 +307,7 @@ Dialog {
                 sequence: shortcuts.bindings[modelData] || ""
                 autoRepeat: false
                 enabled: dialog.visible && dialog.activeFocus && dialog.inReview && !app.busy
+                    && (!reviewLoader.item?.choosingParts || modelData === "pause")
                     && !dialog.ui.pitStopToolOpen && (!app.paused || modelData === "pause")
                     && (modelData !== "editReviewCard" || app.answerRevealed)
                     && !dialog.isDismissSequence(shortcuts.bindings[modelData] || "")
@@ -317,7 +318,7 @@ Dialog {
                     case "review": if (!app.answerRevealed) app.revealAnswer(); break
                     case "pause": dialog.togglePause(); break
                     case "editReviewCard": dialog.ui.openCardEditor(app.currentCard.cardId || app.currentCard.id); break
-                    case "gradePartial": if (app.answerRevealed) dialog.ui.openPartial(); break
+                    case "gradePartial": if (app.answerRevealed) reviewLoader.item?.openPartial(); break
                     case "gradeMissed": if (app.answerRevealed) app.grade(0); break
                     case "gradeHard": if (app.answerRevealed) app.grade(2); break
                     case "gradeGood": if (app.answerRevealed) app.grade(3); break
@@ -352,7 +353,6 @@ Dialog {
                 showStudyActions: false
                 onGenerateRequested: dialog.openGeneration()
                 onStudyHelpRequested: dialog.openStudyHelp()
-                onPartialRequested: dialog.ui.openPartial()
             }
         }
         Item { visible: !dialog.inReview; Layout.fillHeight: true }

@@ -108,6 +108,7 @@ public:
                               const QString &front, const QString &back, const QString &tags,
                               int pointCount = 1, const QString &requestId = {}, bool localOnly = false);
     Q_INVOKABLE QString clozePlainText(const QString &source) const;
+    Q_INVOKABLE int answerPartCount(const QString &source) const;
     Q_INVOKABLE bool hasClozeMarkers(const QString &source) const;
     Q_INVOKABLE bool clozeSelectionOverlaps(const QString &source, int start, int end) const;
     Q_INVOKABLE bool setCardNarration(const QString &cardId, const QString &variantKey, const QString &side,

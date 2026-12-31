@@ -17,7 +17,7 @@ ApplicationWindow {
     }
     property alias reviewPitStopEnabled: reviewPreferences.pitStopEnabled
     readonly property bool pitStopToolOpen: generateCardDialog.visible || studyGuidanceDialog.visible
-        || cardDialog.visible || cardPreviewDialog.visible || partialDialog.visible
+        || cardDialog.visible || cardPreviewDialog.visible
         || imageDialog.visible || errorDialog.visible || review.correctionDialogVisible
     property bool startupReviewRequested: false
     onReviewPitStopEnabledChanged: {
@@ -214,7 +214,7 @@ ApplicationWindow {
     readonly property string currentQueue: JSON.stringify(app.pendingCards.map(card => card.variantId || card.id))
     property bool restoringDeck: false
     property bool deckSelectionRestored: false
-    readonly property bool historyBlockingModalOpen: startupReviewDialog.visible || cardPreviewDialog.visible || generateCardDialog.visible || studyGuidanceDialog.visible || checkpointDialog.visible || deckDialog.visible || cardDialog.visible || moveCardDialog.visible || partialDialog.visible || postponeDialog.visible || commandPalette.visible || deckPicker.visible || rebindDialog.visible || credentialDialog.visible || voiceConfigDialog.visible || aiConfigDialog.visible || syncConfigDialog.visible || aiDialog.visible || atomicDialog.visible || cardCheckDialog.visible || deckCheckDialog.visible || tagAssistantDialog.visible || errorDialog.visible || cacheWarningDialog.visible || deleteDialog.visible || resetDialog.visible || narrationDialog.visible || deckHeatmapDialog.visible || imageDialog.visible || exportDialog.visible || importDialog.visible || review.correctionDialogVisible || detailDialog.chatConfirmationOpen || settings.modalDialogOpen
+    readonly property bool historyBlockingModalOpen: startupReviewDialog.visible || cardPreviewDialog.visible || generateCardDialog.visible || studyGuidanceDialog.visible || checkpointDialog.visible || deckDialog.visible || cardDialog.visible || moveCardDialog.visible || postponeDialog.visible || commandPalette.visible || deckPicker.visible || rebindDialog.visible || credentialDialog.visible || voiceConfigDialog.visible || aiConfigDialog.visible || syncConfigDialog.visible || aiDialog.visible || atomicDialog.visible || cardCheckDialog.visible || deckCheckDialog.visible || tagAssistantDialog.visible || errorDialog.visible || cacheWarningDialog.visible || deleteDialog.visible || resetDialog.visible || narrationDialog.visible || deckHeatmapDialog.visible || imageDialog.visible || exportDialog.visible || importDialog.visible || review.correctionDialogVisible || detailDialog.chatConfirmationOpen || settings.modalDialogOpen
     readonly property bool modalOpen: historyBlockingModalOpen || detailDialog.visible
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.text !== undefined && activeFocusItem.cursorPosition !== undefined
     onHistoryBlockingModalOpenChanged: {
@@ -651,7 +651,7 @@ ApplicationWindow {
         drafts[id] = {
             source: editorSource.text, deckId: editorDestinationDeckId,
             kindIndex: cardKind.currentIndex, inverted: cardInverted,
-            tags: cardTags.text, difficulty: cardDifficulty.currentIndex, points: cardPoints.value,
+            tags: cardTags.text, difficulty: cardDifficulty.currentIndex,
             tab: editorTabs.currentIndex, cursor: editorSource.cursorPosition,
             sourceY: editorScroll.contentItem.contentY || 0,
             previewY: editorPreviewScroll.contentItem.contentY || 0,
@@ -680,6 +680,36 @@ ApplicationWindow {
         clearPendingEditorSave()
         localCardError = code + ": " + message
     }
+    readonly property int markedPoints: app.answerPartCount(splitSource(editorSource.text).back)
+    readonly property int effectivePoints: Math.max(1, markedPoints)
+    readonly property int maxAnswerParts: 1000
+    function markAnswerSelection() {
+        const source = editorSource.text
+        const parts = splitSource(source)
+        const selected = editorSource.selectedText
+        const at = editorSource.selectionStart
+        const end = editorSource.selectionEnd
+        if (parts.start < 0 || at < parts.after || !selected.trim() || /[\[\]\n]/.test(selected)) {
+            localCardError = "ANSWER_PART_SELECTION: Select nonempty answer text below --- without brackets or line breaks."
+            return
+        }
+        const marker = "[part:" + selected + "]"
+        const proposed = source.slice(0, at) + marker + source.slice(end)
+        const prefix = source.slice(parts.after, at)
+        if (prefix.lastIndexOf("[part:") > prefix.lastIndexOf("]")
+                || app.answerPartCount(splitSource(proposed).back) !== markedPoints + 1) {
+            localCardError = "ANSWER_PART_SELECTION: Select plain answer text outside code, links and existing parts."
+            return
+        }
+        if (markedPoints >= maxAnswerParts) {
+            localCardError = "ANSWER_PART_LIMIT: Remove an answer part before adding another. The limit is " + maxAnswerParts + "."
+            return
+        }
+        editorSource.remove(at, end)
+        editorSource.insert(at, marker)
+        localCardError = ""
+        editorSource.forceActiveFocus()
+    }
     function currentCardDraft() {
         const parts = splitSource(editorSource.text)
         const cloze = app.hasClozeMarkers(parts.front)
@@ -691,8 +721,8 @@ ApplicationWindow {
             front: parts.front,
             back: parts.back,
             tags: CardDifficulty.withValue(cardTags.text, cardDifficulty.currentIndex),
-            points: cardPoints.value,
-            pointCount: cardPoints.value,
+            points: effectivePoints,
+            pointCount: effectivePoints,
             narrations: stored && stored.narrations ? stored.narrations : ({}),
             narrationFingerprints: stored && stored.narrationFingerprints ? stored.narrationFingerprints : ({})
         }
@@ -781,6 +811,10 @@ ApplicationWindow {
     function beginEditorSave(submission, destination) {
         if (!cardDialog.visible || editorSavePending || editorModelBusy || app.busy || media.busy)
             return
+        if (submission.points > maxAnswerParts) {
+            localCardError = "ANSWER_PART_LIMIT: Reduce the number of marked answer parts to " + maxAnswerParts + " or fewer."
+            return
+        }
         const target = editingCardId
         const requestId = "card-editor-" + Date.now() + "-" + (++editorSaveSerial)
         const fields = Object.freeze({
@@ -1085,6 +1119,7 @@ ApplicationWindow {
         return (undo ? "Undo" : "Redo") + (label ? ": " + label : "") + (keys ? " (" + keys + ")" : "")
     }
     function shortcutAllowed(action) {
+        if (review.choosingParts && (action.startsWith("grade") || action === "review")) return false
         if (action === "undo" || action === "redo" || action === "redoAlternate")
             return historyActionAllowed(action)
         if (action === "editorSplit" || action === "editorCloze" || action === "editorImage" || action === "saveCard")
@@ -1210,7 +1245,7 @@ ApplicationWindow {
             if (!app.currentCard.syncConflict) app.grade(0)
             break
         case "gradePartial":
-            if (!app.currentCard.syncConflict) partialDialog.open()
+            if (!app.currentCard.syncConflict) review.openPartial()
             break
         case "gradeHard":
             if (!app.currentCard.syncConflict) app.grade(2)
@@ -1920,7 +1955,6 @@ ApplicationWindow {
             editorSource.text = (c.id || generatedCardDraft) ? c.front + (c.back ? "\n\n---\n\n" + c.back : "") : "\n\n---\n\n"
             cardTags.text = CardDifficulty.ordinaryTags(c.tags).join(", ")
             cardDifficulty.currentIndex = CardDifficulty.value(c.tags)
-            cardPoints.value = c.pointCount || 1
             generatedCardDraft = null
             editorTabs.currentIndex = 0
             editorSource.cursorPosition = 0
@@ -1936,7 +1970,6 @@ ApplicationWindow {
                 editorSource.text = retained.source
                 cardTags.text = retained.tags
                 cardDifficulty.currentIndex = retained.difficulty || 0
-                cardPoints.value = retained.points
                 editorTabs.currentIndex = retained.tab
                 editorSource.cursorPosition = Math.min(retained.cursor, editorSource.length)
                 const session = editorSession
@@ -2183,7 +2216,16 @@ ApplicationWindow {
                     contentWidth: availableWidth
                     TextArea {
                         id: editorSource
-                        ContextMenu.menu: TextEditingMenu { editor: editorSource }
+                        persistentSelection: true
+                        ContextMenu.menu: TextEditingMenu {
+                            editor: editorSource
+                            AppMenuItem {
+                                text: "Mark answer part"
+                                glyph: "check"
+                                enabled: !editorSource.readOnly && editorSource.selectionStart !== editorSource.selectionEnd
+                                onTriggered: window.markAnswerSelection()
+                            }
+                        }
                         readOnly: window.editorModelBusy
                         objectName: "editorSource"
                         Keys.priority: Keys.BeforeItem
@@ -2363,35 +2405,19 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Label {
-                    id: partialPointsLabel
-                    readonly property string hint: cardPoints.value + " partial answer points: the number of points within this answer that can receive credit for partial grading."
-                    textFormat: Text.PlainText
-                    text: "Partial answer points"
+                    text: window.markedPoints === 1 ? "1 marked part" : window.markedPoints + " marked parts"
                     color: Theme.ink
                     font.pixelSize: 14
                     Layout.fillWidth: true
-                    ToolTip.visible: pointsTip.containsMouse
-                    ToolTip.text: hint
-                    MouseArea {
-                        id: pointsTip
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
-                    }
+                    wrapMode: Text.Wrap
                 }
-                SpinBox {
-                    id: cardPoints
-                    enabled: !window.editorModelBusy
-                    objectName: "cardPoints"
-                    from: 1
-                    to: 1000
-                    value: 1
-                    editable: true
-                    Layout.preferredWidth: 105
-                    ToolTip.visible: hovered
-                    Accessible.name: "Partial answer points"
-                    Accessible.description: partialPointsLabel.hint
-                    ToolTip.text: partialPointsLabel.hint
+                AppButton {
+                    objectName: "markAnswerPart"
+                    text: "Mark answer part"
+                    focusPolicy: Qt.NoFocus
+                    enabled: editorTabs.currentIndex === 0 && !window.editorModelBusy && editorSource.selectionStart !== editorSource.selectionEnd
+                    onClicked: window.markAnswerSelection()
+                    hint: "Count selected answer text as one point. Remove the [part: ] wrapper to unmark it."
                 }
             }
             ScrollView {
@@ -2630,89 +2656,6 @@ ApplicationWindow {
                         enabled: !media.busy && !editorSavePending && !editorModelBusy && !app.busy
                         onClicked: submitCard()
                     }
-                }
-            }
-        }
-    }
-    Sheet {
-        id: partialDialog
-        objectName: "partialDialog"
-        title: "Partial recall"
-        onOpened: {
-            const fraction = app.currentCard.sessionGrade === 1 ? app.currentCard.sessionRecall : 0.5
-            recalled.value = Math.round((app.currentCard.pointCount || 1) * fraction)
-            recallFraction.value = fraction
-        }
-        contentItem: ColumnLayout {
-            spacing: 12
-            Label {
-                textFormat: Text.PlainText
-                text: (app.currentCard.pointCount || 1) > 1 ? "How many partial answer points did you recall?" : "How much of the answer did you recall?"
-                color: Theme.ink
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                visible: (app.currentCard.pointCount || 1) > 1
-                SpinBox {
-                    id: recalled
-                    objectName: "recalledPoints"
-                    Accessible.name: "Partial answer points recalled"
-                    ToolTip.visible: hovered
-                    ToolTip.text: (app.currentCard.pointCount || 1) + " partial answer points: the number of points within this answer that can receive credit for partial grading."
-                    from: 0
-                    to: Math.max(1, app.currentCard.pointCount || 1)
-                    editable: true
-                }
-                Label {
-                    textFormat: Text.PlainText
-                    text: "of " + (app.currentCard.pointCount || 1)
-                    ToolTip.visible: recalledTotalHover.containsMouse
-                    ToolTip.text: recalled.ToolTip.text
-                    MouseArea {
-                        id: recalledTotalHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
-                    }
-                    color: Theme.inkMuted
-                    font.family: Theme.monoFont
-                }
-            }
-            Slider {
-                id: recallFraction
-                objectName: "recallFraction"
-                visible: (app.currentCard.pointCount || 1) <= 1
-                from: 0
-                to: 1
-                stepSize: 0.05
-                value: 0.5
-                Layout.fillWidth: true
-            }
-            Label {
-                textFormat: Text.PlainText
-                visible: (app.currentCard.pointCount || 1) <= 1
-                text: Math.round(recallFraction.value * 100) + " of 100 parts recalled"
-                color: Theme.inkMuted
-                font.family: Theme.monoFont
-            }
-        }
-        footer: RowLayout {
-            Item {
-                Layout.fillWidth: true
-            }
-            AppButton {
-                text: "Cancel"
-                onClicked: partialDialog.close()
-            }
-            AppButton {
-                objectName: "gradePartialConfirm"
-                text: "Record partial recall"
-                primary: true
-                onClicked: {
-                    const fraction = (app.currentCard.pointCount || 1) > 1 ? recalled.value / app.currentCard.pointCount : recallFraction.value
-                    partialDialog.close()
-                    app.grade(1, fraction)
                 }
             }
         }
@@ -3526,7 +3469,6 @@ ApplicationWindow {
             const draft = cardGenerator.draft
             window.editorDraftLocalOnly = window.editorDraftLocalOnly || !!draft.localOnly
             editorSource.text = draft.front + (draft.back ? "\n\n---\n\n" + draft.back : "")
-            cardPoints.value = draft.pointCount || 1
             cardKind.currentIndex = draft.kind === "cloze" ? 1 : 0
             cardInverted = draft.kind === "reverse"
             refinementInstructions.text = ""
@@ -3645,9 +3587,6 @@ ApplicationWindow {
     }
     function openPostpone() {
         postponeDialog.open()
-    }
-    function openPartial() {
-        partialDialog.open()
     }
     function openGenerateSimilar(cardId) {
         if (!app.busy && cardId)

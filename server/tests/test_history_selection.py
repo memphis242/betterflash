@@ -237,6 +237,33 @@ class HistorySelectionTests(unittest.TestCase):
                 history(None, review)
                 self.assertEqual(self.plan(db, [self.pc])['reviewCount'], 1)
 
+    def test_unusable_selections_and_cards_are_refused(self):
+        with closing(self.store.connect()) as db:
+            for devices in (['no'], [self.pc, self.pc], self.pc):
+                with self.subTest(devices=devices), self.assertRaises(hs.HistorySelectionError):
+                    self.plan(db, devices)
+            with self.assertRaises(hs.HistorySelectionError):
+                self.plan(db, [], {'front': 'no identifier'})
+            for keys in ((), ('forward', 'forward')):
+                with self.subTest(keys=keys), self.assertRaises(hs.HistorySelectionError):
+                    hs.prepare_history(db, self.card['id'], self.card, [], self.now, lambda _, keys=keys: keys)
+
+    def test_unusable_review_dates_and_orphan_corrections_are_refused(self):
+        for date, kind in ((None, 'review.add'), ('2026-12-29T12:00:00', 'review.add'),
+                           ('9999-12-31T23:59:59Z', 'review.add'), ('2026-12-29T12:00:00Z', 'review.correct')):
+            with self.subTest(date=date, kind=kind), closing(self.store.connect()) as db:
+                db.execute('DELETE FROM events')
+                self.append(db, self.pc, self.review('forward', date), kind=kind)
+                with self.assertRaises(hs.HistorySelectionError):
+                    self.plan(db, [self.pc])
+
+    def test_imported_and_absent_direction_reviews_are_disclosed(self):
+        with closing(self.store.connect()) as db:
+            self.append(db, self.pc, self.review('forward', '2026-12-28T12:00:00Z'), historyOnly=True)
+            self.append(db, self.pc, self.review('c9', '2026-12-29T12:00:00Z'))
+            plan = self.plan(db, [self.pc])
+            self.assertEqual(plan['reviewCount'], 1)
+            self.assertEqual(len(plan['warnings']), 3)
 
 if __name__ == '__main__':
     unittest.main()

@@ -63,6 +63,7 @@ def seeds():
             {"entity": "owner", "id": VARIANT, "before": None, "after": {"id": VARIANT, "reviewId": REVIEW}, "contextOnly": True},
             {"entity": "review", "id": REVIEW, "before": None, "after": review},
         ]},
+        "conflict.reopen": {"entity": "card", "id": CARD, "resolutionSeq": 1, "batchId": EVENT},
     }
     assert payloads.keys() == main.EVENT_TYPES
     return [{"id": EVENT, "deviceId": DEVICE, "type": kind, "createdAt": WHEN, "payload": payload}

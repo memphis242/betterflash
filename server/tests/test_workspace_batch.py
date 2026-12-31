@@ -60,7 +60,7 @@ class WorkspaceBatchTests(unittest.TestCase):
         page = self.read()
         items = [{key: row[key] for key in ('seq', 'entity', 'id', 'revision')} for row in page['rows']]
         self.assertEqual({item['entity'] for item in items}, {'deck', 'card'})
-        for item, row in zip(items, page['rows']):
+        for item, row in zip(items, page['rows'], strict=True):
             item['results'] = [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}]
         operation = {'kind': 'resolve', 'batchId': str(uuid4()), 'cursor': page['cursor'], 'items': items}
         request = {'status': 'open', 'offset': 0, 'limit': 20, 'operation': operation}
@@ -371,3 +371,131 @@ class WorkspaceBatchTests(unittest.TestCase):
             self.sync(self.pc, 0, [], conflictWorkspace=request)
         self.assertEqual(failure.exception.code, 'CONFLICT_CHANGED')
         self.assertEqual(self.read()['total'], 1)
+
+    def request(self, operation=None, status='open', **extra):
+        workspace = {'status': status, 'offset': 0, 'limit': 20, **extra}
+        if operation is not None:
+            workspace['operation'] = operation
+        return self.sync(self.pc, 0 if operation is None else operation.get('cursor', 0), [], conflictWorkspace=workspace)
+
+    def refuse(self, code, operation=None, status='open', **extra):
+        """The request is refused with this code and leaves the ledger alone."""
+        def state():
+            with closing(self.store.connect()) as db:
+                return [db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+                        for table in ('events', 'workspace_batches', 'workspace_copies', 'conflict_decisions')]
+        before = state()
+        with self.assertRaises(main.ProtocolError) as failure:
+            self.request(operation, status, **extra)
+        self.assertEqual(failure.exception.code, code)
+        self.assertEqual(state(), before)
+
+    def resolution(self, page, **item):
+        row = page['rows'][0]
+        return {'kind': 'resolve', 'batchId': str(uuid4()), 'cursor': page['cursor'],
+                'items': [{**{key: row[key] for key in ('seq', 'entity', 'id', 'revision')},
+                           'results': [{'sourceSeq': row['versions'][0]['seq'], 'edits': {}, 'devices': []}], **item}]}
+
+    def test_malformed_resolutions_are_refused_without_writes(self):
+        page = self.read()
+        valid = self.resolution(page)
+        item = valid['items'][0]
+        result = item['results'][0]
+        operations = [dict(valid, items=[]), dict(valid, extra=1), dict(valid, batchId='no'),
+                      dict(valid, items=[item, item]), dict(valid, items=[dict(item, seq=0)])]
+        copy = str(uuid4())
+        for results in ([dict(result, sourceSeq=999999)], [dict(result, copyId=copy)], [result, result],
+                        [result, dict(result, copyId=copy), dict(result, copyId=copy)],
+                        [dict(result, edits={'kind': 'cloze'})], [dict(result, devices=[str(uuid4())])]):
+            operations.append(dict(valid, items=[dict(item, results=results)]))
+        operations.append(dict(valid, items=[dict(item, copyActions={})]))
+        for operation in operations:
+            with self.subTest(operation=operation):
+                self.refuse('INVALID_WORKSPACE', operation)
+        unlinked = {'id': str(uuid4()), 'headSeq': 1, 'action': 'retain'}
+        self.refuse('CONFLICT_CHANGED', dict(valid, items=[dict(item, copyActions=[unlinked])]))
+        self.assertEqual(self.request(valid)['conflictSummary']['open'], 0)
+
+    def test_malformed_workspace_requests_are_refused(self):
+        page = self.read()
+        target = {'entity': 'card', 'id': self.card['id']}
+        preview = {'sourceSeq': page['detail']['versions'][0]['seq'], 'edits': {}, 'devices': []}
+        for extra in ({'limit': 0}, {'target': dict(target, id='no')}, {'detailOffset': -1}, {'detailOffset': 1},
+                      {'preview': preview}, {'target': target, 'operation': self.resolution(page)},
+                      {'target': target, 'preview': dict(preview, edits={'kind': 'cloze'})},
+                      {'target': target, 'preview': dict(preview, devices=[str(uuid4())])}):
+            with self.subTest(extra=extra):
+                self.refuse('INVALID_WORKSPACE', **extra)
+        for extra in ({'target': dict(target, id=str(uuid4()))}, {'target': dict(target, seq=1)},
+                      {'target': target, 'detailOffset': 1000}):
+            with self.subTest(extra=extra):
+                self.refuse('CONFLICT_CHANGED', **extra)
+        with self.assertRaises(main.ProtocolError) as failure:
+            self.sync(self.pc, 999999, [], conflictWorkspace={'status': 'open', 'offset': 0, 'limit': 1})
+        self.assertEqual(failure.exception.code, 'INVALID_CURSOR')
+
+    def test_responses_over_the_limit_are_refused(self):
+        target = {'entity': 'card', 'id': self.card['id']}
+        with patch.object(conflict_workspace, 'MAX_WORKSPACE_BYTES', 1):
+            self.refuse('CONFLICT_WORKSPACE_LIMIT', target=target)
+        page = {'rows': [], 'detail': {'versions': [{'record': 'x' * 500}], 'copies': []}}
+        with patch.object(conflict_workspace, 'MAX_WORKSPACE_BYTES', 300), self.assertRaises(main.ProtocolError) as failure:
+            conflict_workspace.limit_page(page, 0, main.ProtocolError)
+        self.assertEqual(failure.exception.code, 'CONFLICT_WORKSPACE_LIMIT')
+
+    def test_deck_results_reject_histories_missing_parents_and_cycles(self):
+        base = self.read()['cursor']
+        child = {'id': str(uuid4()), 'name': 'Child', 'description': '', 'createdAt': self.now, 'parentId': self.deck['id']}
+        base = self.sync(self.pc, base, [self.event(self.pc, 'deck.upsert', {'deck': child})])['cursor']
+        for device, name in ((self.pc, 'Desktop deck'), (self.phone, 'Phone deck')):
+            self.sync(device, base, [self.event(device, 'deck.upsert', {'deck': dict(self.deck, name=name)})])
+        page = self.request(target={'entity': 'deck', 'id': self.deck['id']})['conflictWorkspace']
+        page['rows'] = [row for row in page['rows'] if row['entity'] == 'deck']
+        source = page['rows'][0]['versions'][0]['seq']
+        for changed in ({'devices': [self.pc]}, {'edits': {'parentId': str(uuid4())}}, {'edits': {'parentId': child['id']}}):
+            with self.subTest(changed=changed):
+                self.refuse('INVALID_WORKSPACE', self.resolution(
+                    page, results=[{'sourceSeq': source, 'edits': {}, 'devices': [], **changed}]))
+
+    def history(self):
+        return self.request(status='resolved', target={'entity': 'card', 'id': self.card['id']})['conflictWorkspace']
+
+    def test_malformed_and_stale_reopenings_are_refused_without_writes(self):
+        self.request(self.resolution(self.read()))
+        page = self.history()
+        row = page['rows'][0]
+        item = {key: row[key] for key in ('seq', 'entity', 'id', 'revision')}
+        valid = {'kind': 'reopen', 'batchId': str(uuid4()), 'cursor': page['cursor'], 'items': [item]}
+        for operation in (dict(valid, items=[]), dict(valid, items=[dict(item, seq=0)]), dict(valid, items=[item, item])):
+            with self.subTest(operation=operation):
+                self.refuse('INVALID_WORKSPACE', operation, 'resolved')
+        self.refuse('CONFLICT_CHANGED', dict(valid, items=[dict(item, revision='0' * 64)]), 'resolved')
+        reopened = self.request(valid, 'resolved')
+        again = dict(valid, batchId=str(uuid4()), cursor=reopened['cursor'])
+        self.refuse('CONFLICT_CHANGED', again, 'resolved')
+
+    def test_linked_copies_can_be_deleted_with_or_without_the_original(self):
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                self.tearDown()
+                self.setUp()
+                page = self.read()
+                versions = page['rows'][0]['versions']
+                copy = str(uuid4())
+                self.request(self.resolution(page, results=[
+                    {'sourceSeq': versions[0]['seq'], 'edits': {}, 'devices': []},
+                    {'sourceSeq': versions[1]['seq'], 'edits': {}, 'devices': [], 'copyId': copy}]))
+                page = self.history()
+                row = page['rows'][0]
+                cursor = self.request({'kind': 'reopen', 'batchId': str(uuid4()), 'cursor': page['cursor'],
+                    'items': [{key: row[key] for key in ('seq', 'entity', 'id', 'revision')}]}, 'resolved')['cursor']
+                if not keep:
+                    self.sync(self.phone, cursor, [self.event(self.phone, 'card.delete', {'id': self.card['id']})])
+                page = self.read()
+                actions = [{'id': copy, 'headSeq': page['rows'][0]['copyHeads'][0]['headSeq'], 'action': 'delete'}]
+                changed = {'copyActions': actions} if keep else {'copyActions': actions, 'results': []}
+                self.assertEqual(self.request(self.resolution(page, **changed))['conflictSummary']['open'], 0)
+                with closing(self.store.connect()) as db:
+                    alive = {row[0] for row in db.execute(
+                        "SELECT entity_id FROM content_heads WHERE entity='card' AND content_json IS NOT NULL")}
+                self.assertEqual(alive, {self.card['id']} if keep else set())

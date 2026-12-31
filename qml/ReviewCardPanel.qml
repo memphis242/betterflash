@@ -18,7 +18,48 @@ ColumnLayout {
     readonly property color weaknessColor: currentWeakness.tierColor
     signal generateRequested()
     signal studyHelpRequested()
-    signal partialRequested()
+    property bool choosingParts: false
+    property var recalled: []
+    readonly property int recalledCount: recalled.filter(Boolean).length
+    readonly property string answer: app.currentCard.answer || app.currentCard.back || ""
+    readonly property string variant: app.currentCard.variantId || ""
+    readonly property bool canGrade: hasCard && app.answerRevealed && !app.paused && !app.busy
+                                     && !gradingBlocked && !app.currentCard.syncConflict
+    onVariantChanged: cancelPartial()
+    onAnswerChanged: cancelPartial()
+    onVisibleChanged: if (!visible) cancelPartial()
+    Connections {
+        target: app
+        function onAnswerRevealedChanged() { if (!app.answerRevealed) panel.cancelPartial() }
+    }
+    function cancelPartial() {
+        choosingParts = false
+        recalled = []
+    }
+    function openPartial() {
+        if (!canGrade || choosingParts) return
+        const count = app.answerPartCount(answer)
+        recalled = Array(count).fill(false)
+        fraction.value = app.currentCard.sessionGrade === 1 ? app.currentCard.sessionRecall : 0.5
+        choosingParts = true
+        if (count) Qt.callLater(panel.showFirstPart)
+    }
+    function showFirstPart() {
+        if (choosingParts && answerPane.partTargets.length)
+            revealPart(answerPane.partTargets[0].y, true)
+    }
+    function revealPart(y, first) {
+        const area = reviewContentScroll.contentItem
+        const position = answerPane.mapToItem(area.contentItem, 0, y).y
+        if (first || position < area.contentY + 16 || position > area.contentY + area.height - 16)
+            area.contentY = Math.max(0, Math.min(area.contentHeight - area.height, position - 42))
+    }
+    function togglePart(index) {
+        if (!choosingParts || !canGrade || index < 0 || index >= recalled.length) return
+        const next = recalled.slice()
+        next[index] = !next[index]
+        recalled = next
+    }
 
     function cardTags(card) { return ReviewPresentation.cardTags(card) }
     function cardGrade(card) { return ReviewPresentation.cardGrade(card) }
@@ -85,7 +126,7 @@ ColumnLayout {
                     LocalOnlyBadge { record: app.currentCard }
                 }
                 AppButton {
-                    visible: panel.showStudyActions
+                    visible: panel.showStudyActions && !panel.choosingParts
                     text: panel.viewportWidth < 700 ? "Generate" : "Generate similar card"
                     glyph: "cards"
                     hint: "Draft a varied card testing the same concept. Review it before saving."
@@ -93,7 +134,7 @@ ColumnLayout {
                     onClicked: panel.generateRequested()
                 }
                 AppButton {
-                    visible: panel.showStudyActions
+                    visible: panel.showStudyActions && !panel.choosingParts
                     text: panel.viewportWidth < 700 ? "Recall & help" : "Recall & study help"
                     glyph: "book"
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
@@ -147,9 +188,14 @@ ColumnLayout {
                 font.pixelSize: 15
             }
             MarkdownPane {
+                id: answerPane
                 objectName: "reviewAnswer"
+                recalledParts: panel.recalled
+                onPartTargetsChanged: if (panel.choosingParts) Qt.callLater(panel.showFirstPart)
+                onPartToggled: index => panel.togglePart(index)
+                onPartFocused: y => panel.revealPart(y, false)
                 visible: app.answerRevealed
-                markdown: app.currentCard.answer || app.currentCard.back || ""
+                markdown: panel.answer
                 mediaRoot: media.rootPath
                 Layout.fillWidth: true
                 Layout.preferredHeight: implicitHeight
@@ -171,6 +217,7 @@ ColumnLayout {
         spacing: 10
         Label {
             objectName: "reviewTimer"
+            visible: !panel.choosingParts
             readonly property bool running: !app.paused && app.reviewing && !app.answerRevealed
             readonly property real elapsedSeconds: app.responseSeconds
             textFormat: Text.PlainText
@@ -181,8 +228,52 @@ ColumnLayout {
             horizontalAlignment: Text.AlignHCenter
             Layout.fillWidth: true
         }
+        ColumnLayout {
+            objectName: "partialControls"
+            visible: panel.choosingParts
+            Layout.fillWidth: true
+            spacing: 6
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Theme.ink
+                text: panel.recalled.length
+                      ? "Select the parts you recalled in the answer. " + panel.recalledCount + " of " + panel.recalled.length + " selected."
+                      : "How much did you recall? " + Math.round(fraction.value * 100) + "%"
+            }
+            Slider {
+                id: fraction
+                objectName: "recallFraction"
+                visible: !panel.recalled.length
+                Layout.fillWidth: true
+                Accessible.name: "Fraction recalled"
+                from: 0
+                to: 1
+                stepSize: 0.05
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    objectName: "cancelPartial"
+                    text: "Cancel"
+                    onClicked: panel.cancelPartial()
+                }
+                AppButton {
+                    objectName: "gradePartialConfirm"
+                    text: "Record partial"
+                    primary: true
+                    enabled: panel.canGrade && (!panel.recalled.length || answerPane.partTargets.length === panel.recalled.length)
+                    onClicked: {
+                        const amount = panel.recalled.length ? panel.recalledCount / panel.recalled.length : fraction.value
+                        panel.cancelPartial()
+                        app.grade(1, amount)
+                    }
+                }
+            }
+        }
         RowLayout {
-            visible: app.answerRevealed
+            visible: app.answerRevealed && !panel.choosingParts
             Layout.fillWidth: true
             spacing: panel.viewportWidth < 600 ? 5 : 10
             Repeater {
@@ -255,18 +346,18 @@ ColumnLayout {
                         border.width: gradeButton.selectedGrade ? 3 : gradeButton.activeFocus ? 2 : 1
                         border.color: gradeButton.selectedGrade ? panel.gradeColor(modelData.grade) : gradeButton.activeFocus ? Theme.accent : Theme.rule
                     }
-                    onClicked: modelData.grade === 1 ? panel.partialRequested() : app.grade(modelData.grade)
+                    onClicked: modelData.grade === 1 ? panel.openPartial() : app.grade(modelData.grade)
                 }
             }
         }
         AppButton {
             objectName: "partialRecallAmount"
-            visible: app.answerRevealed && panel.cardGrade(app.currentCard) === 1
+            visible: app.answerRevealed && !panel.choosingParts && panel.cardGrade(app.currentCard) === 1
             text: panel.recallLabel(app.currentCard.sessionRecall, app.currentCard.pointCount)
             hint: "Adjust the amount recalled. " + (app.currentCard.pointCount || 1) + " partial answer points: the number of points within this answer that can receive credit for partial grading."
             enabled: !app.paused && !app.busy && !panel.gradingBlocked
             Layout.alignment: Qt.AlignHCenter
-            onClicked: panel.partialRequested()
+            onClicked: panel.openPartial()
         }
     }
 }
