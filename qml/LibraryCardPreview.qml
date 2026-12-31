@@ -26,6 +26,18 @@ Item {
     }
     onCardChanged: if (card && scroll?.contentItem) scroll.contentItem.contentY = 0
 
+    Repeater {
+        model: 2
+        delegate: Rectangle {
+            required property int index
+            width: 2
+            x: index === 0 ? 0 : preview.width - width
+            y: handle.y + handle.height
+            height: Math.max(0, preview.height - y)
+            color: Theme.previewDivider
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -35,7 +47,7 @@ Item {
             topLeftRadius: 8
             topRightRadius: 8
             Layout.fillWidth: true
-            implicitHeight: 14
+            implicitHeight: 18
             activeFocusOnTab: preview.expanded
             Accessible.name: "Resize card preview. Use Up or Down, or Home to reset."
             Keys.onUpPressed: preview.resizeTo(preferences.fraction + 0.05)
@@ -72,6 +84,8 @@ Item {
         ColumnLayout {
             id: header
             Layout.fillWidth: true
+            Layout.leftMargin: 10
+            Layout.rightMargin: 10
             Layout.topMargin: 10
             spacing: 5
             RowLayout {
@@ -106,6 +120,8 @@ Item {
             objectName: "libraryPreviewContent"
             visible: preview.expanded
             Layout.fillWidth: true
+            Layout.leftMargin: 10
+            Layout.rightMargin: 10
             Layout.topMargin: 10
             Layout.fillHeight: true
             Layout.minimumHeight: 0
