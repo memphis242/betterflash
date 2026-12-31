@@ -150,7 +150,7 @@ public:
     bool run()
     {
         const QString selectedCase=qEnvironmentVariable("BETTERFLASH_GUI_CASE");
-        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("partial")||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
+        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("phone")||selectedCase==QStringLiteral("partial")||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
                    QStringLiteral("BETTERFLASH_GUI_CASE=%1; use an empty value for the complete sweep or due-search for the focused case.").arg(selectedCase))) return finish();
         if (!check(m_window != nullptr, "window_created")) return finish();
         assert(m_window);
@@ -338,6 +338,16 @@ public:
         seedCards(image);
         check(m_app.cards().size() >= 22, "fixture_cards_created");
         if (visible("cardDetailDialog")) close("cardDetailDialog");
+        if (selectedCase == QStringLiteral("phone")) {
+            key(Qt::Key_1, Qt::AltModifier);
+            m_app.startReview(m_deckA);
+            if (!check(waitUntil([this] { return !m_app.busy() && m_app.reviewing(); }), "phone_review_started")) return finish();
+            phone("dark");
+            resize(1200, 820);
+            click("themeToggle");
+            phone("light");
+            return finish();
+        }
         libraryScopesAndDeckPaths();
         if (selectedCase==QStringLiteral("library")) return finish();
         generatedCardVisibility();
@@ -486,7 +496,7 @@ private:
         const QRectF header = rect("globalHeader");
         check(main.width() >= m_window->width() - nav.width() - 1.1, "main_full_width_" + suffix,
               QStringLiteral("main=%1 window=%2 nav=%3").arg(main.width()).arg(m_window->width()).arg(nav.width()));
-        check(main.top() >= header.bottom() - 1.1 && main.bottom() <= m_window->height() + 1.1,
+        check((!visible("globalHeader") || main.top() >= header.bottom() - 1.1) && main.bottom() <= m_window->height() + 1.1,
               "pinned_bars_reserve_space_" + suffix);
         const auto names = {QStringLiteral("reviewHeader"),QStringLiteral("libraryDeckPane"),QStringLiteral("libraryCardPane"),QStringLiteral("libraryCardActions"),QStringLiteral("settingsTopBar")};
         for (const QString &name : names) {
@@ -1185,6 +1195,7 @@ private:
     }
     void checkReviewQueuePreview(const QString &suffix)
     {
+        if (visible("reviewQueueReopen")) click("reviewQueueReopen");
         QObject *const preview=require("reviewQueuePreview");
         const QVariantList pending=m_app.pendingCards(),history=m_app.history(),cards=m_app.cards();
         const QString selected=currentVariant();
@@ -1316,6 +1327,9 @@ private:
         ensureLongCurrent(); if (!m_app.answerRevealed()) {focus("reviewQuestion"); key(Qt::Key_Space);}
         wheel("reviewScroll",theme+"_phone_review"); checkReviewQueuePreview(theme+"_phone");
         layouts(theme+"_phone_review"); screenshot(theme+"-phone-review");
+        key(Qt::Key_3,Qt::AltModifier);
+        check(waitUntil([this] { return visible("historyPage"); }), "phone_history_available_"+theme);
+        screenshot(theme+"-phone-history");
         key(Qt::Key_4,Qt::AltModifier);
         require("settingsPage")->setProperty("section",1);
         QTest::qWait(100);

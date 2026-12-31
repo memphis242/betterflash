@@ -944,6 +944,7 @@ ApplicationWindow {
         editorSource.forceActiveFocus()
     }
     function hideSelection() {
+        editorErrorBlock.dismissed = false
         if (!editorSource.selectedText.length) {
             localCardError = "CLOZE_SELECTION: Select the words to hide, then try again."
             editorSource.forceActiveFocus()
@@ -1339,7 +1340,8 @@ ApplicationWindow {
 
     header: ToolBar {
         objectName: "globalHeader"
-        implicitHeight: (window.compactLayout ? 60 : 76) + topPadding + bottomPadding
+        visible: !(window.compactLayout && window.page === 0 && app.reviewing && !app.startupReviewActive)
+        implicitHeight: (window.compactLayout ? 48 : 76) + topPadding + bottomPadding
         background: Rectangle {
             color: Theme.canvas
             Rectangle {
@@ -1591,7 +1593,16 @@ ApplicationWindow {
 
     component Sheet: Dialog {
         parent: Overlay.overlay
-        anchors.centerIn: parent
+        property bool fitEditor: false
+        readonly property real safeTop: fitEditor && parent ? parent.SafeArea.margins.top : 0
+        readonly property real safeBottom: fitEditor && parent ? parent.SafeArea.margins.bottom : 0
+        readonly property rect keyboard: Qt.inputMethod.keyboardRectangle
+        readonly property bool typingOnPhone: fitEditor && window.androidPlatform && Qt.inputMethod.visible
+        readonly property real bottomEdge: typingOnPhone && keyboard.height > 0 && keyboard.y > safeTop
+            ? Math.min(parent.height - safeBottom, keyboard.y) : parent.height - safeBottom
+        readonly property real editorSpace: Math.max(0, bottomEdge - safeTop - 2 * window.gutter)
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round(safeTop + (bottomEdge - safeTop - height) / 2)
         modal: true
         width: Math.min(560, window.width - 2 * window.gutter)
         height: Math.min(implicitHeight, window.height - 2 * window.gutter)
@@ -1895,40 +1906,52 @@ ApplicationWindow {
     }
     Sheet {
         id: cardDialog
+        fitEditor: window.androidPlatform
+        readonly property bool narrow: width < 600
+        property bool sourceKeyboardFocus: false
+        readonly property bool composing: typingOnPhone && sourceKeyboardFocus && editorTabs.currentIndex === 0
         objectName: "cardDialog"
         focus: true
         title: editingGeneratedCard ? "Generated card draft" : repairingStoredCard ? "Repair card" : editingCardId ? "Edit card" : "New card"
         closePolicy: Popup.NoAutoClose
         width: Math.min(1440, window.width - 2 * window.gutter)
-        height: Math.min(editingGeneratedCard ? 1120 : 800, window.height - 2 * window.gutter)
-        padding: cardDialog.width < 650 ? 14 : 24
+        height: Math.min(editingGeneratedCard ? 1120 : 800, editorSpace)
+        padding: narrow ? 10 : 24
         background: Rectangle {
             color: Theme.surface
             radius: 16
             border.color: Theme.ledgerRule
         }
         header: Item {
-            implicitHeight: 76
+            implicitHeight: cardDialog.narrow ? 50 : 76
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: cardDialog.padding
                 anchors.rightMargin: cardDialog.padding
-                anchors.topMargin: 18
-                anchors.bottomMargin: 12
-                spacing: 16
+                anchors.topMargin: cardDialog.narrow ? 5 : 18
+                anchors.bottomMargin: cardDialog.narrow ? 5 : 12
+                spacing: cardDialog.narrow ? 6 : 16
                 Label {
+                    Layout.minimumWidth: 0
                     text: cardDialog.title
                     font.family: Theme.uiFont
-                    font.pixelSize: 24
+                    font.pixelSize: cardDialog.narrow ? 19 : 24
                     font.bold: true
                     color: Theme.ink
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
                 AppButton {
+                    visible: cardDialog.typingOnPhone
+                    text: window.editingGeneratedCard ? "Accept" : "Save"
+                    primary: true
+                    enabled: saveCardButton.enabled
+                    onClicked: window.submitCard()
+                }
+                AppButton {
                     objectName: "cardNarrationButton"
                     glyph: "mic"
-                    visible: !!editingCardId
+                    visible: !!editingCardId && !cardDialog.typingOnPhone
                     text: editorSavePending ? "Saving card..." : editorDraftDirty
                           ? (window.width < 600 ? "Save + narrate" : "Save and record narration")
                           : (window.width < 600 ? "Narrate" : "Record narration")
@@ -2007,9 +2030,17 @@ ApplicationWindow {
                 window.editorReturnToPreview = false
             }
         }
-        contentItem: ColumnLayout {
+        contentItem: ScrollView {
+            id: cardForm
+            contentHeight: cardFields.height
+            contentWidth: availableWidth
+            clip: true
             enabled: !editorSavePending
-            spacing: 10
+            ColumnLayout {
+            id: cardFields
+            width: cardForm.availableWidth
+            height: Math.max(cardForm.availableHeight, Layout.minimumHeight)
+            spacing: cardDialog.narrow ? 6 : 10
             Shortcut {
                 sequence: "Ctrl+Tab"
                 context: Qt.WindowShortcut
@@ -2053,7 +2084,9 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
+                visible: !cardDialog.composing
                 AppComboBox {
+                    Layout.minimumWidth: 0
                     id: cardDeck
                     enabled: !window.editorModelBusy
                     objectName: "cardDeck"
@@ -2086,7 +2119,8 @@ ApplicationWindow {
                     ]
                     textRole: "label"
                     valueRole: "key"
-                    Layout.preferredWidth: window.width < 600 ? 125 : 175
+                    Layout.preferredWidth: cardDialog.narrow ? 110 : 175
+                    Layout.minimumWidth: 0
                     ToolTip.visible: hovered
                     ToolTip.text: "Choose Basic or Cloze card behavior."
                     onCurrentValueChanged: if (currentValue === "cloze") cardInverted = false
@@ -2094,12 +2128,14 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: cardKind.currentValue !== "cloze" || (!editingCardId && !editingGeneratedCard)
+                visible: !cardDialog.composing && (cardKind.currentValue !== "cloze" || (!editingCardId && !editingGeneratedCard))
                 CheckBox {
                     id: createInverted
                     enabled: !window.editorModelBusy
                     objectName: "createInverted"
-                    text: "Create inverted form"
+                    text: cardDialog.narrow ? "Both directions" : "Create inverted form"
+                    Layout.fillWidth: cardDialog.narrow
+                    Layout.minimumWidth: 0
                     visible: cardKind.currentValue !== "cloze"
                     checked: cardInverted
                     onToggled: cardInverted = checked
@@ -2108,7 +2144,7 @@ ApplicationWindow {
                 }
                 AppButton {
                     objectName: "generateFromNewCard"
-                    text: "Generate card"
+                    text: cardDialog.narrow ? "Generate" : "Generate card"
                     visible: !editingCardId && !editingGeneratedCard
                     enabled: !app.busy && !media.busy && !cardGenerator.busy && !!window.deckById(window.editorDestinationDeckId).id
                     hint: "Replace this unsaved draft with the generation prompt for the selected deck."
@@ -2118,11 +2154,12 @@ ApplicationWindow {
                         window.openGenerateNewCard(deckId)
                     }
                 }
-                Item { Layout.fillWidth: true }
+                Item { visible: !cardDialog.narrow; Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true
                 TabBar {
+                    Layout.minimumWidth: 0
                     id: editorTabs
                     objectName: "editorTabs"
                     Layout.fillWidth: true
@@ -2166,12 +2203,15 @@ ApplicationWindow {
                 }
                 GlyphButton {
                     glyph: "image"
+                    focusPolicy: Qt.NoFocus
                     hint: "Insert image (" + shortcuts.displayBindings.editorImage + ")"
                     enabled: editorTabs.currentIndex === 0 && !media.busy && !window.editorModelBusy
                     onClicked: chooseImage()
                 }
                 GlyphButton {
                     glyph: "eye-closed-lashes"
+                    objectName: "editorClozeButton"
+                    focusPolicy: Qt.NoFocus
                     hint: "Hide selected words (" + shortcuts.displayBindings.editorCloze + ")"
                     enabled: editorTabs.currentIndex === 0 && !window.editorModelBusy
                     onClicked: hideSelection()
@@ -2214,18 +2254,21 @@ ApplicationWindow {
             StackLayout {
                 currentIndex: editorTabs.currentIndex
                 Layout.minimumWidth: 0
-                Layout.minimumHeight: 120
+                Layout.minimumHeight: cardDialog.composing ? 96 : 120
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 ScrollView {
                     id: editorScroll
                     objectName: "editorScroll"
+                    onAvailableHeightChanged: Qt.callLater(editorSource.followCursor)
                     clip: true
                     contentWidth: availableWidth
                     TextArea {
                         id: editorSource
                         persistentSelection: true
-                        ContextMenu.menu: TextEditingMenu {
+                        ContextMenu.menu: window.androidPlatform ? null : editorTextMenu
+                        TextEditingMenu {
+                            id: editorTextMenu
                             editor: editorSource
                             AppMenuItem {
                                 text: "Mark answer part"
@@ -2236,6 +2279,25 @@ ApplicationWindow {
                         }
                         readOnly: window.editorModelBusy
                         objectName: "editorSource"
+                        function followCursor() {
+                            if (!cardDialog.composing) return
+                            const view = editorScroll.contentItem
+                            const maximum = Math.max(0, view.contentHeight - view.height)
+                            const top = cursorRectangle.y - topPadding
+                            const bottom = cursorRectangle.y + cursorRectangle.height + bottomPadding
+                            let position = view.contentY
+                            if (bottom > position + view.height) position = bottom - view.height
+                            if (top < position) position = top
+                            view.contentY = Math.max(0, Math.min(maximum, position))
+                        }
+                        onCursorRectangleChanged: Qt.callLater(followCursor)
+                        onActiveFocusChanged: if (activeFocus) cardDialog.sourceKeyboardFocus = true
+                        onPressAndHold: event => {
+                            if (!window.androidPlatform || readOnly) return
+                            cursorPosition = positionAt(event.x, event.y)
+                            selectWord()
+                            event.accepted = true
+                        }
                         Keys.priority: Keys.BeforeItem
                         Keys.onShortcutOverride: function(event) {
                             if (window.editorKeyboardContext() && window.isEditorTabNavigationKey(event))
@@ -2383,6 +2445,7 @@ ApplicationWindow {
             }
             Label {
                 textFormat: Text.PlainText
+                visible: !cardDialog.narrow
                 text: "Ctrl+Tab / Ctrl+Shift+Tab switches Source and Preview. " + shortcuts.displayBindings.editorSplit + " separates front and back or moves between them. " + shortcuts.displayBindings.editorCloze + " hides a selection."
                 color: Theme.inkMuted
                 font.pixelSize: 11
@@ -2391,8 +2454,11 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
+                visible: !cardDialog.composing
                 TextField {
+                    Layout.minimumWidth: 0
                     id: cardTags
+                    onActiveFocusChanged: if (activeFocus) cardDialog.sourceKeyboardFocus = false
                     readOnly: window.editorModelBusy
                     objectName: "cardTags"
                     placeholderText: "Tags, separated by commas"
@@ -2401,7 +2467,8 @@ ApplicationWindow {
                 }
                 AppComboBox {
                     id: cardDifficulty
-                    Layout.preferredWidth: 210
+                    Layout.preferredWidth: cardDialog.narrow ? 130 : 210
+                    Layout.minimumWidth: 0
                     displayText: currentIndex > 0 ? currentText : "Difficulty"
                     comboHint: "Optional card difficulty. Does not change scheduling."
                     objectName: "cardDifficulty"
@@ -2412,6 +2479,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
+                visible: !cardDialog.composing
                 Label {
                     text: window.markedPoints === 1 ? "1 marked part" : window.markedPoints + " marked parts"
                     color: Theme.ink
@@ -2432,7 +2500,7 @@ ApplicationWindow {
                 id: editorErrors
                 readonly property var sourceIssue: window.editingCardId ? (window.editingCard().loadError || {}) : ({})
                 readonly property string message: localCardError || media.error || sourceIssue.message || ""
-                visible: message.length > 0
+                visible: message.length > 0 && !editorErrorBlock.dismissed
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(96, editorErrorBlock.implicitHeight)
                 contentWidth: availableWidth
@@ -2488,6 +2556,7 @@ ApplicationWindow {
                         clip: true
                         TextArea {
                             id: refinementInstructions
+                            onActiveFocusChanged: if (activeFocus) cardDialog.sourceKeyboardFocus = false
                             objectName: "refinementInstructions"
                             width: refinementScroll.availableWidth
                             height: Math.max(refinementScroll.availableHeight, implicitHeight)
@@ -2601,9 +2670,11 @@ ApplicationWindow {
                 }
             }
         }
+        }
         footer: ColumnLayout {
-            spacing: 10
+            spacing: cardDialog.narrow ? 5 : 10
             CardCheckActions {
+                visible: !cardDialog.typingOnPhone
                 keyboardContext: window.editorKeyboardContext()
                 Layout.fillWidth: true
                 enabled: !window.editorSavePending && !window.editorModelBusy && !media.busy && !app.busy
@@ -2633,6 +2704,7 @@ ApplicationWindow {
             }
             GridLayout {
                 Layout.fillWidth: true
+                visible: !cardDialog.typingOnPhone
                 columns: cardDialog.width < 600 ? 1 : 3
                 columnSpacing: 10
                 rowSpacing: 10
@@ -2658,6 +2730,7 @@ ApplicationWindow {
                         onClicked: cardDialog.close()
                     }
                     AppButton {
+                        id: saveCardButton
                         objectName: "saveCard"
                         text: editorSavePending ? "Saving card..." : editingGeneratedCard ? "Accept generated card" : repairingStoredCard ? "Repair card" : "Save card"
                         primary: true
@@ -3187,6 +3260,7 @@ ApplicationWindow {
             contentWidth: availableWidth
             ErrorBlock {
                 id: globalErrorBody
+                dismissible: false
                 width: parent.width
                 code: globalErrorCode
                 message: globalErrorMessage

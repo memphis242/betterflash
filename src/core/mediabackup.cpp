@@ -16,6 +16,10 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef Q_OS_ANDROID
+#include <stdio.h>
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #include <utility>
 
@@ -245,11 +249,19 @@ std::expected<void,QString> writeBackupMedia(const QString &directory,const QLis
             ||file.write(image.bytes)!=image.bytes.size()||!file.commit())
             return std::unexpected(QStringLiteral("Could not save image %1: %2").arg(image.name,file.errorString()));
         const QByteArray sourceName=QFile::encodeName(temporaryName),targetName=QFile::encodeName(image.name);
-        // An exclusive hard link publishes a complete file without replacing an existing destination.
-        const int linked=::linkat(directoryDescriptor,sourceName.constData(),directoryDescriptor,targetName.constData(),0);
+        // Publish atomically without overwriting a concurrent writer. Android app
+        // storage restricts hard links. Bionic exposes renameat2 from API 30.
+#ifdef Q_OS_ANDROID
+        const bool published=::syscall(SYS_renameat2,directoryDescriptor,sourceName.constData(),
+                                       directoryDescriptor,targetName.constData(),RENAME_NOREPLACE)==0;
+        const int error=errno;
+        const bool removed=published||::unlinkat(directoryDescriptor,sourceName.constData(),0)==0;
+#else
+        const bool published=::linkat(directoryDescriptor,sourceName.constData(),directoryDescriptor,targetName.constData(),0)==0;
         const int error=errno;
         const bool removed=::unlinkat(directoryDescriptor,sourceName.constData(),0)==0;
-        if (linked!=0) {
+#endif
+        if (!published) {
             if (error!=EEXIST) return std::unexpected(QStringLiteral("Could not publish image %1: %2").arg(image.name,QString::fromLocal8Bit(std::strerror(error))));
             const auto existing=readAttachment(directoryDescriptor,image.name);
             if (!existing||*existing!=image.bytes) return std::unexpected(existing?QStringLiteral("Concurrent image creation produced different content."):existing.error());

@@ -11,6 +11,8 @@ Rectangle {
     property string code: ""
     property string details: ""
     property bool showCopyAction: true
+    property bool dismissible: true
+    property bool dismissed: false
     readonly property var parsedMessage: /^([A-Z][A-Z0-9_]{1,80}):\s*([\s\S]*)$/.exec(message)
     readonly property string displayCode: code || (parsedMessage ? parsedMessage[1] : "")
     readonly property string plainMessage: parsedMessage ? parsedMessage[2] : message
@@ -22,9 +24,20 @@ Rectangle {
     readonly property string copyReport: [displayCode, displayMessage, displayAction,
         expanded && details.length > 0 ? "Details:\n" + details : ""]
         .filter(part => part.length > 0).join("\n\n")
-    onMessageChanged: expanded = false
-    onDetailsChanged: expanded = false
+    function resetNotice() {
+        expanded = false
+        dismissed = false
+    }
+    onMessageChanged: resetNotice()
+    onDetailsChanged: resetNotice()
+    onCodeChanged: resetNotice()
+    onActionChanged: resetNotice()
     visible: message.length > 0
+    states: State {
+        name: "dismissed"
+        when: block.dismissed
+        PropertyChanges { target: block; visible: false }
+    }
     implicitHeight: content.implicitHeight + 24
     color: Theme.errorSurface
     border.color: Theme.error
@@ -101,6 +114,13 @@ Rectangle {
                 visible: block.showCopyAction
                 report: block.copyReport
                 width: Math.min(implicitWidth, parent.width)
+            }
+            AppButton {
+                objectName: "dismissError"
+                visible: block.dismissible
+                text: "Dismiss"
+                hint: "Hide this error message."
+                onClicked: block.dismissed = true
             }
         }
         ReportTextEdit {

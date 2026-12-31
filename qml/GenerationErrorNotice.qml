@@ -8,6 +8,7 @@ Rectangle {
     property string details: ""
     property string operation: "generation"
     property bool expanded: false
+    property bool dismissed: false
     readonly property var parsed: /^([A-Z][A-Z0-9_]{1,80}):\s*([\s\S]*)$/.exec(message)
     readonly property string errorCode: parsed ? parsed[1] : ""
     readonly property string reason: parsed ? parsed[2] : message
@@ -24,6 +25,11 @@ Rectangle {
             : (refused ? "Revise the instructions and try again, or create a card manually."
                        : "Review the details and try again, or create a card manually.")
     visible: message.length > 0
+    states: State {
+        name: "dismissed"
+        when: notice.dismissed
+        PropertyChanges { target: notice; visible: false }
+    }
     implicitHeight: noticeContent.implicitHeight + 24
     color: Theme.surfaceRaised
     radius: 6
@@ -31,11 +37,14 @@ Rectangle {
     border.color: Theme.error
     onMessageChanged: {
         expanded = false
+        dismissed = false
         Qt.callLater(function () {
             reasonViewport.contentItem.contentY = 0
             detailViewport.contentItem.contentY = 0
         })
     }
+    onDetailsChanged: dismissed = false
+    onOperationChanged: dismissed = false
     ScrollView {
         id: noticeViewport
         anchors.fill: parent
@@ -104,6 +113,12 @@ Rectangle {
                     notice.expanded && notice.details ? "Details:\n" + notice.details : ""]
                     .filter(part => part.length > 0).join("\n\n")
             }
+            AppButton {
+                objectName: "dismissGenerationError"
+                text: "Dismiss"
+                hint: "Hide this error message."
+                onClicked: notice.dismissed = true
+            }
         }
         ScrollView {
             id: detailViewport
@@ -120,6 +135,7 @@ Rectangle {
                     + (notice.details ? "\n\n" + notice.details : "")
                 details: ""
                 showCopyAction: false
+                dismissible: false
                 textSize: 13
             }
         }

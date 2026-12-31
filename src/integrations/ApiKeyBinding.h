@@ -46,6 +46,7 @@ public:
 
 signals:
     void changed();
+    void selectionEdited();
 
 private:
     void refresh();

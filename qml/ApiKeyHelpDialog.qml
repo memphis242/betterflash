@@ -15,6 +15,7 @@ Dialog {
     property string clearAction: "Clear stored key"
     readonly property string credentialNoun: credentialLabel === "API key" ? credentialLabel : credentialLabel.toLowerCase()
 
+    readonly property bool android: Qt.platform.os === "android"
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(640, parent ? parent.width - 32 : 640)
@@ -37,7 +38,7 @@ Dialog {
     }
 
     header: Item {
-        implicitHeight: 54
+        implicitHeight: Math.max(54, helpTitle.implicitHeight + 16)
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 4
@@ -45,6 +46,8 @@ Dialog {
             spacing: 12
             Label {
                 Layout.fillWidth: true
+                id: helpTitle
+                Layout.minimumWidth: 0
                 text: "About " + dialog.credentialLabel + " storage"
                 color: Theme.ink
                 font.family: Theme.uiFont
@@ -74,7 +77,9 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 visible: !dialog.reusingKey && !dialog.reusesLanguageModelKey
-                text: "Paste the " + dialog.credentialNoun + " into the field, then choose " + dialog.saveAction + ". BetterFlash stores it in the operating system's secure keyring and retrieves it when the application starts again."
+                text: dialog.android
+                    ? "Enter the " + dialog.credentialNoun + " and choose " + dialog.saveAction + ". BetterFlash encrypts the credential with an Android Keystore key and stores it privately on this device. Saving does not test the connection."
+                    : "Paste the " + dialog.credentialNoun + " into the field, then choose " + dialog.saveAction + ". BetterFlash stores it in the operating system's secure keyring and retrieves it when the application starts again."
                 color: Theme.ink
                 font.family: Theme.contentFont
                 font.pixelSize: 16
@@ -90,7 +95,7 @@ Dialog {
                 wrapMode: Text.Wrap
             }
             Rectangle {
-                visible: !dialog.reusingKey && !dialog.reusesLanguageModelKey
+                visible: !dialog.android && !dialog.reusingKey && !dialog.reusesLanguageModelKey
                 Layout.fillWidth: true
                 implicitHeight: storageSteps.implicitHeight + 24
                 color: Theme.editorField
@@ -109,7 +114,9 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 visible: !dialog.reusingKey && !dialog.reusesLanguageModelKey
-                text: "Leaving the field blank is normal when a credential is already saved. The field stays blank so the secret is not exposed in the interface. Other compatible model settings can explicitly reuse a saved credential, and changes made at its source apply to every service using it."
+                text: dialog.android
+                    ? "Stored credentials are hidden. Choose Reuse key to use a compatible key from another feature. Changes made at its source apply to each feature sharing it."
+                    : "Leaving the field blank is normal when a credential is already saved. The field stays blank so the secret is not exposed in the interface. Other compatible model settings can explicitly reuse a saved credential, and changes made at its source apply to every service using it."
                 color: Theme.ink
                 font.pixelSize: 16
                 wrapMode: Text.Wrap
@@ -133,7 +140,9 @@ Dialog {
             }
             Label {
                 Layout.fillWidth: true
-                text: (dialog.reusingKey || dialog.reusesLanguageModelKey)
+                text: dialog.android
+                    ? "If secure storage fails, a new credential may remain available only until the app closes. Check the storage status after saving."
+                    : (dialog.reusingKey || dialog.reusesLanguageModelKey)
                     ? "If the secure keyring or its integration is unavailable, the shared credential may remain available only until BetterFlash closes. Manage it from " + (dialog.sourcePage || "its source settings") + "."
                     : "If the secure keyring or its integration is unavailable, the credential may remain available only until BetterFlash closes. An environment-supplied credential is read from the configured environment variable instead of being saved by this page."
                 color: Theme.inkMuted

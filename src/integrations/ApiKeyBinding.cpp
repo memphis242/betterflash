@@ -77,6 +77,7 @@ bool ApiKeyBinding::selectKey(const QString &id) {
     if (m_origin.isEmpty()) { m_error = QStringLiteral("KEY_ENDPOINT: Enter a valid remote endpoint first."); emit changed(); return false; }
     if (!m_registry->canSelectKey(id, m_origin)) { m_error = QStringLiteral("KEY_SELECTION: Choose a key saved for this provider."); emit changed(); return false; }
     QString metadataError;
+    const bool selectionChanged = m_selectedId != id;
     if (!m_registry->selectFor(m_source, m_origin, id, &metadataError)) {
         m_error = metadataError;
         emit changed();
@@ -84,6 +85,7 @@ bool ApiKeyBinding::selectKey(const QString &id) {
     }
     m_selectedId = id;
     m_error.clear();
+    if (selectionChanged) emit selectionEdited();
     emit changed();
     return true;
 }
@@ -100,6 +102,10 @@ bool ApiKeyBinding::saveKey(const QString &key) {
     QString metadataError;
     if (!m_registry->selectFor(m_source, m_origin, m_ownId, &metadataError)) {
         m_error = metadataError;
+        emit changed();
+        return false;
+    }
+    if (!m_registry->rotateCredentialScope(m_ownId, &m_error)) {
         emit changed();
         return false;
     }
@@ -120,6 +126,10 @@ bool ApiKeyBinding::clearKey() {
     SecretStore *const own = m_registry->entryStore(m_ownId);
     Q_ASSERT(own);
     if (!own) { m_error = QStringLiteral("KEY_REGISTRY: The key entry is unavailable."); emit changed(); return false; }
+    if (!m_registry->rotateCredentialScope(m_ownId, &m_error)) {
+        emit changed();
+        return false;
+    }
     own->clear();
     m_error.clear();
     emit changed();

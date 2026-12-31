@@ -23,9 +23,11 @@ public:
     static bool validSource(const QString &source);
     bool canSelectKey(const QString &id, const QString &endpoint) const;
     QString error() const;
+    QString credentialScope(const QString &id) const;
 
 signals:
     void changed();
+    void credentialEdited(const QString &id);
 
 private:
     friend class ApiKeyBinding;
@@ -40,6 +42,7 @@ private:
     QVariantList choicesFor(const QString &source, const QString &origin, const QString &selectedId) const;
     bool selectFor(const QString &source, const QString &origin, const QString &id, QString *error = nullptr);
     QString selectionFor(const QString &source, const QString &origin) const;
+    bool rotateCredentialScope(const QString &id, QString *error);
     bool persist(QString *error = nullptr);
     void migrateLegacy();
     void connectEntry(Entry *entry);

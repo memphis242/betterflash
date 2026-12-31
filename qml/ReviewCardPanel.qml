@@ -7,6 +7,7 @@ ColumnLayout {
     id: panel
     required property var ui
     property real viewportWidth: ui.width
+    readonly property bool compact: viewportWidth < 600
     property bool showTags: true
     property bool showStudyActions: true
     property bool gradingBlocked: false
@@ -69,6 +70,27 @@ ColumnLayout {
     function recallLabel(fraction, points) { return ReviewPresentation.recallLabel(fraction, points) }
     function resetScroll() { reviewContentScroll.contentItem.contentY = 0 }
 
+    Timer {
+        id: positionAnswer
+        property string variant: ""
+        interval: 60
+        onTriggered: {
+            if (!panel.visible || !app.answerRevealed || variant !== app.currentCard.variantId) return
+            const viewport = reviewContentScroll.contentItem
+            const limit = Math.max(0, viewport.contentHeight - viewport.height)
+            if (answerHeading.y > viewport.contentY + viewport.height * 0.6)
+                viewport.contentY = Math.min(limit, Math.max(0, answerHeading.y - viewport.height * 0.2))
+        }
+    }
+    Connections {
+        target: app
+        function onAnswerRevealedChanged() {
+            if (!panel.compact || !panel.visible || !app.answerRevealed) return
+            positionAnswer.variant = app.currentCard.variantId
+            positionAnswer.restart()
+        }
+    }
+
     spacing: 10
     ScrollView {
         id: reviewContentScroll
@@ -76,10 +98,12 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentWidth: availableWidth
+        contentHeight: readingColumn.implicitHeight
         clip: true
         ColumnLayout {
+            id: readingColumn
             width: reviewContentScroll.availableWidth
-            spacing: 18
+            spacing: panel.compact ? 10 : 18
             ScrollView {
                 id: questionTags
                 visible: panel.showTags && panel.cardTags(app.currentCard).length > 0
@@ -145,6 +169,7 @@ ColumnLayout {
             }
             MarkdownPane {
                 objectName: "reviewQuestion"
+                Layout.minimumWidth: 0
                 markdown: app.currentCard.question || app.currentCard.front || ""
                 mediaRoot: media.rootPath
                 Layout.fillWidth: true
@@ -153,13 +178,13 @@ ColumnLayout {
             }
             AppButton {
                 id: revealAnswer
-                objectName: "revealAnswer"
-                visible: !app.answerRevealed
+                objectName: panel.compact ? "" : "revealAnswer"
+                visible: !panel.compact && !app.answerRevealed
                 text: "Reveal answer"
                 hint: shortcuts.displayBindings.review
                 primary: false
                 Layout.fillWidth: true
-                Layout.preferredHeight: panel.viewportWidth < 600 ? 148 : 188
+                Layout.preferredHeight: panel.compact ? 68 : 188
                 font.pixelSize: panel.viewportWidth < 600 ? 19 : 22
                 enabled: !app.paused && !app.busy
                 property real radius: 14
@@ -182,6 +207,7 @@ ColumnLayout {
             Label {
                 visible: app.answerRevealed
                 textFormat: Text.PlainText
+                id: answerHeading
                 text: "Answer"
                 color: Theme.inkMuted
                 font.family: Theme.monoFont
@@ -190,6 +216,7 @@ ColumnLayout {
             MarkdownPane {
                 id: answerPane
                 objectName: "reviewAnswer"
+                Layout.minimumWidth: 0
                 recalledParts: panel.recalled
                 onPartTargetsChanged: if (panel.choosingParts) Qt.callLater(panel.showFirstPart)
                 onPartToggled: index => panel.togglePart(index)
@@ -213,11 +240,21 @@ ColumnLayout {
     }
     ColumnLayout {
         objectName: "reviewToolbar"
+        AppButton {
+            objectName: panel.compact ? "revealAnswer" : ""
+            visible: panel.compact && !app.answerRevealed
+            Layout.fillWidth: true
+            Layout.preferredHeight: 52
+            primary: true
+            text: app.paused ? "Paused" : "Reveal answer"
+            enabled: !app.paused && !app.busy
+            onClicked: app.revealAnswer()
+        }
         Layout.fillWidth: true
         spacing: 10
         Label {
             objectName: "reviewTimer"
-            visible: !panel.choosingParts
+            visible: !panel.compact && !panel.choosingParts
             readonly property bool running: !app.paused && app.reviewing && !app.answerRevealed
             readonly property real elapsedSeconds: app.responseSeconds
             textFormat: Text.PlainText
@@ -272,10 +309,12 @@ ColumnLayout {
                 }
             }
         }
-        RowLayout {
+        GridLayout {
             visible: app.answerRevealed && !panel.choosingParts
             Layout.fillWidth: true
-            spacing: panel.viewportWidth < 600 ? 5 : 10
+            columns: panel.compact ? 6 : 5
+            columnSpacing: panel.compact ? 6 : 10
+            rowSpacing: 6
             Repeater {
                 model: [
                     {
@@ -313,7 +352,9 @@ ColumnLayout {
                     Accessible.name: modelData.label + (selectedGrade ? ", selected" : "")
                     objectName: "grade" + modelData.grade
                     Layout.fillWidth: true
-                    Layout.preferredHeight: panel.viewportWidth < 600 ? 60 : 68
+                    Layout.minimumWidth: 0
+                    Layout.columnSpan: panel.compact ? (modelData.grade < 2 ? 3 : 2) : 1
+                    Layout.preferredHeight: panel.compact ? 46 : 68
                     padding: 5
                     enabled: !app.paused && !app.busy && !panel.gradingBlocked
                     hint: modelData.label + " recall (" + shortcuts.displayBindings[modelData.action] + ")"
@@ -322,6 +363,7 @@ ColumnLayout {
                         Label {
                             textFormat: Text.PlainText
                             width: parent.width
+                            visible: !panel.compact
                             text: shortcuts.displayBindings[modelData.action]
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
@@ -333,6 +375,8 @@ ColumnLayout {
                             textFormat: Text.PlainText
                             width: parent.width
                             text: modelData.label
+                            height: panel.compact ? gradeButton.availableHeight : 26
+                            verticalAlignment: Text.AlignVCenter
                             horizontalAlignment: Text.AlignHCenter
                             font.pixelSize: panel.viewportWidth < 600 ? 15 : 17
                             fontSizeMode: Text.Fit

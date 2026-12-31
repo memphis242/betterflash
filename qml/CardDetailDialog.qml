@@ -42,7 +42,7 @@ Dialog {
         }
         chatOpen = true
         chatTab = true
-        Qt.callLater(chatPane.focusComposer)
+        if (!ui.androidPlatform) Qt.callLater(chatPane.focusComposer)
     }
     function hideChat() {
         cardChat.close()
@@ -107,9 +107,16 @@ Dialog {
     readonly property int recordedDays: summary.firstRecordedAt
         ? Math.max(0, Math.floor((now - new Date(summary.firstRecordedAt).getTime()) / 86400000)) : 0
     parent: Overlay.overlay
-    anchors.centerIn: parent
+    readonly property real safeTop: parent ? parent.SafeArea.margins.top : 0
+    readonly property real safeBottom: parent ? parent.SafeArea.margins.bottom : 0
+    x: (ui.width - width) / 2
+    readonly property bool typingChat: compactChat && chatTab && ui.androidPlatform && Qt.inputMethod.visible
+    readonly property rect keyboard: Qt.inputMethod.keyboardRectangle
+    readonly property real bottomEdge: !typingChat ? ui.height - safeBottom
+        : keyboard.height > 0 && keyboard.y > 0 && keyboard.y < ui.height ? keyboard.y : Math.round(ui.height * 0.47)
+    y: safeTop + (bottomEdge - safeTop - height) / 2
     width: Math.min(chatOpen ? 2000 : 1560, ui.width - 2 * ui.gutter)
-    height: Math.min(900, ui.height - 2 * ui.gutter)
+    height: Math.min(900, Math.max(0, bottomEdge - safeTop - 2 * ui.gutter))
     padding: width < 650 ? 14 : 24
     modal: true
     focus: true
@@ -265,7 +272,7 @@ Dialog {
     contentItem: ColumnLayout {
         spacing: 10
         TabBar {
-            visible: detail.compactChat
+            visible: detail.compactChat && !detail.typingChat
             Layout.fillWidth: true
             currentIndex: detail.chatTab ? 1 : 0
             onCurrentIndexChanged: detail.chatTab = currentIndex === 1
@@ -396,7 +403,7 @@ Dialog {
                 }
                 ScrollView {
                     id: cardErrorViewport
-                    visible: !!(detail.card.loadError || {}).code
+                    visible: !!(detail.card.loadError || {}).code && !cardReadError.dismissed
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.min(detail.height < 650 ? 64 : 116, cardReadError.implicitHeight)
                     contentWidth: availableWidth
@@ -694,6 +701,7 @@ Dialog {
             }
             CardChatPane {
                 id: chatPane
+                composing: detail.typingChat
                 ui: detail.ui
                 visible: detail.chatOpen && (!detail.compactChat || detail.chatTab)
                 Layout.fillHeight: true

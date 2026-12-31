@@ -31,6 +31,7 @@ Item {
     property bool leftOpen: librarySettings.leftOpen
     property bool rightOpen: librarySettings.rightOpen
     readonly property bool compactLayout: ui.compactLayout
+    readonly property bool touchNavigation: Qt.platform.os === "android" || Qt.platform.os === "ios"
     property bool phoneCardsOpen: false
     readonly property bool cardsVisible: compactLayout ? phoneCardsOpen : rightOpen
     property bool restoringTree: true
@@ -1021,23 +1022,24 @@ Item {
                     delegate: Item {
                         id: treeRow; required property var entry; required property int index
                         readonly property var modelData: entry
+                        readonly property real indent: Math.min(modelData.depth * 20, width * 0.25)
                         width: treeList.width; height: 50
                         function openContextMenu() { deckContextMenu.popup(treeRow, 0, height) }
                         Rectangle {
-                            anchors.fill: parent; anchors.leftMargin: 4 + treeRow.modelData.depth * 20; anchors.rightMargin: 4; radius: 5
+                            anchors.fill: parent; anchors.leftMargin: 4 + treeRow.indent; anchors.rightMargin: 4; radius: 5
                             color: ui.selectedDeck.id === treeRow.modelData.id ? Theme.accentSoft : (treeMouse.containsMouse ? Theme.surfaceRaised : Theme.transparent)
                             border.width: library.dragging && library.dropDeckId === treeRow.modelData.id || ui.selectedDeck.id === treeRow.modelData.id || treeList.activeFocus && treeList.currentIndex === treeRow.index ? 2 : 0
                             border.color: library.dragging && library.dropDeckId === treeRow.modelData.id ? (library.dropValid ? Theme.accent : Theme.inkMuted) : ui.selectedDeck.id === treeRow.modelData.id ? Theme.accent : Theme.rule
                         }
                         RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 10 + treeRow.modelData.depth * 20; anchors.rightMargin: 12; spacing: 9
+                            anchors.fill: parent; anchors.leftMargin: 10 + treeRow.indent; anchors.rightMargin: 12; spacing: 9
                             GlyphButton {
                                 visible: treeRow.modelData.hasChildren; glyph: treeRow.modelData.expanded ? "down" : "chevron-right"; glyphSize: 15; implicitWidth: 26; implicitHeight: 30
                                 hint: treeRow.modelData.expanded ? "Collapse deck" : "Expand deck"; onClicked: library.toggleDeck(treeRow.modelData.id)
                             }
                             Item { visible: !treeRow.modelData.hasChildren; implicitWidth: 26; implicitHeight: 30 }
                             Icon { kind: treeRow.modelData.expanded ? "folder-open" : "folder"; width: 22; height: 22; stroke: ui.selectedDeck.id === treeRow.modelData.id ? Theme.accent : Theme.inkMuted }
-                            Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: treeRow.modelData.deck.name; color: library.searchingDecks && !treeRow.modelData.actualMatch ? Theme.inkMuted : Theme.ink; font.family: Theme.contentFont; font.pixelSize: 17; elide: Text.ElideRight }
+                            Label { Layout.fillWidth: true; Layout.minimumWidth: 0; textFormat: Text.PlainText; text: treeRow.modelData.deck.name; wrapMode: Text.Wrap; maximumLineCount: library.compactLayout ? 2 : 1; color: library.searchingDecks && !treeRow.modelData.actualMatch ? Theme.inkMuted : Theme.ink; font.family: Theme.contentFont; font.pixelSize: 17; elide: Text.ElideRight }
                             LocalOnlyBadge { record: treeRow.modelData.deck; isDeck: true; compact: true }
                             AppButton {
                                 visible: !!treeRow.modelData.deck.syncConflict
@@ -1070,16 +1072,16 @@ Item {
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             anchors.left: parent.left
-                            anchors.leftMargin: 42 + treeRow.modelData.depth * 20
+                            anchors.leftMargin: 42 + treeRow.indent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             property point pressPosition: Qt.point(0, 0)
                             property bool dragged: false
-                            preventStealing: true
+                            preventStealing: !library.touchNavigation
                             cursorShape: library.dragging ? (library.dropValid ? Qt.DragMoveCursor : Qt.ForbiddenCursor) : Qt.ArrowCursor
                             onPressed: function(mouse) { pressPosition = mapToItem(library, mouse.x, mouse.y); dragged = false }
                             onPositionChanged: function(mouse) {
-                                if (!(pressedButtons & Qt.LeftButton)) return
+                                if (library.touchNavigation || !(pressedButtons & Qt.LeftButton)) return
                                 const position = mapToItem(library, mouse.x, mouse.y)
                                 if (!dragged && Math.hypot(position.x - pressPosition.x, position.y - pressPosition.y) >= Qt.styleHints.startDragDistance) {
                                     dragged = library.beginDrag("deck", treeRow.modelData.id, position)
@@ -1088,10 +1090,13 @@ Item {
                             }
                             onReleased: function(mouse) { if (dragged) library.finishDrag() }
                             onCanceled: library.cancelDrag()
+                            onPressAndHold: function(mouse) {
+                                if (!library.touchNavigation) return
+                                deckContextMenu.popup()
+                            }
                             onClicked: function(mouse) {
-                                if (dragged) return
+                                if (dragged || library.touchNavigation && mouse.wasHeld) return
                                 if (mouse.button === Qt.RightButton) {
-                                    deckContextMenu.deckId = treeRow.modelData.id
                                     deckContextMenu.popup()
                                 } else {
                                     library.chooseTreeRow(treeRow.index)
@@ -1191,7 +1196,7 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 2
                         Label { Layout.minimumWidth: 0; elide: Text.ElideRight; text: "Cards"; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 24; font.weight: Font.DemiBold }
-                        Label { Layout.minimumWidth: 0; textFormat: Text.PlainText; text: (ui.selectedDeck.id ? ui.selectedDeck.name + " / " + library.scopeDescription() : "Entire collection") + " / " + library.visibleCards.length + " cards"; color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                        Label { Layout.minimumWidth: 0; textFormat: Text.PlainText; text: (ui.selectedDeck.id ? ui.selectedDeck.name + (library.compactLayout ? "" : " / " + library.scopeDescription()) : "Entire collection") + " / " + library.visibleCards.length + " cards"; color: Theme.inkMuted; font.family: Theme.monoFont; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
                     }
                     PaneToggleButton { visible: !library.compactLayout; rightSide: true; hint: "Close card pane"; onClicked: library.setCardsVisible(false) }
                 }
@@ -1346,7 +1351,7 @@ Item {
                         Layout.preferredWidth: cardPane.width < 440 ? 90 : implicitWidth
                         horizontalAlignment: Text.AlignRight
                         wrapMode: Text.Wrap
-                        text: cardPane.width < 440 ? "Double-click for details." : "Double-click a card to view details."
+                        text: library.touchNavigation ? "Hold for actions." : cardPane.width < 440 ? "Double-click for details." : "Double-click a card to view details."
                         color: Theme.inkMuted
                         font.family: Theme.uiFont
                         font.pixelSize: cardPane.width < 440 ? 12 : 13
@@ -1514,11 +1519,11 @@ Item {
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     property point pressPosition: Qt.point(0, 0)
                                     property bool dragged: false
-                                    preventStealing: true
+                                    preventStealing: !library.touchNavigation
                                     cursorShape: library.dragging ? (library.dropValid ? Qt.DragMoveCursor : Qt.ForbiddenCursor) : Qt.ArrowCursor
                                     onPressed: function(mouse) { pressPosition = mapToItem(library, mouse.x, mouse.y); dragged = false }
                                     onPositionChanged: function(mouse) {
-                                        if (!(pressedButtons & Qt.LeftButton)) return
+                                        if (library.touchNavigation || !(pressedButtons & Qt.LeftButton)) return
                                         const position = mapToItem(library, mouse.x, mouse.y)
                                         if (!dragged && Math.hypot(position.x - pressPosition.x, position.y - pressPosition.y) >= Qt.styleHints.startDragDistance) {
                                             dragged = library.beginDrag("cards", cardRow.modelData.id, position)
@@ -1527,11 +1532,14 @@ Item {
                                     }
                                     onReleased: function(mouse) { if (dragged) library.finishDrag() }
                                     onCanceled: library.cancelDrag()
+                                    onPressAndHold: function(mouse) {
+                                        if (!library.touchNavigation) return
+                                        cardActionsMenu.popup()
+                                    }
                                     onClicked: function(mouse) {
-                                        if (dragged) return
+                                        if (dragged || library.touchNavigation && mouse.wasHeld) return
                                         cardList.forceActiveFocus()
                                         if (mouse.button === Qt.RightButton) {
-                                            cardActionsMenu.cardId = cardRow.modelData.id
                                             cardActionsMenu.popup()
                                         } else {
                                             if (!preview.visible && cardRow.y + cardRow.height - cardList.contentY > cardWorkspace.height - preview.height)
@@ -1547,7 +1555,7 @@ Item {
                                 contentItem: ColumnLayout {
                                     spacing: 5
                                     RowLayout { Layout.fillWidth: true; spacing: 8
-                                        Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Label { textFormat: Text.PlainText; text: ui.compactText(cardRow.modelData.front); Layout.minimumWidth: 0; wrapMode: Text.Wrap; maximumLineCount: library.compactLayout ? 2 : 1; color: Theme.ink; font.family: Theme.contentFont; font.pixelSize: 16; elide: Text.ElideRight; Layout.fillWidth: true }
                                         LocalOnlyBadge { record: cardRow.modelData; compact: true }
                                         AppButton {
                                             visible: !!cardRow.modelData.syncConflict
