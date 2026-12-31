@@ -107,6 +107,11 @@ std::expected<QString, QString> utcInstant(const QString &value)
     return utc.toString(Qt::ISODateWithMs);
 }
 
+int answerPoints(const QString &back)
+{
+    return std::max(1, parseAnswerParts(back).count);
+}
+
 struct MarkedAnswer parseAnswerParts(const QString &source)
 {
     struct MarkedAnswer result{source, 0};
@@ -487,7 +492,7 @@ std::expected<QList<struct Card>,QString> atomicCardsFromProposals(const struct 
         const auto normalized = normalizeAtomicProposal(fields);
         if (!normalized) return std::unexpected(normalized.error());
         const struct Card proposed{uuid(),source.deckId,normalized->value("kind").toString(),normalized->value("front").toString(),
-            normalized->value("back").toString(),source.tags,normalized->value("pointCount").toInt(),{},{},{},{},{},source.localOnly};
+            normalized->value("back").toString(),source.tags,answerPoints(normalized->value("back").toString()),{},{},{},{},{},source.localOnly};
         const auto valid=cardFromMap(toMap(proposed));
         if (!valid) return std::unexpected(valid.error());
         const QString question=proposed.front.simplified().toCaseFolded();

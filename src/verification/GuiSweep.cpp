@@ -530,16 +530,6 @@ private:
         key(Qt::Key_N,Qt::ControlModifier);
         if (!check(visible("cardDialog"), "new_card_keyboard_opens_modal")) throw std::runtime_error("Ctrl+N did not open the card editor.");
         QObject *const editor = require("editorSource");
-        editor->setProperty("text",QStringLiteral("Question\n---\none two"));
-        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,13),Q_ARG(int,16)), "select_first_part");
-        call("markAnswerSelection");
-        const int end = editor->property("text").toString().size();
-        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,end-3),Q_ARG(int,end)), "select_second_part");
-        call("markAnswerSelection");
-        check(call("currentCardDraft").property("points").toInt()==2, "marked_parts_derive_tally");
-        call("markAnswerSelection");
-        check(call("currentCardDraft").property("points").toInt()==2, "empty_selection_preserves_tally");
-        m_window->setProperty("localCardError",QString{});
         editor->setProperty("text",QStringLiteral("\\[cloze1:Paris\\]\n\n---\n\nA literal example."));
         check(call("currentCardDraft").property("kind").toString()==QStringLiteral("basic"),"escaped_marker_example_remains_basic");
         editor->setProperty("text",QStringLiteral("[cloze1:unfinished\n\n---\n\nAn answer."));
@@ -612,6 +602,18 @@ private:
         close("cardDialog");
         call("openCardEditor",{editableId});
         check(visible("cardDialog"), "inversion_editor_opens_existing_card");
+        editor->setProperty("text",QStringLiteral("Question\n---\none two"));
+        focus("editorSource");
+        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,13),Q_ARG(int,16)), "select_first_part");
+        click("markAnswerPart");
+        const int end = editor->property("text").toString().size();
+        focus("editorSource");
+        check(QMetaObject::invokeMethod(editor,"select",Q_ARG(int,end-3),Q_ARG(int,end)), "select_second_part");
+        click("markAnswerPart");
+        check(call("currentCardDraft").property("points").toInt()==2, "marked_parts_derive_tally");
+        call("markAnswerSelection");
+        check(call("currentCardDraft").property("points").toInt()==2, "empty_selection_preserves_tally");
+        m_window->setProperty("localCardError",QString{});
         require("cardKind")->setProperty("currentIndex",0);
         QTest::qWait(100);
         require("editorSource")->setProperty("text",QStringLiteral("Inversion source question\n\n---\n\nInversion source answer"));
@@ -663,7 +665,7 @@ private:
     void seedCards(const QString &image)
     {
         QString question;
-        QString answer;
+        QString answer = QStringLiteral("[part:First] [part:Second] [part:Third]\n\n");
         for (int paragraph = 0; paragraph < 60; ++paragraph) {
             question += QStringLiteral("Recall point %1, then explain its relationship to the next point.\n\n").arg(paragraph + 1);
             answer += QStringLiteral("Explanation %1 gives a concrete example with enough detail to require scrolling.\n\n").arg(paragraph + 1);
@@ -1387,12 +1389,11 @@ private:
         call("openAtomicize",{sourceId});
         check(waitUntil([this,atomic] { return !atomic->property("busy").toBool() && atomic->property("decision").toString() == QStringLiteral("split")
                      && require("atomicTabs")->property("count").toInt() == 3; }), "atomicize_split_proposal_received");
-        const QString edited = QStringLiteral("An edited focused question?\n\n---\n\nAn edited focused answer.");
+        const QString edited = QStringLiteral("An edited focused question?\n\n---\n\n[part:An edited] [part:focused answer.]");
         require("atomicDraftSource")->setProperty("text",edited);
-        require("atomicPoints")->setProperty("value",2);
         require("atomicTabs")->setProperty("currentIndex",2);
         require("atomicTabs")->setProperty("currentIndex",1);
-        check(require("atomicDraftSource")->property("text").toString() == edited && require("atomicPoints")->property("value").toInt() == 2,
+        check(require("atomicDraftSource")->property("text").toString() == edited,
               "atomicize_edits_survive_tab_switching");
         resize(390,780);
         check(require("atomicDialog")->property("width").toDouble() <= 390 && require("atomicDialog")->property("height").toDouble() <= 780,
@@ -1411,7 +1412,6 @@ private:
         check(visible("atomicDialog") && !atomic->property("applying").toBool() && sourceExists()
               && !require("atomicDialog")->property("localError").toString().isEmpty(), "atomicize_invalid_draft_stays_open");
         require("atomicDraftSource")->setProperty("text",edited);
-        require("atomicPoints")->setProperty("value",2);
         const int history = m_app.history().size();
         QSignalSpy applied(atomic,SIGNAL(applied()));
         bool protectedDuringApply = false;
@@ -1435,7 +1435,7 @@ private:
         for (const QVariant &value : m_app.cards()) {
             const QVariantMap card = value.toMap();
             if (card.value("front").toString() == QStringLiteral("An edited focused question?"))
-                editedSaved = card.value("back").toString() == QStringLiteral("An edited focused answer.") && card.value("pointCount").toInt() == 2
+                editedSaved = card.value("back").toString() == QStringLiteral("[part:An edited] [part:focused answer.]") && card.value("pointCount").toInt() == 2
                     && card.value("kind").toString() == QStringLiteral("basic");
         }
         check(editedSaved, "atomicize_saves_edited_markdown_and_points");

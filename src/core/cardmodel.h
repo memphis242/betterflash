@@ -28,6 +28,8 @@ struct MarkedAnswer {
 };
 [[nodiscard]] struct MarkedAnswer parseAnswerParts(const QString &source);
 
+[[nodiscard]] int answerPoints(const QString &back);
+
 struct ClozePart {
     int start = 0;
     int length = 0;

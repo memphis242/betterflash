@@ -72,7 +72,7 @@ std::expected<QVariantList, QString> validateProposals(const QVariantList &value
             return std::unexpected(QStringLiteral("Proposed card %1: %2").arg(cardNumber).arg(normalized.error()));
         const struct betterflash::model::Card card{betterflash::model::uuid(), original->deckId,
             normalized->value(QStringLiteral("kind")).toString(), normalized->value(QStringLiteral("front")).toString(),
-            normalized->value(QStringLiteral("back")).toString(), original->tags, static_cast<int>(points)};
+            normalized->value(QStringLiteral("back")).toString(), original->tags, betterflash::model::answerPoints(normalized->value(QStringLiteral("back")).toString())};
         const auto valid = betterflash::model::cardFromMap(betterflash::model::toMap(card));
         if (!valid) return std::unexpected(valid.error());
         const QString question = card.front.simplified().toCaseFolded();
@@ -267,7 +267,7 @@ void Atomicizer::propose(const QString &cardId, const QString &userInstructions)
         "with distinct groups starting at 1 for each card. Keep repeated markers for the same group together. "
         "Use [cloze1:answer|optional hint] syntax, and put cloze markers only on the front. "
         "Every proposed card must include pointCount as a whole number from 1 through 1000. "
-        "For a related multi-point answer left together, pointCount records its recall points; otherwise use 1. "
+        "For a grouped answer, wrap each distinct single-line answer phrase in [part:...] and set pointCount to the number of marked phrases. Otherwise use 1. "
         "Use a short reason explaining independent concepts or why a group must stay together. Use no emoji or em dash. "
         "Output only one JSON object. For a card kept together use this shape: "
         "{\"decision\":\"keep\",\"reason\":\"short explanation\",\"cards\":[]}. "

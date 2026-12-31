@@ -223,7 +223,10 @@ See [cloze marker syntax](docs/cloze-markers.md).
 
 For partial credit, select a phrase below the `---` line in the card editor
 and choose **Mark answer part**. Each `[part:phrase]` counts as one point.
-Remove the wrapper to unmark it. With no markers the manual count applies.
+Remove the wrapper to unmark it. Only marked parts count. Cards without
+markers use single-answer grading, even if they once had a manual count.
+Opening the collection leaves historical sync records and review history
+intact. Saving an edit writes the derived count.
 Parts use a single line without brackets. Code examples and escaped markers
 such as `\[part:literal]` do not count. The count applies to the whole card,
 including reverse directions. Markdown exports retain the markers.

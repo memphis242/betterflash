@@ -278,7 +278,8 @@ bool AppController::saveCard(const QString &id,const QString &deckId,const QStri
         emit cardSaved(id,requestId,false);
         return false;
     }
-    const bool queued = invoke([=](DatabaseWorker *worker){worker->saveCard(id,deckId,kind,front,back,savedTags,points,requestId,localOnly);});
+    const int derivedPoints = betterflash::model::answerPoints(back);
+    const bool queued = invoke([=](DatabaseWorker *worker){worker->saveCard(id,deckId,kind,front,back,savedTags,derivedPoints,requestId,localOnly);});
     if (!queued) emit cardSaved(id,requestId,false);
     return queued;
 }

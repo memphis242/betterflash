@@ -158,13 +158,12 @@ Dialog {
         loadDraft()
     }
     function loadDraft() {
-        if (!draftSource || !points)
+        if (!draftSource)
             return
         loading = true
         const index = atomicTabs.currentIndex - 1
         const card = index >= 0 && index < drafts.length ? drafts[index] : ({})
         draftSource.text = card.front !== undefined ? card.front + "\n\n---\n\n" + card.back : ""
-        points.value = card.pointCount || 1
         loading = false
     }
     function updateDraft() {
@@ -176,7 +175,7 @@ Dialog {
         next[index] = {
             front: parts.front,
             back: parts.back,
-            pointCount: points.value
+            pointCount: Math.max(1, app.answerPartCount(parts.back))
         }
         drafts = next
         localError = ""
@@ -213,7 +212,7 @@ Dialog {
                 dialog.drafts = atomic.proposals.map(card => ({
                             front: card.front,
                             back: card.back,
-                            pointCount: card.pointCount || 1
+                            pointCount: Math.max(1, app.answerPartCount(card.back || ""))
                         }))
                 dialog.seeded = true
                 dialog.editingSet = true
@@ -527,31 +526,12 @@ Dialog {
             }
             Label {
                 textFormat: Text.PlainText
-                id: atomicPointsLabel
-                readonly property string hint: points.value + " partial answer points: the number of points within this answer that can receive credit for partial grading."
-                text: "Partial answer points"
+                readonly property int count: app.answerPartCount(dialog.ui.splitSource(draftSource.text).back)
+                text: count === 1 ? "1 marked part" : count + " marked parts"
                 color: Theme.inkMuted
-                ToolTip.visible: pointsHover.containsMouse
-                ToolTip.text: hint
-                MouseArea {
-                    id: pointsHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.NoButton
-                }
-            }
-            SpinBox {
-                id: points
-                objectName: "atomicPoints"
-                Accessible.name: "Partial answer points"
-                Accessible.description: atomicPointsLabel.hint
-                ToolTip.visible: hovered
-                ToolTip.text: atomicPointsLabel.hint
-                from: 1
-                to: 1000
-                editable: true
-                enabled: !dialog.applying
-                onValueChanged: dialog.updateDraft()
+                ToolTip.visible: partsHover.hovered
+                ToolTip.text: "Wrap each answer phrase in [part:...] to count it."
+                HoverHandler { id: partsHover }
             }
         }
         StackLayout {

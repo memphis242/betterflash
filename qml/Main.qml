@@ -650,7 +650,7 @@ ApplicationWindow {
         drafts[id] = {
             source: editorSource.text, deckId: editorDestinationDeckId,
             kindIndex: cardKind.currentIndex, inverted: cardInverted,
-            tags: cardTags.text, points: cardPoints.value,
+            tags: cardTags.text,
             tab: editorTabs.currentIndex, cursor: editorSource.cursorPosition,
             sourceY: editorScroll.contentItem.contentY || 0,
             previewY: editorPreviewScroll.contentItem.contentY || 0,
@@ -680,7 +680,8 @@ ApplicationWindow {
         localCardError = code + ": " + message
     }
     readonly property int markedPoints: app.answerPartCount(splitSource(editorSource.text).back)
-    readonly property int effectivePoints: markedPoints || cardPoints.value
+    readonly property int effectivePoints: Math.max(1, markedPoints)
+    readonly property int maxAnswerParts: 1000
     function markAnswerSelection() {
         const source = editorSource.text
         const parts = splitSource(source)
@@ -699,8 +700,8 @@ ApplicationWindow {
             localCardError = "ANSWER_PART_SELECTION: Select plain answer text outside code, links and existing parts."
             return
         }
-        if (markedPoints >= cardPoints.to) {
-            localCardError = "ANSWER_PART_LIMIT: Remove an answer part before adding another. The limit is " + cardPoints.to + "."
+        if (markedPoints >= maxAnswerParts) {
+            localCardError = "ANSWER_PART_LIMIT: Remove an answer part before adding another. The limit is " + maxAnswerParts + "."
             return
         }
         editorSource.remove(at, end)
@@ -805,8 +806,8 @@ ApplicationWindow {
     function beginEditorSave(submission, destination) {
         if (!cardDialog.visible || editorSavePending || editorModelBusy || app.busy || media.busy)
             return
-        if (submission.points > cardPoints.to) {
-            localCardError = "ANSWER_PART_LIMIT: Reduce the number of marked answer parts to " + cardPoints.to + " or fewer."
+        if (submission.points > maxAnswerParts) {
+            localCardError = "ANSWER_PART_LIMIT: Reduce the number of marked answer parts to " + maxAnswerParts + " or fewer."
             return
         }
         const target = editingCardId
@@ -1947,7 +1948,6 @@ ApplicationWindow {
             cardInverted = c.kind === "reverse"
             editorSource.text = (c.id || generatedCardDraft) ? c.front + (c.back ? "\n\n---\n\n" + c.back : "") : "\n\n---\n\n"
             cardTags.text = c.tags || ""
-            cardPoints.value = app.answerPartCount(c.back || "") ? 1 : c.pointCount || 1
             generatedCardDraft = null
             editorTabs.currentIndex = 0
             editorSource.cursorPosition = 0
@@ -1962,7 +1962,6 @@ ApplicationWindow {
                 cardInverted = retained.inverted
                 editorSource.text = retained.source
                 cardTags.text = retained.tags
-                cardPoints.value = retained.points
                 editorTabs.currentIndex = retained.tab
                 editorSource.cursorPosition = Math.min(retained.cursor, editorSource.length)
                 const session = editorSession
@@ -2209,6 +2208,7 @@ ApplicationWindow {
                     contentWidth: availableWidth
                     TextArea {
                         id: editorSource
+                        persistentSelection: true
                         ContextMenu.menu: TextEditingMenu {
                             editor: editorSource
                             AppMenuItem {
@@ -2387,48 +2387,19 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Label {
-                    id: partialPointsLabel
-                    readonly property string hint: window.effectivePoints + " partial answer points: the number of points within this answer that can receive credit for partial grading."
-                    textFormat: Text.PlainText
-                    text: cardDialog.availableWidth < 480 ? "Points" : "Partial answer points"
+                    text: window.markedPoints === 1 ? "1 marked part" : window.markedPoints + " marked parts"
                     color: Theme.ink
                     font.pixelSize: 14
                     Layout.fillWidth: true
-                    ToolTip.visible: pointsTip.containsMouse
-                    ToolTip.text: hint
-                    MouseArea {
-                        id: pointsTip
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
-                    }
+                    wrapMode: Text.Wrap
                 }
                 AppButton {
+                    objectName: "markAnswerPart"
                     text: "Mark answer part"
                     focusPolicy: Qt.NoFocus
                     enabled: editorTabs.currentIndex === 0 && !window.editorModelBusy && editorSource.selectionStart !== editorSource.selectionEnd
                     onClicked: window.markAnswerSelection()
                     hint: "Count selected answer text as one point. Remove the [part: ] wrapper to unmark it."
-                }
-                Label {
-                    visible: window.markedPoints > 0
-                    text: window.markedPoints + " marked"
-                    color: Theme.ink
-                }
-                SpinBox {
-                    id: cardPoints
-                    visible: !window.markedPoints
-                    enabled: !window.editorModelBusy
-                    objectName: "cardPoints"
-                    from: 1
-                    to: 1000
-                    value: 1
-                    editable: true
-                    Layout.preferredWidth: 105
-                    ToolTip.visible: hovered
-                    Accessible.name: "Partial answer points"
-                    Accessible.description: partialPointsLabel.hint
-                    ToolTip.text: partialPointsLabel.hint
                 }
             }
             ScrollView {
@@ -3563,7 +3534,6 @@ ApplicationWindow {
             const draft = cardGenerator.draft
             window.editorDraftLocalOnly = window.editorDraftLocalOnly || !!draft.localOnly
             editorSource.text = draft.front + (draft.back ? "\n\n---\n\n" + draft.back : "")
-            cardPoints.value = app.answerPartCount(draft.back || "") ? 1 : draft.pointCount || 1
             cardKind.currentIndex = draft.kind === "cloze" ? 1 : 0
             cardInverted = draft.kind === "reverse"
             refinementInstructions.text = ""
