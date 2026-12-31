@@ -1345,6 +1345,11 @@ private:
         QTest::qWait(100);
         check(source->property("selectedText").toString() == word, "phone_selection_survives_release_" + theme);
         check(keyboard.isValid() && keyboard.isEmpty(), "phone_selection_without_keyboard_" + theme);
+        screenshot(theme + "-phone-selection");
+        click("editorKeyboardButton");
+        check(keyboard.count() == 1 && source->property("selectedText").toString() == word,
+              "phone_keyboard_action_preserves_selection_" + theme);
+        keyboard.clear();
         QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 20);
         QTest::touchEvent(m_window, screen).press(0, press, m_window);
         QTest::touchEvent(m_window, screen).release(0, press, m_window);

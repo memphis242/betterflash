@@ -103,7 +103,7 @@ Swipe a deck or card row to scroll. Tap a card to open its details directly.
 The Library preview pane is reserved for wider desktop windows. Hold a row to
 open its actions. Swipe over either side of a card to scroll its details. In the
 card editor, swipe to scroll or hold a word to select it without opening the keyboard.
-Tap the text to type, or use the keyboard button to type over a selection.
+Tap the text to type, or use the keyboard button in the floating selection menu.
 Tap the closed eye to turn selected front text into a cloze.
 The editor follows the caret as the keyboard opens. Dismissing an inline error
 hides the notice and leaves the draft intact.
@@ -133,7 +133,7 @@ Debug builds install as BetterFlash Preview (`org.betterflash.app.preview`),
 with separate storage, credentials and identity. Use disposable server accounts
 and data there. The daily-use package is `org.betterflash.app`. Both builds
 disable development reset actions. For each new release, increase
-`BETTERFLASH_ANDROID_VERSION_CODE` (default 7) and build with `--release`.
+`BETTERFLASH_ANDROID_VERSION_CODE` (default 8) and build with `--release`.
 
 ### Release signing
 

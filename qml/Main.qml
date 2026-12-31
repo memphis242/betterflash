@@ -2202,15 +2202,6 @@ ApplicationWindow {
                     onCurrentIndexChanged: window.focusEditorSource()
                 }
                 GlyphButton {
-                    objectName: "editorKeyboardButton"
-                    visible: window.androidPlatform && editorTabs.currentIndex === 0
-                    glyph: "keyboard"
-                    hint: "Show keyboard for the current selection"
-                    focusPolicy: Qt.NoFocus
-                    enabled: !editorSource.readOnly
-                    onClicked: editorSource.requestKeyboard()
-                }
-                GlyphButton {
                     glyph: "image"
                     focusPolicy: Qt.NoFocus
                     hint: "Insert image (" + shortcuts.displayBindings.editorImage + ")"
@@ -2285,6 +2276,14 @@ ApplicationWindow {
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.onAccent
                         activeFocusOnPress: !window.androidPlatform
+                        readonly property bool selectionActions: !activeFocusOnPress && selectionStart >= 0
+                                                                 && selectionEnd > selectionStart && selectionEnd <= length
+                        inputMethodHints: selectionActions ? Qt.ImhNoEditMenu : Qt.ImhNone
+                        SourceSelectionMenu {
+                            id: selectionMenu
+                            editor: editorSource
+                            viewport: editorScroll.contentItem
+                        }
                         signal requestKeyboard()
                         onRequestKeyboard: {
                             forceActiveFocus(Qt.MouseFocusReason)
@@ -2296,9 +2295,14 @@ ApplicationWindow {
                         TapHandler {
                             enabled: !editorSource.activeFocusOnPress && !editorSource.readOnly
                             gesturePolicy: TapHandler.DragThreshold
-                            onPressedChanged: if (pressed) editorSource.forceActiveFocus(Qt.MouseFocusReason)
+                            property bool menuPress: false
+                            onPressedChanged: if (pressed) {
+                                menuPress = selectionMenu.visible && selectionMenu.contains(
+                                    selectionMenu.mapFromItem(editorSource, point.position))
+                                if (!menuPress) editorSource.forceActiveFocus(Qt.MouseFocusReason)
+                            }
                             onTapped: Qt.callLater(function() {
-                                if (editorSource.activeFocus && !editorSource.readOnly
+                                if (!menuPress && editorSource.activeFocus && !editorSource.readOnly
                                         && editorSource.selectionStart === editorSource.selectionEnd)
                                     editorSource.requestKeyboard()
                             })
