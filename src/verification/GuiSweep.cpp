@@ -602,6 +602,7 @@ private:
         close("cardDialog");
         call("openCardEditor",{editableId});
         check(visible("cardDialog"), "inversion_editor_opens_existing_card");
+        check(require("cardDifficulty")->setProperty("currentIndex", 4), "set_manual_difficulty");
         require("cardKind")->setProperty("currentIndex",0);
         QTest::qWait(100);
         require("editorSource")->setProperty("text",QStringLiteral("Inversion source question\n\n---\n\nInversion source answer"));
@@ -630,6 +631,8 @@ private:
         QStringLiteral("id=%1 kind=%2 dialog=%3").arg(editableId).arg(card.value("kind").toString()).arg(visible("cardDialog")));
         call("openCardEditor",{editableId});
         check(require("createInverted")->property("checked").toBool(), "inversion_editor_restores_checked_state");
+        check(require("cardDifficulty")->property("currentIndex").toInt() == 4, "manual_difficulty_survives_reopening");
+        check(require("cardDifficulty")->setProperty("currentIndex", 0), "clear_manual_difficulty");
         click("createInverted");
         key(Qt::Key_S,Qt::ControlModifier);
         check(waitUntil([this,editableId] {
@@ -640,6 +643,7 @@ private:
             return false;
         }), "inversion_editor_uncheck_restores_basic_schedule");
         call("openCardEditor",{editableId});
+        check(require("cardDifficulty")->property("currentIndex").toInt() == 0, "manual_difficulty_stays_cleared");
         click("createInverted");
         key(Qt::Key_S,Qt::ControlModifier);
         check(waitUntil([this,editableId] {

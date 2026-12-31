@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtCore
 import QtQml
+import "CardDifficulty.js" as CardDifficulty
 import BetterFlash.Native 1.0 as Native
 
 ApplicationWindow {
@@ -189,7 +190,7 @@ ApplicationWindow {
         const draft = currentCardDraft()
         const savedSource = (saved.front || "") + (saved.back ? "\n\n---\n\n" + saved.back : "")
         return editorSource.text !== savedSource || draft.deckId !== saved.deckId || draft.kind !== saved.kind
-            || draft.tags !== (saved.tags || "") || Number(draft.points) !== Number(saved.pointCount || 1)
+            || !CardDifficulty.matches(draft.tags, saved.tags) || Number(draft.points) !== Number(saved.pointCount || 1)
     }
     onEditorEscapeDirtyChanged: if (!editorEscapeDirty) editorExitHint = ""
     readonly property var editorNarrationWarnings: {
@@ -650,7 +651,7 @@ ApplicationWindow {
         drafts[id] = {
             source: editorSource.text, deckId: editorDestinationDeckId,
             kindIndex: cardKind.currentIndex, inverted: cardInverted,
-            tags: cardTags.text, points: cardPoints.value,
+            tags: cardTags.text, difficulty: cardDifficulty.currentIndex, points: cardPoints.value,
             tab: editorTabs.currentIndex, cursor: editorSource.cursorPosition,
             sourceY: editorScroll.contentItem.contentY || 0,
             previewY: editorPreviewScroll.contentItem.contentY || 0,
@@ -689,7 +690,7 @@ ApplicationWindow {
             kind: cloze || cardKind.currentValue === "cloze" ? "cloze" : cardInverted ? "reverse" : "basic",
             front: parts.front,
             back: parts.back,
-            tags: cardTags.text,
+            tags: CardDifficulty.withValue(cardTags.text, cardDifficulty.currentIndex),
             points: cardPoints.value,
             pointCount: cardPoints.value,
             narrations: stored && stored.narrations ? stored.narrations : ({}),
@@ -698,6 +699,10 @@ ApplicationWindow {
     }
     function cardSubmission() {
         const draft = currentCardDraft()
+        if (cardTags.text.split(",").some(tag => /^betterflash:difficulty:/i.test(tag.trim()))) {
+            localCardError = "CARD_TAGS: The betterflash:difficulty: namespace is reserved. Use the Difficulty selector."
+            return null
+        }
         if (!draft.deckId || !deckById(draft.deckId).id) {
             localCardError = "CARD_DECK: Choose a deck for this card."
             return null
@@ -715,7 +720,7 @@ ApplicationWindow {
     function cardFieldsMatch(card, fields) {
         return card.id && card.deckId === fields.deckId && card.kind === fields.kind
                 && card.front === fields.front && card.back === fields.back
-                && (card.tags || "") === fields.tags && Number(card.pointCount || 1) === Number(fields.points)
+                && CardDifficulty.matches(card.tags, fields.tags) && Number(card.pointCount || 1) === Number(fields.points)
     }
     function finishEditorSave(cardId, requestId, success) {
         if (!editorSavePending || requestId !== editorSaveRequestId)
@@ -864,7 +869,7 @@ ApplicationWindow {
     }
     function editorKeyboardContext() {
         return cardDialog.visible && popupOwnsKeyboardFocus(cardDialog) && !editorSavePending && !editorModelBusy
-            && !cardDeck.popup.visible && !cardKind.popup.visible
+            && !cardDeck.popup.visible && !cardKind.popup.visible && !cardDifficulty.popup.visible
             && !narrationDialog.visible && !imageDialog.visible && !errorDialog.visible
             && !cardCheckDialog.visible && !deckCheckDialog.visible && !tagAssistantDialog.visible
     }
@@ -1913,7 +1918,8 @@ ApplicationWindow {
             cardKind.currentIndex = c.kind === "cloze" ? 1 : 0
             cardInverted = c.kind === "reverse"
             editorSource.text = (c.id || generatedCardDraft) ? c.front + (c.back ? "\n\n---\n\n" + c.back : "") : "\n\n---\n\n"
-            cardTags.text = c.tags || ""
+            cardTags.text = CardDifficulty.ordinaryTags(c.tags).join(", ")
+            cardDifficulty.currentIndex = CardDifficulty.value(c.tags)
             cardPoints.value = c.pointCount || 1
             generatedCardDraft = null
             editorTabs.currentIndex = 0
@@ -1929,6 +1935,7 @@ ApplicationWindow {
                 cardInverted = retained.inverted
                 editorSource.text = retained.source
                 cardTags.text = retained.tags
+                cardDifficulty.currentIndex = retained.difficulty || 0
                 cardPoints.value = retained.points
                 editorTabs.currentIndex = retained.tab
                 editorSource.cursorPosition = Math.min(retained.cursor, editorSource.length)
@@ -2341,6 +2348,16 @@ ApplicationWindow {
                     placeholderText: "Tags, separated by commas"
                     Layout.fillWidth: true
                     selectByMouse: true
+                }
+                AppComboBox {
+                    id: cardDifficulty
+                    Layout.preferredWidth: 155
+                    displayText: currentIndex > 0 ? "Difficulty " + currentIndex : "Difficulty"
+                    comboHint: "Optional rating from 1 (easiest) to 5 (hardest). Does not change scheduling."
+                    objectName: "cardDifficulty"
+                    enabled: !window.editorModelBusy
+                    Accessible.name: "Card difficulty"
+                    model: ["Not set", "1", "2", "3", "4", "5"]
                 }
             }
             RowLayout {

@@ -43,3 +43,9 @@ migrates it transactionally; older desktop builds cannot open that migrated
 SQLite file. Optional vocabulary fields in older sync events are treated as
 absent and preserve the current vocabulary. Use an updated sync server to
 validate the vocabulary field on incoming events.
+
+## Card difficulty
+
+A card may have a manually selected difficulty from 1 through 5, or no difficulty. The card editor provides the selector and the library filter can select a rating or cards with no rating. This rating is independent of the scheduler difficulty.
+
+The rating is stored alongside card tags as `betterflash:difficulty:1` through `betterflash:difficulty:5` so it travels with existing card synchronization and exports. This namespace is reserved. An existing tag matching one of these values is interpreted as a difficulty rating. Avoid editing these values in imported records by hand.

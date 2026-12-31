@@ -3,8 +3,8 @@
 function cardTags(card) {
     const raw = card && (card.tags || card.labels || []);
     if (Array.isArray(raw))
-        return raw.filter(tag => String(tag).trim().length > 0).map(tag => String(tag).trim());
-    return String(raw || "").split(",").map(tag => tag.trim()).filter(tag => tag.length > 0);
+        return raw.map(tag => String(tag).trim()).filter(tag => tag.length > 0 && !/^betterflash:difficulty:[1-5]$/i.test(tag));
+    return String(raw || "").split(",").map(tag => tag.trim()).filter(tag => tag.length > 0 && !/^betterflash:difficulty:[1-5]$/i.test(tag));
 }
 
 function cardGrade(card) {

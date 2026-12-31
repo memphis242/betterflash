@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtCore
+import "CardDifficulty.js" as CardDifficulty
 import "DeckSearch.js" as DeckSearch
 import "ReviewPresentation.js" as ReviewPresentation
 import "CardSorting.js" as CardSorting
@@ -21,9 +22,10 @@ Item {
     readonly property bool searchingDecks: DeckSearch.normalize(deckSearchText).length > 0 || searchingDeckContent
     readonly property var deckContentMatches: DeckSearch.aggregateContent(app.decks, searchingDeckContent ? searchEngine.deckResults : [])
     property var filterTags: readStoredTags(librarySettings.cardFilterTags)
+    property string filterDifficulty: librarySettings.cardFilterDifficulty
     property string filterKind: librarySettings.cardFilterKind
     property string filterState: librarySettings.cardFilterState
-    readonly property int activeFilterCount: filterTags.length + (filterKind ? 1 : 0) + (filterState ? 1 : 0)
+    readonly property int activeFilterCount: filterTags.length + (filterDifficulty ? 1 : 0) + (filterKind ? 1 : 0) + (filterState ? 1 : 0)
     readonly property var scopedCards: cardsInScope()
     readonly property var availableTags: collectTags()
     property bool leftOpen: librarySettings.leftOpen
@@ -92,6 +94,7 @@ Item {
         property string cardSortKeys: "[]"
         property bool weakestFirst: false
         property string cardFilterTags: "[]"
+        property string cardFilterDifficulty: ""
         property string cardFilterKind: ""
         property string cardFilterState: ""
         property string cardScope: "subdecks"
@@ -150,6 +153,7 @@ Item {
         updateDeckSearch()
     }
     onFilterTagsChanged: { librarySettings.cardFilterTags = JSON.stringify(filterTags); filtersChanged() }
+    onFilterDifficultyChanged: { librarySettings.cardFilterDifficulty = filterDifficulty; filtersChanged() }
     onFilterKindChanged: { librarySettings.cardFilterKind = filterKind; filtersChanged() }
     onFilterStateChanged: { librarySettings.cardFilterState = filterState; filtersChanged() }
     onCardScopeChanged: {
@@ -170,9 +174,8 @@ Item {
             return Array.isArray(tags) ? tags.filter(tag => typeof tag === "string" && tag.length > 0) : []
         } catch (error) { return [] }
     }
-    function cardTags(card) {
-        return String(card.tags || "").split(",").map(tag => tag.trim()).filter(tag => tag.length > 0)
-    }
+    function cardTags(card) { return CardDifficulty.ordinaryTags(card.tags) }
+    function cardDifficulty(card) { return String(CardDifficulty.value(card.tags) || "") }
     function effectiveCardScope() {
         return ui.selectedDeck.id ? cardScope : "collection"
     }
@@ -233,6 +236,7 @@ Item {
     }
     function matchesCardFilter(card) {
         if (filterTags.length > 0 && !cardTags(card).some(tag => filterTags.indexOf(tag) >= 0)) return false
+        if (filterDifficulty && (filterDifficulty === "unset" ? cardDifficulty(card) !== "" : cardDifficulty(card) !== filterDifficulty)) return false
         if (filterKind && card.kind !== filterKind) return false
         const reviews = Number(card.reviewCount || 0)
         const due = Number(card.dueCount || 0)
@@ -276,7 +280,7 @@ Item {
             if (!visibleIds.has(library.cardSelectionAnchorId)) library.cardSelectionAnchorId = ""
         })
     }
-    function clearFilters() { filterTags = []; filterKind = ""; filterState = "" }
+    function clearFilters() { filterTags = []; filterDifficulty = ""; filterKind = ""; filterState = "" }
     function deckMatchLabel(row) {
         if (!row.actualMatch) return ""
         if (searchingDeckContent && row.contentMatch)
@@ -1556,7 +1560,7 @@ Item {
                                     Item { Layout.fillWidth: true }
                                     Label {
                                         textFormat: Text.PlainText
-                                        text: cardRow.modelData.tags || ""
+                                        text: [library.cardDifficulty(cardRow.modelData) ? "Difficulty " + library.cardDifficulty(cardRow.modelData) : "", library.cardTags(cardRow.modelData).join(", ")].filter(value => value).join("  ")
                                         color: Theme.inkMuted
                                         font.family: Theme.monoFont
                                         font.pixelSize: 10
@@ -1692,10 +1696,12 @@ Item {
         }
         tags: library.availableTags
         selectedTags: library.filterTags
+        selectedDifficulty: library.filterDifficulty
         selectedKind: library.filterKind
         selectedState: library.filterState
         scopeLabel: ui.selectedDeck.id ? ui.selectedDeck.name : "All decks"
         onTagsChosen: function(tags) { library.filterTags = tags }
+        onDifficultyChosen: function(value) { library.filterDifficulty = value }
         onKindChosen: function(kind) { library.filterKind = kind }
         onStateChosen: function(state) { library.filterState = state }
         onResetRequested: library.clearFilters()
