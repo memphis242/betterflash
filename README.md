@@ -230,3 +230,8 @@ intact. Saving an edit writes the derived count.
 Parts use a single line without brackets. Code examples and escaped markers
 such as `\[part:literal]` do not count. The count applies to the whole card,
 including reverse directions. Markdown exports retain the markers.
+
+During review, choose **Partial** or press **2** after revealing the answer.
+Click each recalled phrase or its checkbox, then choose **Record partial**.
+The grade uses the fraction selected. Review history stores only the fraction. **Cancel** keeps the answer open without grading.
+When the revealed side has no marked parts, use the inline percentage slider.

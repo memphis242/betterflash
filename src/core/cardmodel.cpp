@@ -112,7 +112,7 @@ int answerPoints(const QString &back)
     return std::max(1, parseAnswerParts(back).count);
 }
 
-struct MarkedAnswer parseAnswerParts(const QString &source)
+struct MarkedAnswer parseAnswerParts(const QString &source, const QString &partDelimiter)
 {
     struct MarkedAnswer result{source, 0};
     if (!source.contains(QStringLiteral("[part:"))) return result;
@@ -143,7 +143,9 @@ struct MarkedAnswer parseAnswerParts(const QString &source)
             if (match.capturedView(2).trimmed().isEmpty() || escapedCharacter(source, open)
                 || escapedCharacter(source, offset + match.capturedEnd() - 1)) continue;
             result.markdown += QStringView(source).mid(copied, open - copied);
+            result.markdown += partDelimiter;
             result.markdown += match.capturedView(2);
+            result.markdown += partDelimiter;
             copied = offset + match.capturedEnd();
             ++result.count;
         }

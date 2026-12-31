@@ -199,7 +199,12 @@ if(BUILD_TESTING AND NOT ANDROID)
             "-DBETTERFLASH_ARTIFACT_DIR=${CMAKE_CURRENT_BINARY_DIR}/artifacts/gui-sync"
             -DBETTERFLASH_GUI_CASE=sync
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GuiSweep.cmake")
-        set_tests_properties(gui gui-utc14 gui-local-only gui-sync PROPERTIES TIMEOUT 200)
+        add_test(NAME gui-partial COMMAND "${CMAKE_COMMAND}"
+            "-DBETTERFLASH_EXECUTABLE=$<TARGET_FILE:betterflash>"
+            "-DBETTERFLASH_ARTIFACT_DIR=${CMAKE_CURRENT_BINARY_DIR}/artifacts/gui-partial"
+            -DBETTERFLASH_GUI_CASE=partial
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GuiSweep.cmake")
+        set_tests_properties(gui gui-utc14 gui-local-only gui-sync gui-partial PROPERTIES TIMEOUT 200)
     endif()
     foreach(test_name core voice search)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test_name}_test.cpp")

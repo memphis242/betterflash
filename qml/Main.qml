@@ -16,7 +16,7 @@ ApplicationWindow {
     }
     property alias reviewPitStopEnabled: reviewPreferences.pitStopEnabled
     readonly property bool pitStopToolOpen: generateCardDialog.visible || studyGuidanceDialog.visible
-        || cardDialog.visible || cardPreviewDialog.visible || partialDialog.visible
+        || cardDialog.visible || cardPreviewDialog.visible
         || imageDialog.visible || errorDialog.visible || review.correctionDialogVisible
     property bool startupReviewRequested: false
     onReviewPitStopEnabledChanged: {
@@ -213,7 +213,7 @@ ApplicationWindow {
     readonly property string currentQueue: JSON.stringify(app.pendingCards.map(card => card.variantId || card.id))
     property bool restoringDeck: false
     property bool deckSelectionRestored: false
-    readonly property bool historyBlockingModalOpen: startupReviewDialog.visible || cardPreviewDialog.visible || generateCardDialog.visible || studyGuidanceDialog.visible || checkpointDialog.visible || deckDialog.visible || cardDialog.visible || moveCardDialog.visible || partialDialog.visible || postponeDialog.visible || commandPalette.visible || deckPicker.visible || rebindDialog.visible || credentialDialog.visible || voiceConfigDialog.visible || aiConfigDialog.visible || syncConfigDialog.visible || aiDialog.visible || atomicDialog.visible || cardCheckDialog.visible || deckCheckDialog.visible || tagAssistantDialog.visible || errorDialog.visible || cacheWarningDialog.visible || deleteDialog.visible || resetDialog.visible || narrationDialog.visible || deckHeatmapDialog.visible || imageDialog.visible || exportDialog.visible || importDialog.visible || review.correctionDialogVisible || detailDialog.chatConfirmationOpen || settings.modalDialogOpen
+    readonly property bool historyBlockingModalOpen: startupReviewDialog.visible || cardPreviewDialog.visible || generateCardDialog.visible || studyGuidanceDialog.visible || checkpointDialog.visible || deckDialog.visible || cardDialog.visible || moveCardDialog.visible || postponeDialog.visible || commandPalette.visible || deckPicker.visible || rebindDialog.visible || credentialDialog.visible || voiceConfigDialog.visible || aiConfigDialog.visible || syncConfigDialog.visible || aiDialog.visible || atomicDialog.visible || cardCheckDialog.visible || deckCheckDialog.visible || tagAssistantDialog.visible || errorDialog.visible || cacheWarningDialog.visible || deleteDialog.visible || resetDialog.visible || narrationDialog.visible || deckHeatmapDialog.visible || imageDialog.visible || exportDialog.visible || importDialog.visible || review.correctionDialogVisible || detailDialog.chatConfirmationOpen || settings.modalDialogOpen
     readonly property bool modalOpen: historyBlockingModalOpen || detailDialog.visible
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.text !== undefined && activeFocusItem.cursorPosition !== undefined
     onHistoryBlockingModalOpenChanged: {
@@ -1114,6 +1114,7 @@ ApplicationWindow {
         return (undo ? "Undo" : "Redo") + (label ? ": " + label : "") + (keys ? " (" + keys + ")" : "")
     }
     function shortcutAllowed(action) {
+        if (review.choosingParts && (action.startsWith("grade") || action === "review")) return false
         if (action === "undo" || action === "redo" || action === "redoAlternate")
             return historyActionAllowed(action)
         if (action === "editorSplit" || action === "editorCloze" || action === "editorImage" || action === "saveCard")
@@ -1239,7 +1240,7 @@ ApplicationWindow {
             if (!app.currentCard.syncConflict) app.grade(0)
             break
         case "gradePartial":
-            if (!app.currentCard.syncConflict) partialDialog.open()
+            if (!app.currentCard.syncConflict) review.openPartial()
             break
         case "gradeHard":
             if (!app.currentCard.syncConflict) app.grade(2)
@@ -2643,89 +2644,6 @@ ApplicationWindow {
         }
     }
     Sheet {
-        id: partialDialog
-        objectName: "partialDialog"
-        title: "Partial recall"
-        onOpened: {
-            const fraction = app.currentCard.sessionGrade === 1 ? app.currentCard.sessionRecall : 0.5
-            recalled.value = Math.round((app.currentCard.pointCount || 1) * fraction)
-            recallFraction.value = fraction
-        }
-        contentItem: ColumnLayout {
-            spacing: 12
-            Label {
-                textFormat: Text.PlainText
-                text: (app.currentCard.pointCount || 1) > 1 ? "How many partial answer points did you recall?" : "How much of the answer did you recall?"
-                color: Theme.ink
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                visible: (app.currentCard.pointCount || 1) > 1
-                SpinBox {
-                    id: recalled
-                    objectName: "recalledPoints"
-                    Accessible.name: "Partial answer points recalled"
-                    ToolTip.visible: hovered
-                    ToolTip.text: (app.currentCard.pointCount || 1) + " partial answer points: the number of points within this answer that can receive credit for partial grading."
-                    from: 0
-                    to: Math.max(1, app.currentCard.pointCount || 1)
-                    editable: true
-                }
-                Label {
-                    textFormat: Text.PlainText
-                    text: "of " + (app.currentCard.pointCount || 1)
-                    ToolTip.visible: recalledTotalHover.containsMouse
-                    ToolTip.text: recalled.ToolTip.text
-                    MouseArea {
-                        id: recalledTotalHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
-                    }
-                    color: Theme.inkMuted
-                    font.family: Theme.monoFont
-                }
-            }
-            Slider {
-                id: recallFraction
-                objectName: "recallFraction"
-                visible: (app.currentCard.pointCount || 1) <= 1
-                from: 0
-                to: 1
-                stepSize: 0.05
-                value: 0.5
-                Layout.fillWidth: true
-            }
-            Label {
-                textFormat: Text.PlainText
-                visible: (app.currentCard.pointCount || 1) <= 1
-                text: Math.round(recallFraction.value * 100) + " of 100 parts recalled"
-                color: Theme.inkMuted
-                font.family: Theme.monoFont
-            }
-        }
-        footer: RowLayout {
-            Item {
-                Layout.fillWidth: true
-            }
-            AppButton {
-                text: "Cancel"
-                onClicked: partialDialog.close()
-            }
-            AppButton {
-                objectName: "gradePartialConfirm"
-                text: "Record partial recall"
-                primary: true
-                onClicked: {
-                    const fraction = (app.currentCard.pointCount || 1) > 1 ? recalled.value / app.currentCard.pointCount : recallFraction.value
-                    partialDialog.close()
-                    app.grade(1, fraction)
-                }
-            }
-        }
-    }
-    Sheet {
         id: postponeDialog
         objectName: "postponeDialog"
         title: "Postpone review"
@@ -3652,9 +3570,6 @@ ApplicationWindow {
     }
     function openPostpone() {
         postponeDialog.open()
-    }
-    function openPartial() {
-        partialDialog.open()
     }
     function openGenerateSimilar(cardId) {
         if (!app.busy && cardId)

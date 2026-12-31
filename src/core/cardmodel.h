@@ -26,7 +26,7 @@ struct MarkedAnswer {
     QString markdown;
     int count = 0;
 };
-[[nodiscard]] struct MarkedAnswer parseAnswerParts(const QString &source);
+[[nodiscard]] struct MarkedAnswer parseAnswerParts(const QString &source, const QString &delimiter = {});
 
 [[nodiscard]] int answerPoints(const QString &back);
 
