@@ -107,6 +107,53 @@ std::expected<QString, QString> utcInstant(const QString &value)
     return utc.toString(Qt::ISODateWithMs);
 }
 
+int answerPoints(const QString &back)
+{
+    return std::max(1, parseAnswerParts(back).count);
+}
+
+struct MarkedAnswer parseAnswerParts(const QString &source, const QString &partDelimiter)
+{
+    struct MarkedAnswer result{source, 0};
+    if (!source.contains(QStringLiteral("[part:"))) return result;
+
+    static const QRegularExpression fence(QStringLiteral(R"(^ {0,3}(`{3,}|~{3,})(.*)$)"));
+    static const QRegularExpression token(QStringLiteral(R"((`+).*?\1|\[part:([^\[\]\n]+)\](?!\())"));
+    Q_ASSERT(fence.isValid() && token.isValid());
+    QString delimiter;
+    qsizetype copied = 0;
+    result.markdown.clear();
+    for (qsizetype start = 0; start < source.size();) {
+        const qsizetype newline = source.indexOf(u'\n', start);
+        const QStringView line = QStringView(source).mid(start, newline < 0 ? -1 : newline - start);
+        const qsizetype offset = start;
+        start += line.size() + 1;
+        const auto boundary = fence.matchView(line);
+        if (boundary.hasMatch()) {
+            if (delimiter.isEmpty()) delimiter = boundary.captured(1);
+            else if (boundary.capturedView(1).startsWith(delimiter) && boundary.capturedView(2).trimmed().isEmpty())
+                delimiter.clear();
+            continue;
+        }
+        if (!delimiter.isEmpty()) continue;
+        auto matches = token.globalMatchView(line);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            const qsizetype open = offset + match.capturedStart();
+            if (match.capturedView(2).trimmed().isEmpty() || escapedCharacter(source, open)
+                || escapedCharacter(source, offset + match.capturedEnd() - 1)) continue;
+            result.markdown += QStringView(source).mid(copied, open - copied);
+            result.markdown += partDelimiter;
+            result.markdown += match.capturedView(2);
+            result.markdown += partDelimiter;
+            copied = offset + match.capturedEnd();
+            ++result.count;
+        }
+    }
+    result.markdown += QStringView(source).mid(copied);
+    return result;
+}
+
 std::expected<QList<struct ClozePart>, QString> parseCloze(const QString &source)
 {
     QList<struct ClozePart> parts;
@@ -447,7 +494,7 @@ std::expected<QList<struct Card>,QString> atomicCardsFromProposals(const struct 
         const auto normalized = normalizeAtomicProposal(fields);
         if (!normalized) return std::unexpected(normalized.error());
         const struct Card proposed{uuid(),source.deckId,normalized->value("kind").toString(),normalized->value("front").toString(),
-            normalized->value("back").toString(),source.tags,normalized->value("pointCount").toInt(),{},{},{},{},{},source.localOnly};
+            normalized->value("back").toString(),source.tags,answerPoints(normalized->value("back").toString()),{},{},{},{},{},source.localOnly};
         const auto valid=cardFromMap(toMap(proposed));
         if (!valid) return std::unexpected(valid.error());
         const QString question=proposed.front.simplified().toCaseFolded();

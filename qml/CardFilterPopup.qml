@@ -3,11 +3,13 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "CardDifficulty.js" as CardDifficulty
 
 Popup {
     id: popup
     property var tags: []
     property var selectedTags: []
+    property string selectedDifficulty: ""
     property string selectedKind: ""
     property string selectedState: ""
     property string scopeLabel: ""
@@ -22,6 +24,7 @@ Popup {
         { value: "later", label: "Due later" }, { value: "unreadable", label: "Needs repair" }
     ]
     signal tagsChosen(var tags)
+    signal difficultyChosen(string difficulty)
     signal kindChosen(string kind)
     signal stateChosen(string state)
     signal resetRequested()
@@ -92,6 +95,18 @@ Popup {
                         currentIndex: Math.max(0, popup.kinds.findIndex(row => row.value === popup.selectedKind))
                         Accessible.name: "Filter by card type"
                         onActivated: popup.kindChosen(currentValue)
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 10
+                    Label { text: "Difficulty"; color: Theme.inkMuted; font.family: Theme.uiFont; font.pixelSize: 13; Layout.preferredWidth: 70 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: CardDifficulty.filterOptions()
+                        textRole: "label"; valueRole: "value"
+                        currentIndex: Math.max(0, model.findIndex(row => row.value === popup.selectedDifficulty))
+                        Accessible.name: "Filter by card difficulty"
+                        onActivated: popup.difficultyChosen(currentValue)
                     }
                 }
                 RowLayout {
@@ -183,7 +198,7 @@ Popup {
         AppButton {
             Layout.fillWidth: true
             text: "Clear filters"
-            enabled: popup.selectedTags.length > 0 || popup.selectedKind.length > 0 || popup.selectedState.length > 0
+            enabled: popup.selectedTags.length > 0 || popup.selectedDifficulty.length > 0 || popup.selectedKind.length > 0 || popup.selectedState.length > 0
             onClicked: { popup.resetRequested(); popup.anchorTag = "" }
         }
     }

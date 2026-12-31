@@ -224,3 +224,18 @@ development target; Android, Windows, and iOS remain future platform work.
 Cloze notes use numbered markers such as `[cloze1:Paris]`; repeated numbers share
 one review direction, while different numbers have independent schedules.
 See [cloze marker syntax](docs/cloze-markers.md).
+
+For partial credit, select a phrase below the `---` line in the card editor
+and choose **Mark answer part**. Each `[part:phrase]` counts as one point.
+Remove the wrapper to unmark it. Only marked parts count. Cards without
+markers use single-answer grading, even if they once had a manual count.
+Opening the collection leaves historical sync records and review history
+intact. Saving an edit writes the derived count.
+Parts use a single line without brackets. Code examples and escaped markers
+such as `\[part:literal]` do not count. The count applies to the whole card,
+including reverse directions. Markdown exports retain the markers.
+
+During review, choose **Partial** or press **2** after revealing the answer.
+Click each recalled phrase or its checkbox, then choose **Record partial**.
+The grade uses the fraction selected. Review history stores only the fraction. **Cancel** keeps the answer open without grading.
+When the revealed side has no marked parts, use the inline percentage slider.

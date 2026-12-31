@@ -37,7 +37,7 @@ as a reference, without requiring a model, API key, or generation request. The
 source remains accessible and selectable in its own tab. Add card also appends a
 blank draft to an existing model proposal, so the user can include concepts the
 model omitted. **Add editable copy** on the Source tab adds a replacement draft
-with the original front, back, and partial answer points, ready to trim or edit.
+with the original front, back, and answer markers, ready to trim or edit.
 The source snapshot remains unchanged and the named Replace action removes the
 original along with creating the reviewed replacements. Remove card removes
 only an unsaved draft; it never deletes a saved card.
@@ -72,9 +72,9 @@ syntax are rejected with a correction message. Existing saved cards are not
 rewritten automatically.
 
 The bounded preview dialog keeps the original available in a Source tab. Each
-proposed card has editable Markdown question and answer fields and an answer-
-point count. Related multi-point answers can stay grouped and retain partial
-grading. Images must use the original card's collection references; proposals
+proposed card has editable Markdown question and answer fields. Wrap individual
+phrases in `[part:...]` in the answer to retain grouped partial grading. The
+tally is read-only and follows the markers. Images must use the original card's collection references; proposals
 cannot invent attachments or omit the existing ones.
 
 For a selected replacement draft, Ctrl+Tab or Ctrl+Shift+Tab switches between its

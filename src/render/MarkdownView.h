@@ -20,6 +20,8 @@ class MarkdownView : public QQuickPaintedItem {
     Q_PROPERTY(QString renderError READ renderError NOTIFY renderErrorChanged)
     Q_PROPERTY(QString mediaRoot READ mediaRoot WRITE setMediaRoot NOTIFY styleChanged)
     Q_PROPERTY(bool clozePreview READ clozePreview WRITE setClozePreview NOTIFY styleChanged)
+    Q_PROPERTY(QVariantList recalledParts READ recalledParts WRITE setRecalledParts NOTIFY recalledPartsChanged)
+    Q_PROPERTY(QVariantList partTargets READ partTargets NOTIFY partTargetsChanged)
     Q_PROPERTY(bool selectable READ selectable WRITE setSelectable NOTIFY selectableChanged)
     Q_PROPERTY(bool hasSelection READ hasSelection NOTIFY selectionChanged)
     Q_PROPERTY(QColor selectionBackground READ selectionBackground WRITE setSelectionBackground NOTIFY styleChanged)
@@ -49,6 +51,10 @@ public:
     void setMediaRoot(const QString &directory);
     void setClozePreview(bool enabled);
     void setSelectable(bool enabled);
+    QVariantList recalledParts() const { return m_recalledParts; }
+    QVariantList partTargets() const { return m_partTargets; }
+    void setRecalledParts(const QVariantList &parts);
+    Q_INVOKABLE int partAt(const QPointF &point) const;
     void setSelectionBackground(const QColor &color);
     void setSelectionForeground(const QColor &color);
     Q_INVOKABLE void copySelection() const;
@@ -61,6 +67,8 @@ signals:
     void styleChanged();
     void renderErrorChanged();
     void selectableChanged();
+    void recalledPartsChanged();
+    void partTargetsChanged();
     void selectionChanged();
     void contextMenuRequested(qreal x, qreal y);
 protected:
@@ -93,6 +101,9 @@ private:
     };
     Document m_document;
     QTextCursor m_selection;
+    QVariantList m_recalledParts;
+    QVariantList m_partTargets;
+    QList<QTextCursor> m_partRanges;
     QString m_markdown;
     QString m_renderError;
     QString m_mediaRoot;

@@ -49,6 +49,9 @@ QtObject {
     readonly property color comboOptionHover: dark ? "#4d375f" : "#d8c4e5"
     readonly property color comboOptionSelected: dark ? "#34253f" : "#e4d4ee"
     readonly property color timelineDue: dark ? "#c6b2e3" : "#74528c"
+    readonly property list<color> difficultyColors: dark
+        ? [inkMuted, "#91df98", "#65d9c8", "#86c5ff", "#ffb4a8", "#ff8980", "#ff6278", "#ffcf52"]
+        : [inkMuted, "#276a35", "#006c65", "#155e9c", "#af4935", "#b42330", "#850d31", "#805900"]
     readonly property color success: dark ? "#a9c79b" : "#38704a"
     readonly property color warning: dark ? "#e6c17a" : "#815714"
     readonly property color info: dark ? "#a9c7f2" : "#245a8d"

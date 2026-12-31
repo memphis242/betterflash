@@ -28,6 +28,7 @@
 #include <QTextDocumentFragment>
 #include <QTextImageFormat>
 #include <QTextList>
+#include <QTextLayout>
 #include <QTextFrame>
 #include <QBitArray>
 #include <QUuid>
@@ -144,6 +145,25 @@ void MarkdownView::setMarkdown(const QString &markdown) {
     emit markdownChanged();
     scheduleRender();
 }
+void MarkdownView::setRecalledParts(const QVariantList &parts) {
+    if (parts == m_recalledParts) return;
+    const bool changedCount = parts.size() != m_recalledParts.size();
+    m_recalledParts = parts;
+    emit recalledPartsChanged();
+    if (changedCount) scheduleRender();
+    else update();
+}
+
+int MarkdownView::partAt(const QPointF &point) const {
+    if (m_scheduled || m_recalledParts.isEmpty()) return -1;
+    const int position = m_document.documentLayout()->hitTest(point, Qt::ExactHit);
+    for (int index = 0; index < m_partRanges.size(); ++index) {
+        const QTextCursor &range = m_partRanges.at(index);
+        if (position >= range.selectionStart() && position < range.selectionEnd()) return index;
+    }
+    return -1;
+}
+
 void MarkdownView::setSelectable(const bool enabled) {
     if (m_selectable == enabled) return;
     m_selectable = enabled;
@@ -401,6 +421,9 @@ void MarkdownView::rebuild() {
     static const QRegularExpression fencePattern(QStringLiteral(R"(^ {0,3}(`{3,}|~{3,})(.*)$)"));
     Q_ASSERT(mathPattern.isValid() && inlinePattern.isValid() && fencePattern.isValid());
     QString sourceMarkdown = m_markdown.left(256 * 1024);
+    m_partRanges.clear();
+    const QString partDelimiter = m_recalledParts.isEmpty() ? QString{} : markerPrefix + QStringLiteral("PART");
+    sourceMarkdown = betterflash::model::parseAnswerParts(sourceMarkdown, partDelimiter).markdown;
     sourceMarkdown.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     sourceMarkdown.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     struct ClozeMarker { QString start; QString end; int group = 1; };
@@ -687,7 +710,10 @@ void MarkdownView::rebuild() {
             && (isCodeFrameBlock(block.previous()) || isCodeFrameBlock(block.next()))) {
             format.setTopMargin(0);
             format.setBottomMargin(0);
-            format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+            if (isCodeFrameBlock(block.previous()))
+                format.setLineHeight(m_baseFontSize * 0.55, QTextBlockFormat::FixedHeight);
+            else
+                format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
             cursor.setBlockFormat(format);
             QFont boundaryFont = font;
             boundaryFont.setPixelSize(1);
@@ -768,7 +794,49 @@ void MarkdownView::rebuild() {
         highlight.setFontItalic(true);
         answer.mergeCharFormat(highlight);
     }
+    // Reserve an inline square for each accessible toggle. Its position follows
+    // the actual text layout, including wrapped paragraphs and list indentation.
+    QList<QPair<int,int>> offsets;
+    if (!partDelimiter.isEmpty()) {
+        int from = 0;
+        while (offsets.size() < m_recalledParts.size()) {
+            QTextCursor start = m_document.find(partDelimiter, from);
+            if (start.isNull()) break;
+            QTextCursor end = m_document.find(partDelimiter, start.selectionEnd());
+            if (end.isNull()) break;
+            const int first = start.selectionStart();
+            const int last = end.selectionStart() - start.selectedText().size() + 2;
+            end.removeSelectedText();
+            start.insertText(QStringLiteral("\u00a0\u00a0"));
+            offsets.append({first, last});
+            from = last;
+        }
+        if (offsets.size() != m_recalledParts.size() || !m_document.find(partDelimiter, from).isNull()) {
+            offsets.clear();
+            error = QStringLiteral("ANSWER_PART_RENDER: Some marked phrases could not be displayed. Cancel and check the answer markers in the editor.");
+            m_document.setPlainText(betterflash::model::parseAnswerParts(m_markdown.left(256 * 1024)).markdown);
+        }
+    }
     m_document.setIndentWidth(listIndentWidth);
+    QVariantList targets;
+    for (const auto &[first, last] : offsets) {
+        QTextCursor range(&m_document);
+        range.setPosition(first);
+        range.setPosition(last, QTextCursor::KeepAnchor);
+        m_partRanges.append(range);
+        const QTextBlock block = m_document.findBlock(first);
+        const QRectF bounds = m_document.documentLayout()->blockBoundingRect(block);
+        const int offset = first - block.position();
+        const QTextLine line = block.layout()->lineForTextPosition(offset);
+        if (!line.isValid()) break;
+        const qreal x = std::min(line.cursorToX(offset), line.cursorToX(offset + 1));
+        targets.append(QVariantMap{{"x", bounds.x() + x}, {"y", bounds.y() + line.y() + line.height() * 0.5},
+                                   {"label", range.selectedText().mid(2)}});
+    }
+    if (m_partTargets != targets) {
+        m_partTargets = targets;
+        emit partTargetsChanged();
+    }
     if (!error.isEmpty() && error != m_renderError) {
         m_renderError = error;
         emit renderErrorChanged();
@@ -790,6 +858,17 @@ void MarkdownView::paint(QPainter *painter) {
     if (!m_foreground.isValid()) return;
     QAbstractTextDocumentLayout::PaintContext context;
     context.palette.setColor(QPalette::Text, m_foreground);
+    for (int index = 0; index < m_partRanges.size() && index < m_recalledParts.size(); ++index) {
+        struct QAbstractTextDocumentLayout::Selection part{};
+        part.cursor = m_partRanges.at(index);
+        const bool recalled = m_recalledParts.at(index).toBool();
+        QColor background = m_accent;
+        background.setAlphaF(recalled ? 0.32 : 0.09);
+        part.format.setBackground(background);
+        part.format.setUnderlineStyle(recalled ? QTextCharFormat::SingleUnderline : QTextCharFormat::DotLine);
+        part.format.setUnderlineColor(m_accent);
+        context.selections.append(part);
+    }
     if (m_selectable && m_selection.hasSelection()) {
         struct QAbstractTextDocumentLayout::Selection selection{};
         selection.cursor = m_selection;
@@ -807,7 +886,7 @@ QString MarkdownView::plainText(const QString &markdown) {
     };
     PlainDocument document;
     document.setLayoutEnabled(false);
-    QString text = markdown;
+    QString text = betterflash::model::parseAnswerParts(markdown).markdown;
     static const QRegularExpression images(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
     text.replace(images, QStringLiteral("[Image: \\1]"));
     document.setMarkdown(text, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);
@@ -819,7 +898,7 @@ QString MarkdownView::spokenText(const QString &markdown) {
     protected:
         QVariant loadResource(int, const QUrl &) override { return QImage(); }
     } document;
-    QString source = markdown;
+    QString source = betterflash::model::parseAnswerParts(markdown).markdown;
     static const QRegularExpression images(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
     source.replace(images, QStringLiteral("[Image: \\1]"));
     document.setMarkdown(source, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);

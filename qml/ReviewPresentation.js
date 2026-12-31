@@ -1,10 +1,9 @@
 .pragma library
+.import "CardDifficulty.js" as CardDifficulty
 
 function cardTags(card) {
     const raw = card && (card.tags || card.labels || []);
-    if (Array.isArray(raw))
-        return raw.filter(tag => String(tag).trim().length > 0).map(tag => String(tag).trim());
-    return String(raw || "").split(",").map(tag => tag.trim()).filter(tag => tag.length > 0);
+    return CardDifficulty.ordinaryTags(raw);
 }
 
 function cardGrade(card) {

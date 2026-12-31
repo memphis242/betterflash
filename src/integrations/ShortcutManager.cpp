@@ -31,6 +31,8 @@ QVariantMap ShortcutManager::defaultBindings() {
         {QStringLiteral("libraryPage"), QStringLiteral("Alt+2")},
         {QStringLiteral("historyPage"), QStringLiteral("Alt+3")},
         {QStringLiteral("settingsPage"), QStringLiteral("Alt+4")},
+        {QStringLiteral("editorCorrectness"), QStringLiteral("Ctrl+Shift+J")},
+        {QStringLiteral("editorCompleteness"), QStringLiteral("Ctrl+Shift+H")},
         {QStringLiteral("editorSplit"), QStringLiteral("Ctrl+Return")},
         {QStringLiteral("editorCloze"), QStringLiteral("Ctrl+Shift+C")},
         {QStringLiteral("editorImage"), QStringLiteral("Ctrl+Shift+I")},
@@ -55,7 +57,8 @@ ShortcutManager::ShortcutManager(QObject *parent) : QObject(parent), m_bindings(
     for (auto it = stored.cbegin(); it != stored.cend(); ++it) {
         if (m_bindings.contains(it.key())) m_bindings[it.key()] = it.value();
     }
-    const QStringList addedActions = {QStringLiteral("undo"), QStringLiteral("redo"), QStringLiteral("redoAlternate"), QStringLiteral("editReviewCard")};
+    const QStringList addedActions = {QStringLiteral("undo"), QStringLiteral("redo"), QStringLiteral("redoAlternate"), QStringLiteral("editReviewCard"),
+        QStringLiteral("editorCorrectness"), QStringLiteral("editorCompleteness")};
     for (const QString &action : addedActions) {
         if (stored.contains(action)) continue;
         const QString candidate = m_bindings.value(action).toString();

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtCore
+import "CardDifficulty.js" as CardDifficulty
 
 Item {
     id: comparison
@@ -111,7 +112,8 @@ Item {
             ? [{ key: "name", label: "Name" }, { key: "description", label: "Description" },
                { key: "parentId", label: "Parent deck" }, { key: "tagVocabulary", label: "Deck tags" }]
             : [{ key: "front", label: "Front" }, { key: "back", label: "Back" },
-               { key: "tags", label: "Tags" }, { key: "deckId", label: "Deck" },
+               { key: "tags", label: "Tags" }, { key: "manualDifficulty", label: "Difficulty" },
+               { key: "deckId", label: "Deck" },
                { key: "kind", label: "Card type" }, { key: "pointCount", label: "Points" },
                { key: "narrations", label: "Recordings" }]
     }
@@ -125,6 +127,8 @@ Item {
             const deck = app.decks.find(d => d.id === value)
             return deck ? deck.name + " (" + value.slice(0,8) + ")" : value
         }
+        case "tags": return CardDifficulty.ordinaryTags(value).join(", ")
+        case "manualDifficulty": return CardDifficulty.label(record.tags)
         case "tagVocabulary": return (value || []).join(", ")
         case "narrations": return Object.keys(value || {}).map(k => k + " · " + JSON.stringify(value[k])).join("\n")
         default: return value === undefined || value === null ? "" : String(value)
