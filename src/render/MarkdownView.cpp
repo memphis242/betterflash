@@ -687,7 +687,10 @@ void MarkdownView::rebuild() {
             && (isCodeFrameBlock(block.previous()) || isCodeFrameBlock(block.next()))) {
             format.setTopMargin(0);
             format.setBottomMargin(0);
-            format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+            if (isCodeFrameBlock(block.previous()))
+                format.setLineHeight(m_baseFontSize * 0.55, QTextBlockFormat::FixedHeight);
+            else
+                format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
             cursor.setBlockFormat(format);
             QFont boundaryFont = font;
             boundaryFont.setPixelSize(1);
