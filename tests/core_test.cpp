@@ -118,6 +118,42 @@ QVariantMap response(const QVariantList &events,qint64 cursor,const QVariantList
 class CoreTest final : public QObject {
     Q_OBJECT
 private slots:
+    void answerPartsRespectMarkdown() {
+        const QString examples = QStringLiteral("\\[part:literal] `[part:inline]`\n```cpp\n[part:code]\n```\n[part:link](url)\n");
+        const auto parsed = model::parseAnswerParts(examples + QStringLiteral("[part:**one**] and [part:two]"));
+        QCOMPARE(parsed.count, 2);
+        QCOMPARE(model::parseAnswerParts(QStringLiteral("[part:a][part:b]")).count, 2);
+        QCOMPARE(parsed.markdown, examples + QStringLiteral("**one** and two"));
+        QCOMPARE(model::parseAnswerParts(QStringLiteral("[part: ] [part:unfinished")).count, 0);
+    }
+    void markedPartsOverrideLegacyCounts() {
+        QTemporaryDir directory;
+        AppController app(directory.path());
+        QVERIFY(idle(app));
+        const QString deck = addDeck(app);
+        const QString id = addCard(app, deck, "basic", "Question", "Plain answer");
+        QVERIFY(!id.isEmpty());
+        {
+            struct DatabaseAccess db(app.storagePath());
+            QVERIFY(db.run("UPDATE notes SET point_count=7"));
+        }
+        app.refresh();
+        QVERIFY(idle(app));
+        QCOMPARE(card(app,id).value("pointCount").toInt(), 1);
+        app.startReview(deck);
+        QVERIFY(idle(app));
+        QCOMPARE(app.currentCard().value("pointCount").toInt(), 1);
+        app.stopReview();
+        QVERIFY(idle(app));
+        QVERIFY(app.saveCard(id, deck, "basic", "Question", "[part:one] [part:two]", {}, 7));
+        QVERIFY(idle(app));
+        QCOMPARE(card(app,id).value("pointCount").toInt(), 2);
+        QVERIFY(app.saveCard(id, deck, "basic", "Question", "one two", {}, 7));
+        QVERIFY(idle(app));
+        QCOMPARE(card(app,id).value("pointCount").toInt(), 1);
+        struct DatabaseAccess db(app.storagePath());
+        QCOMPARE(db.count("notes WHERE point_count=1"), 1);
+    }
     void schedulerGradesFractionsLatencyAndBounds();
     void schedulerShortIntervalsAndMatureMisses();
     void learningCanGraduateDespiteLargeReviewCount();
@@ -1296,7 +1332,7 @@ void CoreTest::atomicReplacementIsDurableAndPreservesHistory()
         struct FakeServer server;QVERIFY(apply(app,server.exchange(batch(app))));QVERIFY(apply(peer,server.exchange(batch(peer))));
         const QVariantMap expected=card(app,sourceId);
         const QVariantList proposals{QVariantMap{{"front","What does atomicity mean?"},{"back","A transaction commits its changes together."}},
-            QVariantMap{{"front","How is durable storage maintained?"},{"back","- A committed write survives restart.\n- A backup preserves the collection."},{"pointCount",2}}};
+            QVariantMap{{"front","How is durable storage maintained?"},{"back","- [part:A committed write survives restart.]\n- [part:A backup preserves the collection.]"},{"pointCount",2}}};
         QSignalSpy split(&app,&AppController::atomicSplitApplied);QVERIFY(app.replaceCardWithAtomicCards(expected,proposals));QVERIFY(idle(app));
         QCOMPARE(split.size(),1);QCOMPARE(split.first().at(0).toString(),sourceId);QVERIFY(split.first().at(1).toBool());
         replacementIds=split.first().at(2).toStringList();QCOMPARE(replacementIds.size(),2);QVERIFY(!replacementIds.contains(sourceId));

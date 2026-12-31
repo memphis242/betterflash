@@ -7,6 +7,9 @@ import "ReviewPresentation.js" as ReviewPresentation
 
 Item {
     id: page
+    readonly property bool choosingParts: reviewCardPanel.choosingParts
+    readonly property bool compactGrading: choosingParts && (width < 620 || height < 660)
+    function openPartial() { reviewCardPanel.openPartial() }
     function releasePauseFocus() {
         if (reviewPause.activeFocus) page.forceActiveFocus()
     }
@@ -271,11 +274,13 @@ Item {
                 }
             }
             ReviewProgress {
+                visible: !page.compactGrading
                 Layout.fillWidth: true
                 cards: page.reviewCards
                 reviewedCount: app.reviewedCount
             }
             RowLayout {
+                visible: !page.compactGrading
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 Layout.minimumHeight: 44
@@ -310,7 +315,7 @@ Item {
                 objectName: "reviewQueueBar"
                 Layout.fillWidth: true
                 spacing: 4
-                visible: !page.queueCollapsed
+                visible: !page.queueCollapsed && !page.compactGrading
                 RowLayout {
                     visible: page.conflictedCardCount > 0
                     Layout.fillWidth: true
@@ -770,6 +775,7 @@ Item {
                     anchors.margins: 10
                     spacing: page.ui.width < 600 ? 12 : 20
                     ReviewNavigationBar {
+                        visible: !page.compactGrading
                         objectName: "reviewPreviousCardBar"
                         Layout.preferredWidth: page.ui.width < 600 ? 28 : 38
                         Layout.fillHeight: true
@@ -792,10 +798,10 @@ Item {
                             Layout.minimumHeight: 0
                             onGenerateRequested: page.ui.openGenerateSimilar(app.currentCard.cardId || app.currentCard.id)
                             onStudyHelpRequested: page.ui.openStudyGuidance(app.currentCard.cardId || app.currentCard.id, app.currentCard.variantId)
-                            onPartialRequested: page.ui.openPartial()
                         }
                         Item {
                             objectName: "reviewUtilityFooter"
+                            visible: !page.compactGrading
                             Layout.fillWidth: true
                             Layout.preferredHeight: 48
                             Layout.minimumHeight: 48
@@ -865,6 +871,7 @@ Item {
                         }
                     }
                     ReviewNavigationBar {
+                        visible: !page.compactGrading
                         objectName: "reviewNextCardBar"
                         Layout.preferredWidth: page.ui.width < 600 ? 28 : 38
                         Layout.fillHeight: true
