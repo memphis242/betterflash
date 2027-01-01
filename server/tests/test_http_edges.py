@@ -131,6 +131,19 @@ class HttpEdges(unittest.TestCase):
         self.assertEqual((status, json.loads(body)['error']['code']), (503, 'STORAGE_UNAVAILABLE'))
         self.assertEqual(headers['Retry-After'], '5')
 
+    def test_health_names_the_running_release(self):
+        status, _, body = self.request('GET', '/health')
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'tag': None, 'commit': None}))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'RELEASE'
+            path.write_text('id=x\ncommit=abc\ntag=deploy-1\ncaddy_patched=a=b\n', encoding='utf-8')
+            release = main.read_release(path)
+            path.write_text('commit=abc\ntag=\n', encoding='utf-8')
+            self.assertEqual(dict(main.read_release(path)), {'tag': None, 'commit': 'abc'})
+        with patch.object(main, 'RELEASE', release):
+            _, _, body = self.request('GET', '/health')
+        self.assertEqual(json.loads(body), {'ok': True, 'tag': 'deploy-1', 'commit': 'abc'})
+
     def test_readiness_success_and_invalid_media_size(self):
         status, _, _ = self.request('GET', '/ready')
         self.assertEqual(status, 200)

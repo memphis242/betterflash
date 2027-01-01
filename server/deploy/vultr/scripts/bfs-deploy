@@ -127,12 +127,13 @@ print("; ".join(str(r["conclusion"]) + " " + r["html_url"] for r in runs) or "no
 sys.exit(1)' "$commit" <<<"$answer"
 }
 
-# Build the release, or find the one an earlier run built from this commit.
+# Build the release, or find the one an earlier run built from this commit. A
+# release names its tag, so one built under another tag is built again.
 tarball="" digest="" unpacked="$BUILDS/unpacked"
 build() {
   local built_from found
   built_from=$(cat "$BUILDS/commit" 2>/dev/null) || built_from=""
-  if [[ $built_from == "$commit" ]]; then
+  if [[ $built_from == "$commit $tag" ]]; then
     bfs_log "using the release built from this commit by an earlier run"
   else
     find "$BUILDS" -mindepth 1 -delete
@@ -142,7 +143,7 @@ build() {
     BFS_RUN_LOG=/dev/null BFS_RELEASE_OUT=$BUILDS BFS_BUILD_LIMITED=1 BFS_CADDY_FROM=$BFS_CURRENT \
       "$SOURCE/server/deploy/vultr/scripts/build-release.sh" "$commit" \
       || bfs_die "the release could not be built from $tag (message above). Nothing on this box was switched; the next run tries again."
-    printf '%s\n' "$commit" >"$BUILDS/commit"
+    printf '%s %s\n' "$commit" "$tag" >"$BUILDS/commit"
   fi
   found=("$BUILDS"/bfs-release-*.tar.gz)
   [[ ${#found[@]} == 1 && -f ${found[0]} ]] || { rm -f -- "$BUILDS/commit"; bfs_die "$BUILDS does not hold exactly one release; run this again to rebuild it"; }

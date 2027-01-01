@@ -79,7 +79,8 @@ def ask(method, path, token=None, body=None, collection=None):
     return answer.status, json.loads(data) if data else None
 def expect(what, actual, wanted):
     if actual != wanted: sys.exit(f"{what}: got {actual!r}, expected {wanted!r}")
-expect("health", ask("GET", "/health"), (200, {"ok": True}))
+release = dict(line.rstrip("\n").split("=", 1) for line in open("release/RELEASE"))
+expect("health", ask("GET", "/health"), (200, {"ok": True, "tag": release["tag"] or None, "commit": release["commit"]}))
 expect("no token", ask("GET", "/v1/info")[0], 401)
 expect("wrong token", ask("GET", "/v1/info", "x" * 40)[0], 401)
 status, info = ask("GET", "/v1/info", sys.argv[1])

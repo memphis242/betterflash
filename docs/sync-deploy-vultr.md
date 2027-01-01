@@ -597,7 +597,7 @@ costs nothing.
 **Verify [PC]:** this one check covers DNS, VPN, certificate, Caddy and server:
 
 ```bash
-curl https://flashcards.example.com/health      # {"ok":true}
+curl https://flashcards.example.com/health      # {"ok":true,"tag":"deploy-...","commit":"..."}
 ```
 
 `bfs-deploy` waits for the first certificate, which takes a minute
@@ -751,8 +751,8 @@ git push origin deploy-<name>
 Every day at 10:30 UTC `bfs-deploy.timer` looks for a new deploy tag, and
 builds and installs its commit. To deploy right away, **[BOX]** run
 `bfs-deploy`; `bfs-deploy --check` says what it would do. **Verify:**
-`deploy-... is live`, a green `bfs-deploy` check, and `/health` answers from
-the PC.
+`deploy-... is live`, a green `bfs-deploy` check, and `/health` from the PC
+names the new tag and commit.
 
 What the box requires before it runs anything from the repository:
 
@@ -1162,7 +1162,7 @@ the layers apart:
 ```bash
 netbird status                                     # Connected, or the VPN is the fault
 dig +short flashcards.example.com                  # 100.x.y.z, or DNS is
-curl -sS https://flashcards.example.com/health     # {"ok":true}, or read the error below
+curl -sS https://flashcards.example.com/health     # {"ok":true,...}, or read the error below
 ```
 
 | `curl` or the app says | Meaning | Do |
