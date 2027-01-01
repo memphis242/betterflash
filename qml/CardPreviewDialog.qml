@@ -90,7 +90,7 @@ Dialog {
                 glyph: "more"
                 hint: "Card actions"
                 enabled: !!preview.card.id
-                onClicked: previewCardMenu.open()
+                onClicked: previewCardMenu.toggleFromButton()
                 CardActionsMenu {
                     id: previewCardMenu
                     y: parent.height

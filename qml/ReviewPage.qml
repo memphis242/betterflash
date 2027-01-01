@@ -239,7 +239,7 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     glyph: "more"
                     hint: "Review actions"
-                    onClicked: reviewMenu.open()
+                    onClicked: reviewMenu.toggleFromButton()
                     AppMenu {
                         id: reviewMenu
                         y: parent.height

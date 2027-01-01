@@ -109,7 +109,7 @@ Dialog {
                     visible: dialog.compact
                     glyph: "more"
                     hint: "Study tools"
-                    onClicked: toolsMenu.open()
+                    onClicked: toolsMenu.toggleFromButton()
                     AppMenu {
                         id: toolsMenu
                         y: parent.height

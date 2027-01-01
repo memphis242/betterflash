@@ -153,7 +153,7 @@ Item {
                 glyph: "more"
                 hint: "Selected deck actions"
                 enabled: !!overview.selectedDeck.id && !app.busy
-                onClicked: deckMenu.open()
+                onClicked: deckMenu.toggleFromButton()
                 AppMenu {
                     id: deckMenu
                     y: parent.height

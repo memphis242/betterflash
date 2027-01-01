@@ -4,6 +4,16 @@ import QtQuick.Controls
 Menu {
     id: menu
 
+    function toggleFromButton() {
+        if (visible) {
+            close()
+            return
+        }
+        // Let the parent button handle the entire tap, including release.
+        closePolicy = Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        open()
+    }
+
     popupType: Popup.Item
     margins: 8
     delegate: AppMenuItem {}

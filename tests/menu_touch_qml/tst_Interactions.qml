@@ -7,6 +7,17 @@ Item {
     width: 460
     height: 600
     property int activations: 0
+    ToolButton {
+        id: trigger
+        width: 44
+        height: 44
+        onClicked: actions.toggleFromButton()
+        AppMenu {
+            id: actions
+            y: trigger.height
+            AppMenuItem { text: "Action"; onTriggered: activations++ }
+        }
+    }
     Component {
         id: menuComponent
         AppMenu {
@@ -39,6 +50,26 @@ Item {
             tryCompare(menu, "opened", true)
         }
         function cleanup() { menu.close() }
+        function test_outsideClickDismissesButtonMenu() {
+            menu.close()
+            tryCompare(menu, "visible", false)
+            mouseClick(trigger)
+            tryCompare(actions, "opened", true)
+            mouseClick(parent, 440, 580)
+            tryCompare(actions, "visible", false)
+            compare(activations, 0)
+        }
+        function test_triggerToggles() {
+            menu.close()
+            tryCompare(menu, "visible", false)
+            for (const expected of [true, false, true, false]) {
+                const tap = touchEvent(trigger)
+                tap.press(0, trigger, 20, 20).commit()
+                tap.release(0, trigger, 20, 20).commit()
+                tryCompare(actions, "visible", expected, 500)
+            }
+            compare(activations, 0)
+        }
         function test_dragDoesNotActivate() {
             mousePress(first, 45, first.height / 2)
             mouseMove(first, 180, first.height / 2, 30)

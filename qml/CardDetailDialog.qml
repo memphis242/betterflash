@@ -371,7 +371,7 @@ Dialog {
                         }
                         GlyphButton {
                             glyph: "more"; hint: "Card actions"
-                            onClicked: cardMenu.open()
+                            onClicked: cardMenu.toggleFromButton()
                             CardActionsMenu {
                                 id: cardMenu
                                 objectName: "cardDetailActionsMenu"

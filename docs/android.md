@@ -103,6 +103,7 @@ Review opens on the deck tree. Tap a deck for its details, hold it for actions,
 or tap its plus or minus to change the visible branches. The R marks decks
 with due cards, including subdecks. The arrows jump to the top or bottom.
 Use Back to return from deck details to the tree. Manage root decks in Library.
+Tap a three-dot button again to close its menu without choosing an action.
 
 Tap Defer to move the current card to the end of the queue without grading it.
 Tap Postpone to choose a later date. Hold either control for half a second to
