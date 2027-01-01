@@ -1093,9 +1093,6 @@ private:
         touch("reviewDeckNode_" + m_deckA, 60);
         check(visible("reviewDeckDetails") && !visible("reviewDeckMenu"), "phone_tap_only_opens_details");
         screenshot("phone-deck-details");
-        click("reviewDetailActions");
-        check(visible("reviewDetailMenu"), "phone_details_menu_opens");
-        close("reviewDetailMenu");
         call("navigateBack");
         check(visible("reviewDeckTree") && !visible("reviewDeckDetails"), "phone_back_restores_tree");
     }

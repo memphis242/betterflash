@@ -150,16 +150,12 @@ Item {
                 onClicked: overview.ui.openDeckEditor("", "")
             }
             GlyphButton {
-                id: desktopActions
-                visible: !overview.phone
                 glyph: "more"
                 hint: "Selected deck actions"
                 enabled: !!overview.selectedDeck.id && !app.busy
                 onClicked: deckMenu.open()
                 AppMenu {
                     id: deckMenu
-                    objectName: "reviewDetailMenu"
-                    parent: overview.phone ? details.actionsButton : desktopActions
                     y: parent.height
                     AppMenuItem { glyph: "folder"
                         text: "New child deck"
@@ -265,8 +261,6 @@ Item {
         DeckStudyDetails {
             id: details
             objectName: "reviewDeckDetails"
-            showActions: overview.phone
-            onActionsRequested: deckMenu.open()
             visible: overview.paneOpen
             Layout.row: overview.narrow ? 1 : 0
             Layout.column: overview.narrow ? 0 : 2
