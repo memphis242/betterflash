@@ -378,8 +378,12 @@ private slots:
         SearchController search(&f.app, &f.model, f.directory.path(), nullptr, &f.keys);
         QVERIFY(search.setRemoteConnection(f.server.url(QStringLiteral("/embeddings")), QStringLiteral("mock-embedding")));
         search.setProvider(QStringLiteral("remote"));
+        QVERIFY(!search.semanticEnabled());
         search.setActive(true);
         search.setSearch(f.deckId, Secret);
+        QTRY_VERIFY_WITH_TIMEOUT(!search.busy(), WaitMs);
+        QVERIFY(f.server.bodies.isEmpty());
+        search.setSemanticEnabled(true);
         QTRY_VERIFY_WITH_TIMEOUT(!f.server.bodies.isEmpty() && !search.busy(), WaitMs);
         QVERIFY2(search.error().isEmpty(), qPrintable(search.error()));
         const auto found = [&search](const QString &id) {
