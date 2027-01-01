@@ -5,8 +5,10 @@
 
 #include <QCryptographicHash>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QSettings>
 #include <QUrl>
 #include <QUuid>
@@ -18,6 +20,8 @@
 namespace {
 constexpr int kMaximumEntries = 64;
 constexpr int kRegistryVersion = 1;
+constexpr int kMaximumTransferEntries = 24;
+constexpr qsizetype kMaximumTransferBytes = 256 * 1024;
 
 QString sourceName(const QString &source) {
     return source + QStringLiteral("-api-key");
@@ -30,6 +34,41 @@ QString sourcePageName(const QString &source) {
     if (source == QStringLiteral("web-search")) return QStringLiteral("Web search");
     return QStringLiteral("Search");
 }
+
+QString transferLabel(const QString &source, const QString &origin) {
+    return sourcePageName(source) + QStringLiteral(" (") + origin + QLatin1Char(')');
+}
+
+}
+
+QString ApiKeyRegistry::validateTransferManifest(const QVariantList &manifest) {
+    if (manifest.isEmpty() || manifest.size() > kMaximumTransferEntries)
+        return QStringLiteral("KEY_TRANSFER_MANIFEST: Select between 1 and 24 API keys and retry.");
+    QSet<QString> seen;
+    for (const QVariant &value : manifest) {
+        if (value.metaType().id() != QMetaType::QVariantMap)
+            return QStringLiteral("KEY_TRANSFER_MANIFEST: A credential description is invalid. Restart the transfer.");
+        const QVariantMap row = value.toMap();
+        if (row.size() != 2 || !row.contains(QStringLiteral("source")) || !row.contains(QStringLiteral("origin")))
+            return QStringLiteral("KEY_TRANSFER_MANIFEST: A credential description has unexpected fields. Restart the transfer.");
+        const QVariant sourceValue = row.value(QStringLiteral("source"));
+        const QVariant originValue = row.value(QStringLiteral("origin"));
+        if (sourceValue.metaType().id() != QMetaType::QString || originValue.metaType().id() != QMetaType::QString)
+            return QStringLiteral("KEY_TRANSFER_MANIFEST: A credential source or provider is missing. Restart the transfer.");
+        const QString source = sourceValue.toString();
+        const QString origin = originValue.toString();
+        if (!ApiKeyRegistry::validSource(source) || origin.isEmpty() || origin.size() > 512
+            || ApiKeyRegistry::canonicalOrigin(origin) != origin)
+            return QStringLiteral("KEY_TRANSFER_MANIFEST: A credential source or provider is invalid. Restart the transfer.");
+        const QString pair = source + QLatin1Char('|') + origin;
+        if (seen.contains(pair))
+            return QStringLiteral("KEY_TRANSFER_MANIFEST: A credential is listed more than once. Restart the transfer.");
+        seen.insert(pair);
+    }
+    return {};
+}
+
+namespace {
 
 QString entryId(const QString &source, const QString &origin) {
     const QByteArray digest = QCryptographicHash::hash(origin.toUtf8(), QCryptographicHash::Sha256).toHex();
@@ -55,6 +94,15 @@ QString serviceFor(const QString &source, const QString &origin, const bool lega
     }
     const QByteArray digest = QCryptographicHash::hash((source + QLatin1Char('\n') + origin).toUtf8(), QCryptographicHash::Sha256).toHex();
     return QStringLiteral("api-key-") + QString::fromLatin1(digest.left(32));
+}
+
+QString environmentFor(const QString &source, const QString &origin, const bool legacy) {
+    if (!legacy) return {};
+    if (source == QStringLiteral("speech-recognition")) return QStringLiteral("GROQ_API_KEY");
+    if (source == QStringLiteral("speech-output")) return QStringLiteral("GROQ_TTS_API_KEY");
+    if (source == QStringLiteral("language-model"))
+        return QUrl(origin).host() == QStringLiteral("api.groq.com") ? QStringLiteral("GROQ_API_KEY") : QStringLiteral("BETTERFLASH_LLM_API_KEY");
+    return {};
 }
 
 bool isLoopback(const QString &host) {
@@ -101,6 +149,7 @@ struct ApiKeyRegistry::Private {
         QString origin;
     };
     std::map<QString, std::unique_ptr<Entry>> entries;
+    QHash<QString, SecretStore *> transferProbes;
     QList<ConfiguredEntry> configuredEntries;
     QHash<QString, QString> selections;
     QSettings settings;
@@ -246,11 +295,7 @@ ApiKeyRegistry::Entry *ApiKeyRegistry::ensureEntry(const QString &source, const 
     const bool pinnedLegacy = legacy && d->legacyOrigins.value(source) == canonical && d->migrationError.isEmpty();
     entry->id = id; entry->source = source; entry->origin = canonical; entry->legacy = pinnedLegacy;
     entry->service = serviceFor(source, canonical, pinnedLegacy);
-    entry->environmentVariable = pinnedLegacy && source == QStringLiteral("speech-recognition") ? QStringLiteral("GROQ_API_KEY")
-        : pinnedLegacy && source == QStringLiteral("speech-output") ? QStringLiteral("GROQ_TTS_API_KEY")
-        : pinnedLegacy && source == QStringLiteral("language-model")
-            ? (QUrl(canonical).host() == QStringLiteral("api.groq.com") ? QStringLiteral("GROQ_API_KEY") : QStringLiteral("BETTERFLASH_LLM_API_KEY"))
-            : QString();
+    entry->environmentVariable = environmentFor(source, canonical, pinnedLegacy);
     entry->store = new SecretStore(entry->service, entry->environmentVariable, this);
     Entry *const result = entry.get();
     d->entries.emplace(id, std::move(entry));
@@ -394,6 +439,195 @@ QVariantList ApiKeyRegistry::keyChoices() const {
         choices.append(choice);
     }
     return choices;
+}
+
+QVariantList ApiKeyRegistry::transferableKeys() const {
+    QVariantList result;
+    for (const auto &entry : d->entries) {
+        const Entry *const item = entry.second.get();
+        if (item->store->storageState() != QStringLiteral("saved") || !item->store->hasKey()) continue;
+        result.append(QVariantMap{{QStringLiteral("id"), item->id},
+            {QStringLiteral("source"), item->source}, {QStringLiteral("origin"), item->origin},
+            {QStringLiteral("label"), transferLabel(item->source, item->origin)}});
+    }
+    return result;
+}
+
+QByteArray ApiKeyRegistry::exportKeys(const QStringList &ids, QString *const error) const {
+    Q_ASSERT(error);
+    error->clear();
+    if (ids.isEmpty() || ids.size() > kMaximumTransferEntries) {
+        *error = QStringLiteral("KEY_TRANSFER_SELECTION: Select between 1 and 24 saved API keys.");
+        return {};
+    }
+    QSet<QString> seen;
+    QJsonArray result;
+    for (const QString &id : ids) {
+        const Entry *const item = entry(id);
+        if (!item || seen.contains(id) || item->store->storageState() != QStringLiteral("saved")
+            || !item->store->hasKey()) {
+            *error = QStringLiteral("KEY_TRANSFER_SELECTION: A selected API key is unavailable, unsaved, or duplicated. Refresh the list and retry.");
+            return {};
+        }
+        seen.insert(id);
+        result.append(QJsonObject{{QStringLiteral("source"), item->source},
+            {QStringLiteral("origin"), item->origin}, {QStringLiteral("key"), item->store->key()}});
+    }
+    const QByteArray encoded = QJsonDocument(result).toJson(QJsonDocument::Compact);
+    if (encoded.size() > kMaximumTransferBytes) {
+        *error = QStringLiteral("KEY_TRANSFER_SIZE: The selected credentials exceed the transfer limit. Select fewer keys.");
+        return {};
+    }
+    return encoded;
+}
+
+QString ApiKeyRegistry::checkImport(const QVariantList &expected) {
+    const QString invalid = validateTransferManifest(expected);
+    if (!invalid.isEmpty()) return invalid;
+    if (!d->originMapResolved)
+        return QStringLiteral("KEY_LOADING: API-key storage is still initializing. Wait and retry.");
+    if (!d->migrationError.isEmpty())
+        return QStringLiteral("KEY_TRANSFER_STORAGE: Existing API-key storage could not be verified. Resolve the key storage error and retry.");
+    QSet<QString> requiredIds;
+    qsizetype requiredNewEntries = 0;
+    for (const QVariant &value : expected) {
+        const QVariantMap row = value.toMap();
+        const QString id = entryId(row.value(QStringLiteral("source")).toString(), row.value(QStringLiteral("origin")).toString());
+        requiredIds.insert(id);
+        if (!entry(id)) ++requiredNewEntries;
+    }
+    for (auto it = d->transferProbes.begin(); it != d->transferProbes.end();) {
+        if (!requiredIds.contains(it.key()) || entry(it.key())) {
+            it.value()->deleteLater();
+            it = d->transferProbes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (static_cast<qsizetype>(d->entries.size()) + requiredNewEntries > kMaximumEntries)
+        return QStringLiteral("KEY_TRANSFER_REGISTRY: The selected credentials exceed the key registry limit. Select fewer keys and retry.");
+    bool loading = false;
+    for (const QVariant &value : expected) {
+        const QVariantMap row = value.toMap();
+        const QString source = row.value(QStringLiteral("source")).toString();
+        const QString origin = row.value(QStringLiteral("origin")).toString();
+        const QString id = entryId(source, origin);
+        const Entry *const item = entry(id);
+        SecretStore *store = item ? item->store : d->transferProbes.value(id);
+        if (!store) {
+            const bool legacy = d->legacyOrigins.value(source) == origin;
+            store = new SecretStore(serviceFor(source, origin, legacy), environmentFor(source, origin, legacy), this);
+            d->transferProbes.insert(id, store);
+            connect(store, &SecretStore::changed, this, &ApiKeyRegistry::changed);
+        }
+        const QString state = store->storageState();
+        if (state == QStringLiteral("loading")) { loading = true; continue; }
+        if (state != QStringLiteral("missing") && state != QStringLiteral("removed")) {
+            if (store->hasKey())
+                return QStringLiteral("KEY_TRANSFER_CONFLICT: %1 already has a key on this device. Remove it from this transfer or clear the existing key first.").arg(transferLabel(source, origin));
+            return QStringLiteral("KEY_TRANSFER_STORAGE: Cannot verify %1 (%2). Check key storage and retry.").arg(transferLabel(source, origin), store->status());
+        }
+    }
+    return loading ? QStringLiteral("KEY_LOADING: Checking existing API-key storage. Wait and retry.") : QString();
+}
+
+void ApiKeyRegistry::cancelImport() {
+    for (SecretStore *const store : std::as_const(d->transferProbes)) store->deleteLater();
+    d->transferProbes.clear();
+}
+
+QStringList ApiKeyRegistry::importKeys(const QByteArray &payload, const QVariantList &expected, QString *const error) {
+    Q_ASSERT(error);
+    error->clear();
+    QStringList completed;
+    *error = checkImport(expected);
+    if (!error->isEmpty()) return completed;
+    if (payload.isEmpty() || payload.size() > kMaximumTransferBytes) {
+        *error = QStringLiteral("KEY_TRANSFER_PAYLOAD: The credential data has an invalid size. Restart the transfer.");
+        return completed;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isArray()
+        || document.array().size() != expected.size()) {
+        *error = QStringLiteral("KEY_TRANSFER_PAYLOAD: The credential data does not match the approved list. Restart the transfer.");
+        return completed;
+    }
+    const QJsonArray records = document.array();
+    for (qsizetype index = 0; index < records.size(); ++index) {
+        if (!records.at(index).isObject()) {
+            *error = QStringLiteral("KEY_TRANSFER_PAYLOAD: A credential record is invalid. Restart the transfer.");
+            return completed;
+        }
+        const QJsonObject record = records.at(index).toObject();
+        const QVariantMap approved = expected.at(index).toMap();
+        const QJsonValue source = record.value(QStringLiteral("source"));
+        const QJsonValue origin = record.value(QStringLiteral("origin"));
+        const QJsonValue secret = record.value(QStringLiteral("key"));
+        const QString key = secret.toString();
+        if (record.size() != 3 || !source.isString() || !origin.isString() || !secret.isString()
+            || source.toString() != approved.value(QStringLiteral("source")).toString()
+            || origin.toString() != approved.value(QStringLiteral("origin")).toString()
+            || key.isEmpty() || key != key.trimmed() || key.size() > 4096
+            || key.contains(QLatin1Char('\n')) || key.contains(QLatin1Char('\r'))) {
+            *error = QStringLiteral("KEY_TRANSFER_PAYLOAD: A credential does not match the approved list or is invalid. Restart the transfer.");
+            return completed;
+        }
+    }
+    for (const QJsonValue &value : records) {
+        const QJsonObject record = value.toObject();
+        const QString source = record.value(QStringLiteral("source")).toString();
+        const QString origin = record.value(QStringLiteral("origin")).toString();
+        const QString id = entryId(source, origin);
+        Entry *item = entry(id);
+        const bool added = !item;
+        if (added) {
+            SecretStore *const store = d->transferProbes.take(id);
+            if (!store || d->entries.size() >= kMaximumEntries) {
+                if (store) store->deleteLater();
+                *error = QStringLiteral("KEY_TRANSFER_REGISTRY: The prepared entry for %1 is unavailable. Retry the transfer.").arg(transferLabel(source, origin));
+                return completed;
+            }
+            auto newEntry = std::make_unique<Entry>();
+            const bool legacy = d->legacyOrigins.value(source) == origin;
+            newEntry->id = id;
+            newEntry->source = source;
+            newEntry->origin = origin;
+            newEntry->legacy = legacy;
+            newEntry->service = serviceFor(source, origin, legacy);
+            newEntry->environmentVariable = environmentFor(source, origin, legacy);
+            newEntry->store = store;
+            item = newEntry.get();
+            d->entries.emplace(id, std::move(newEntry));
+        }
+        Q_ASSERT(item && item->store);
+        const auto removeAdded = [this, added, id, item, error] {
+            if (!added) return;
+            SecretStore *const store = item->store;
+            d->entries.erase(id);
+            store->deleteLater();
+            QString cleanupError;
+            if (!persist(&cleanupError))
+                *error += QStringLiteral(" Registry cleanup also failed: ") + cleanupError;
+        };
+        const QString currentState = item->store->storageState();
+        if (item->store->hasKey() || (currentState != QStringLiteral("missing") && currentState != QStringLiteral("removed"))) {
+            *error = QStringLiteral("KEY_TRANSFER_CONFLICT: %1 changed during the transfer. Review its existing key and retry.").arg(transferLabel(source, origin));
+            removeAdded();
+            return completed;
+        }
+        if (added && !persist(error)) { removeAdded(); return completed; }
+        if (!rotateCredentialScope(item->id, error)) { removeAdded(); return completed; }
+        if (!item->store->setKeyPersistently(record.value(QStringLiteral("key")).toString())) {
+            *error = QStringLiteral("KEY_TRANSFER_WRITE: Could not save %1 securely (%2). Earlier listed keys were saved. Check key storage and retry.")
+                .arg(transferLabel(source, origin), item->store->status());
+            removeAdded();
+            return completed;
+        }
+        completed.append(transferLabel(source, origin));
+    }
+    cancelImport();
+    return completed;
 }
 
 void ApiKeyRegistry::migrateLegacy() {

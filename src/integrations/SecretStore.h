@@ -16,6 +16,7 @@ public:
     QString status() const { return m_status; }
     QString storageState() const { return m_storageState; }
     void setKey(const QString &key);
+    bool setKeyPersistently(const QString &key);
     void clear();
     bool finishPending(int timeoutMs = 10000);
 signals:

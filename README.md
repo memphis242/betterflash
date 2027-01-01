@@ -51,7 +51,7 @@ Install the desktop prerequisites:
 
 ```sh
 sudo dnf install cmake ninja-build gcc-c++ python3 \
-  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel \
+  openssl-devel qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel \
   qt6-qtmultimedia-devel qt6-qtspeech-devel
 ```
 

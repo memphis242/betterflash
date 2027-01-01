@@ -52,6 +52,8 @@ local paths.
 
 ## Cloud models on Android
 
+To copy saved Linux credentials, see [Transfer saved keys over USB](api-keys.md#transfer-saved-keys-from-linux-to-android).
+
 In Settings, choose **Language model** to configure Groq, Google Gemini,
 OpenAI, Anthropic Messages or a compatible custom service. New Android
 profiles start on Groq. Choose **Enter key**, save it and check storage

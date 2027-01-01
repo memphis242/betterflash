@@ -19,7 +19,7 @@ repositories on 2026-12-26.
 | Build Tools | 36.0.0 | |
 | Platform Tools | Current | Provides `adb` |
 | NDK | r27c, `27.2.12479018` | The preflight accepts only this version |
-| OpenSSL 3 | arm64 `libcrypto_3.so` and `libssl_3.so` | Needed for HTTPS; not bundled with Qt |
+| OpenSSL 3 | arm64 `libcrypto_3.so`, `libssl_3.so` and matching `include/openssl` headers | Needed for HTTPS and USB key transfer; not bundled with Qt |
 
 Android Studio, Qt Creator, an emulator and SDK platform 37 are optional.
 

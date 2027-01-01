@@ -11,6 +11,7 @@
 #include "integrations/WebSearch.h"
 #include "integrations/CardGenerator.h"
 #include "integrations/ApiKeyRegistry.h"
+#include "integrations/ApiKeyTransfer.h"
 #include "integrations/RemoteModelCatalog.h"
 #include "integrations/ShortcutManager.h"
 #include "integrations/Summarizer.h"
@@ -85,6 +86,7 @@ int main(int argc, char **argv) {
     application.setWindowIcon(applicationIcon);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
+    qmlRegisterUncreatableType<ApiKeyTransfer>("BetterFlash.Native", 1, 0, "KeyTransfer", "Use the application transfer controller");
     qmlRegisterType<PitStopDismissKeys>("BetterFlash.Native", 1, 0, "PitStopDismissKeys");
     qmlRegisterType<RemoteModelCatalog>("BetterFlash.Native", 1, 0, "RemoteModelCatalog");
     qmlRegisterSingletonType<LocalFilePaths>("BetterFlash.Native", 1, 0, "LocalFilePaths",
@@ -232,6 +234,7 @@ int main(int argc, char **argv) {
     MediaStore media(dataDirectory);
     ShortcutManager shortcuts;
     ApiKeyRegistry apiKeys;
+    ApiKeyTransfer keyTransfer(&apiKeys);
     Summarizer ai(&app, nullptr, &apiKeys, dataDirectory);
     SearchController librarySearch(&app, &ai, dataDirectory, nullptr, &apiKeys);
     Atomicizer atomic(&app, &ai);
@@ -318,6 +321,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("textFocusDismissal"), &textFocusDismissal);
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &app);
     engine.rootContext()->setContextProperty(QStringLiteral("actionHistory"), &actionHistory);
+    engine.rootContext()->setContextProperty(QStringLiteral("keyTransfer"), &keyTransfer);
     engine.rootContext()->setContextProperty(QStringLiteral("voice"), &voice);
     engine.rootContext()->setContextProperty(QStringLiteral("narration"), &narration);
     engine.rootContext()->setContextProperty(QStringLiteral("ai"), &ai);

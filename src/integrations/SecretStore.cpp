@@ -225,6 +225,48 @@ void SecretStore::setKey(const QString &key) {
     });
 #endif
 }
+
+bool SecretStore::setKeyPersistently(const QString &key) {
+    if (m_environment || m_storageState == QStringLiteral("loading") || m_running || !m_operations.isEmpty()) {
+        m_status = QStringLiteral("KEYSTORE_STATE: The key store is not ready to save this credential. Wait and retry.");
+        emit changed();
+        return false;
+    }
+    const QString cleaned = key.trimmed();
+    if (cleaned.isEmpty() || cleaned != key || cleaned.size() > 4096
+        || cleaned.contains(QLatin1Char('\n')) || cleaned.contains(QLatin1Char('\r'))) {
+        m_status = QStringLiteral("KEY_INVALID: Enter a single API key without line breaks.");
+        emit changed();
+        return false;
+    }
+#ifdef Q_OS_ANDROID
+    const QString result = androidSecret("save", m_service, cleaned);
+    if (result != QStringLiteral("ok")) {
+        m_status = QStringLiteral("KEYSTORE_WRITE: Cannot save this credential (%1). Check device security settings and retry.").arg(result);
+        emit changed();
+        return false;
+    }
+    ++m_revision;
+    m_key = cleaned;
+    m_status = QStringLiteral("Stored securely on this device.");
+    m_storageState = QStringLiteral("saved");
+    emit changed();
+    return true;
+#else
+    const QString previousKey = m_key;
+    const QString previousState = m_storageState;
+    setKey(cleaned);
+    const bool completed = finishPending();
+    if (completed && m_storageState == QStringLiteral("saved")) return true;
+    const QString failure = m_status;
+    m_key = previousKey;
+    m_storageState = previousState;
+    m_status = failure;
+    emit changed();
+    return false;
+#endif
+}
+
 void SecretStore::clear() {
     if (m_environment) {
         m_status = QStringLiteral("The environment key is read-only. Unset its environment variable and restart to remove it.");

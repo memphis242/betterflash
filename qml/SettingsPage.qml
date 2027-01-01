@@ -7,8 +7,9 @@ Item {
     id: settingsPage
     readonly property bool compact: width < 650
     required property var ui
-    readonly property bool modalDialogOpen: voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
+    readonly property bool modalDialogOpen: transferDialog.visible || voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
         || syncKeyStatus.dialogOpen || searchSettings.dialogOpen || webSearchSettings.dialogOpen || syncNoticeDialog.visible || conflictDialog.visible || typographyComparison.visible
+    ApiKeyTransferDialog { id: transferDialog }
     SyncConflictDialog { id: conflictDialog; ui: settingsPage.ui }
     TypographyComparisonDialog { id: typographyComparison; ui: settingsPage.ui }
     component SettingsButton: AppButton { font.pixelSize: 16 }
@@ -440,6 +441,13 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         spacing: 18
+                        SettingsButton {
+                            objectName: "openUsbKeyTransfer"
+                            visible: Qt.platform.os === "linux" || Qt.platform.os === "android"
+                            text: keyTransfer.receiver ? "Receive API keys over USB" : "Transfer API keys to Android"
+                            Layout.maximumWidth: parent.width
+                            onClicked: transferDialog.open()
+                        }
                         ModelCacheNotice { service: ai; Layout.fillWidth: true }
                         ModelSettingsSection {
                             id: aiModelSection

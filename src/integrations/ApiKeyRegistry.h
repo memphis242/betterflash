@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
+#include <QStringList>
 #include <QVariantList>
 
 #include <memory>
@@ -21,9 +23,17 @@ public:
 
     static QString canonicalOrigin(const QString &endpoint);
     static bool validSource(const QString &source);
+    static QString validateTransferManifest(const QVariantList &manifest);
     bool canSelectKey(const QString &id, const QString &endpoint) const;
     QString error() const;
     QString credentialScope(const QString &id) const;
+
+    // Native transfer interfaces. Secret values never become QML properties.
+    QVariantList transferableKeys() const;
+    QByteArray exportKeys(const QStringList &ids, QString *error) const;
+    QString checkImport(const QVariantList &expected);
+    QStringList importKeys(const QByteArray &payload, const QVariantList &expected, QString *error);
+    void cancelImport();
 
 signals:
     void changed();

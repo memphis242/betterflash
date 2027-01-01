@@ -152,11 +152,23 @@ public:
     bool run()
     {
         const QString selectedCase=qEnvironmentVariable("BETTERFLASH_GUI_CASE");
-        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("phone")||selectedCase==QStringLiteral("partial")||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
+        if (!check(selectedCase.isEmpty()||selectedCase==QStringLiteral("usb")||selectedCase==QStringLiteral("phone")||selectedCase==QStringLiteral("partial")||selectedCase==QStringLiteral("sync")||selectedCase==QStringLiteral("due-search")||selectedCase==QStringLiteral("generation")||selectedCase==QStringLiteral("library")||selectedCase==QStringLiteral("startup")||selectedCase==QStringLiteral("recovery")||selectedCase==QStringLiteral("local-only"),"gui_case_supported",
                    QStringLiteral("BETTERFLASH_GUI_CASE=%1; use an empty value for the complete sweep or due-search for the focused case.").arg(selectedCase))) return finish();
         if (!check(m_window != nullptr, "window_created")) return finish();
         assert(m_window);
         if (!check(waitUntil([this] { return !m_app.busy(); }), "collection_ready")) return finish();
+        if (selectedCase == QStringLiteral("usb")) {
+            resize(1100, 760);
+            m_window->setProperty("page", 3);
+            require("settingsPage")->setProperty("section", 3);
+            QTest::qWait(250);
+            click("openUsbKeyTransfer");
+            check(visible("usbKeyDialog"), "usb_transfer_opens");
+            screenshot("usb-key-transfer");
+            key(Qt::Key_Escape);
+            check(waitUntil([this] { return !visible("usbKeyDialog"); }), "usb_transfer_cancelled");
+            return finish();
+        }
         if (selectedCase == QStringLiteral("partial")) {
             resize(1200, 820);
             m_window->requestActivate();

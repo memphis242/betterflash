@@ -3,7 +3,7 @@
 On Android, choose **Enter key** or **Replace key** to open a masked
 editor. Save or cancel before switching providers. **Reuse key** lists
 compatible sources for the same origin. Android Keystore protects stored
-credentials on this device. Enter credentials separately on each device.
+credentials on this device. Enter credentials on each device or transfer saved keys over USB.
 
 On desktop, each remote model configuration has one masked API-key field. Click it or
 choose **Reuse saved key** above it to select a key entered on another model
@@ -11,6 +11,36 @@ settings page. Continue typing to enter a new key for the current feature.
 Typing does not replace the active key until **Save key** is pressed.
 Selecting an existing key changes the reference used by that connection;
 it does not copy the secret into another keyring entry.
+
+## Transfer saved keys from Linux to Android
+
+Use a trusted computer and USB cable. Enable USB debugging on the phone,
+authorize the computer, and connect just one Android device over USB. Install
+Android SDK Platform-Tools and start its local server with `adb start-server`.
+BetterFlash uses the server on 127.0.0.1 port 5037 and selects the USB transport.
+
+1. On Android open **Settings > Language model > Receive API keys over USB**.
+   Keep BetterFlash in the foreground. The receiver expires after two minutes.
+2. On Linux open **Settings > Language model > Transfer API keys to Android**.
+   Choose up to 24 saved entries and press **Connect**. To check the connection
+   without sending any credentials, choose **Test USB** instead.
+3. Compare all four groups of the verification code on both screens. Cancel
+   if they differ. Confirm **Codes match** on the computer, then review the
+   feature names and provider addresses on the phone and approve saving.
+4. Wait for confirmation. Select the intended provider and model on the phone.
+   Use **Reuse key** for another feature on the same origin. **Test model** can
+   incur charges. Enable semantic matching separately after testing search.
+
+Each connection uses TLS 1.3 with an ephemeral certificate. Comparing the
+session codes authenticates the connection. The transfer creates no plaintext
+export file. It skips environment and session credentials and excludes sync
+tokens. It does not copy model or endpoint settings, key reuse selections,
+or the collection. The phone saves accepted keys in its Keystore-protected
+storage. Existing keys block the request before credentials are sent.
+If storage fails partway through, check the phone's list of saved keys.
+Retry with only the missing entries. If delivery is uncertain, check the
+phone before retrying. Close the receiver and turn off USB debugging when
+you finish if you no longer need it.
 
 Key names come from the page where they were entered:
 
