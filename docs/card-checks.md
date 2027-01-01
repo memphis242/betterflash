@@ -121,7 +121,7 @@ rate-limit, and unrelated request errors do not enter tool correction. If a
 remote web-enabled check returns a report that is not
 valid JSON, the app may make one additional model request to format that report
 using the existing evidence; it cannot start another search. These additional
-requests can incur model usage charges. Ask AI similarly permits up to six
+requests can incur model usage charges. Ask similarly permits up to six
 retrievals, two tool corrections, and a final answer. At the search or retrieval
 limit, OpenAI-compatible requests omit tool definitions and explicitly request
 the final answer using the existing evidence. Anthropic retains its native tool

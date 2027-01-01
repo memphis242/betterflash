@@ -34,7 +34,7 @@ The error presentation pass covers speech recognition tests and runtime errors,
 speech output, transcript correction, language model tests and summaries, model
 catalog discovery, local model downloads, embedding tests and searches, Tavily
 connection tests and tool calls, sync, card generation/refinement, atomicization,
-correctness/completeness checks, Ask AI, study guidance, checkpoint summaries,
+correctness/completeness checks, Ask, study guidance, checkpoint summaries,
 and tag generation. These share the presentation component; service-specific
 controllers retain their own bounded evidence and operation lifetime guards.
 

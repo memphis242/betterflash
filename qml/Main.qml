@@ -1120,7 +1120,10 @@ ApplicationWindow {
         function onChanged() { Qt.callLater(window.reportLoggingError) }
     }
     function historyActionAllowed(action) {
-        if (typing || historyBlockingModalOpen || detailDialog.actionMenuOpen || app.busy || actionHistory.busy)
+        return !detailDialog.actionMenuOpen && historyActionAvailable(action)
+    }
+    function historyActionAvailable(action) {
+        if (typing || historyBlockingModalOpen || app.busy || actionHistory.busy)
             return false
         return action === "undo" ? actionHistory.canUndo : actionHistory.canRedo
     }

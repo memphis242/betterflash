@@ -5,6 +5,7 @@ AppMenu {
     id: menu
     required property var ui
     property string cardId: ""
+    property Dialog detailView: null
     signal beforeAction()
 
     readonly property var card: ui.cardById(cardId)
@@ -17,6 +18,8 @@ AppMenu {
 
     AppMenuItem { glyph: "cards"
         text: "View card"
+        visible: !menu.detailView
+        height: visible ? implicitHeight : 0
         enabled: menu.cardAvailable
         onTriggered: {
             menu.beforeAction()
@@ -26,17 +29,22 @@ AppMenu {
     }
     AppMenuItem { glyph: "edit"
         text: "Edit card"
-        enabled: menu.cardAvailable
+        enabled: menu.cardAvailable && !app.busy
         onTriggered: {
+            if (menu.detailView) {
+                menu.close()
+                Qt.callLater(menu.detailView.requestEdit)
+                return
+            }
             menu.beforeAction()
             menu.ui.openCardEditor(menu.cardId)
         }
     }
     AppMenuItem { glyph: "mic"
         text: "Record narration"
-        enabled: menu.cardAvailable
+        enabled: menu.cardReadable
         onTriggered: {
-            menu.beforeAction()
+            if (!menu.detailView) menu.beforeAction()
             menu.ui.openCardNarration(menu.cardId)
         }
     }
@@ -70,11 +78,18 @@ AppMenu {
         }
     }
     AppMenuItem { glyph: "robot"
-        text: "Ask AI"
+        text: "Ask"
         enabled: menu.cardReadable
         ToolTip.visible: hovered
         ToolTip.text: "Open chats about this card with read-only information retrieval tools."
-        onTriggered: menu.ui.openCardChat(menu.cardId)
+        onTriggered: menu.detailView ? menu.detailView.showChat() : menu.ui.openCardChat(menu.cardId)
+    }
+    AppMenuItem { glyph: "book"
+        text: "Recall and study help"
+        visible: !!menu.detailView
+        height: visible ? implicitHeight : 0
+        enabled: menu.cardAvailable
+        onTriggered: menu.ui.openStudyGuidance(menu.cardId, "")
     }
     AppMenuItem { glyph: "check"
         objectName: "menuCheckCorrectness"

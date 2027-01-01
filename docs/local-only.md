@@ -21,7 +21,7 @@ whether it comes from the record or from a deck above it.
 | Groq speech recognition | The microphone is not captured while a marked card is reviewed. |
 | Remote voices | The text is not sent. Saved recordings and on-device voices still play. |
 
-Ask AI cannot retrieve marked cards through its tools when the model is remote.
+Ask cannot retrieve marked cards through its tools when the model is remote.
 A chat that already cites a card which is now marked cannot continue with a
 remote model; start a new chat or select the local provider. Similar and atomic
 cards made from a marked card carry the mark, including unsaved drafts.

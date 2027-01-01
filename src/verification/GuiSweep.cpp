@@ -1357,10 +1357,15 @@ private:
         call("setDeck",{m_deckA});
         call("pickCard",{m_longCard});
         check(visible("libraryCardList"),"phone_library_cards_available_"+theme);
+        check(require("libraryCardList")->property("count").toInt() == m_engine.newQObject(require("libraryPage")).property("visibleCards").toVariant().toList().size(),
+              "phone_library_scroll_reaches_all_cards_" + theme);
         wheel("libraryCardList",theme+"_phone_library"); screenshot(theme+"-phone-library");
         call("openSelectedDetail"); check(visible("cardDetailDialog"),"phone_card_detail_opens_"+theme);
-        close("cardDetailDialog");
-        key(Qt::Key_E,Qt::ControlModifier);
+        screenshot(theme + "-phone-card-detail");
+        click("detailNarrate");
+        check(visible("cardNarrationDialog"), "phone_detail_narration_" + theme);
+        close("cardNarrationDialog");
+        click("detailEdit");
         check(visible("cardDialog"), "phone_editor_modal_" + theme);
         const qreal modalWidth = require("cardDialog")->property("width").toDouble();
         const qreal modalHeight = require("cardDialog")->property("height").toDouble();

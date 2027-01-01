@@ -31,7 +31,8 @@ Item {
     property bool leftOpen: librarySettings.leftOpen
     property bool rightOpen: librarySettings.rightOpen
     readonly property bool compactLayout: ui.compactLayout
-    readonly property bool touchNavigation: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    readonly property bool touchNavigation: Theme.phonePlatform
+    readonly property bool continuousCards: compactLayout || touchNavigation
     property bool phoneCardsOpen: false
     readonly property bool previewSupported: !compactLayout && !touchNavigation
     readonly property bool cardsVisible: compactLayout ? phoneCardsOpen : rightOpen
@@ -416,6 +417,10 @@ Item {
     function paginateCards() {
         const pages = []
         const cards = visibleCards
+        if (continuousCards) {
+            pages.push({ start: 0, end: cards.length })
+            return pages
+        }
         const available = Math.max(82, Math.floor(cardWorkspace.height))
         let start = 0
         while (start < cards.length) {
@@ -461,7 +466,12 @@ Item {
     }
     function syncCurrentCard() {
         cardList.currentIndex = pageCards.findIndex(card => card.id === ui.selectedCardId)
-        cardList.contentY = 0
+        if (continuousCards) {
+            if (cardList.currentIndex >= 0)
+                cardList.positionViewAtIndex(cardList.currentIndex, ListView.Contain)
+        } else {
+            cardList.contentY = 0
+        }
     }
     function changePage(next) {
         pageIndex = Math.max(0, Math.min(next, cardPages.length - 1))
@@ -571,9 +581,12 @@ Item {
         ui.openSelectedDetail()
     }
     function restoreScroll(value) {
-        const page = pageForCard(ui.selectedCardId)
-        if (page >= 0) changePage(page)
-        else syncCurrentCard()
+        const page = continuousCards ? -1 : pageForCard(ui.selectedCardId)
+        if (page >= 0) {
+            changePage(page)
+        } else {
+            syncCurrentCard()
+        }
     }
     function focusCards() {
         if (!cardsVisible)
@@ -1208,7 +1221,8 @@ Item {
                     spacing: 8
                     Row {
                         objectName: "libraryCardPagination"
-                        height: 40
+                        visible: !library.continuousCards
+                        height: visible ? 40 : 0
                         spacing: 8
                         rightPadding: 16
                         GlyphButton {

@@ -14,6 +14,7 @@ Dialog {
     property bool chatTab: false
     property bool chatResumePending: false
     property string chatPausedVariant: ""
+    readonly property bool compactActions: Theme.phonePlatform || ui.compactLayout
     readonly property bool compactChat: chatOpen && availableWidth < 900
     readonly property real cardPaneWidth: cardContents.width
     Settings {
@@ -146,11 +147,11 @@ Dialog {
     function requestEdit() {
         if (!card.id || app.busy || actionMenuOpen || chatConfirmationOpen) return
         if (chatOpen && cardChat.busy) {
-            ui.showError("CARD_CHAT_BUSY", "A chat request is running. Wait for it or cancel it in Ask AI before editing this card.", "Card: " + cardId)
+            ui.showError("CARD_CHAT_BUSY", "A chat request is running. Wait for it or cancel it in Ask before editing this card.", "Card: " + cardId)
             return
         }
         if (chatOpen && cardChat.dirty) {
-            ui.showError("CARD_CHAT_UNSAVED", "The chat has an unsaved reply. Retry saving it or explicitly discard it in Ask AI before editing this card.", "Card: " + cardId)
+            ui.showError("CARD_CHAT_UNSAVED", "The chat has an unsaved reply. Retry saving it or explicitly discard it in Ask before editing this card.", "Card: " + cardId)
             return
         }
         const id = cardId
@@ -277,7 +278,7 @@ Dialog {
             currentIndex: detail.chatTab ? 1 : 0
             onCurrentIndexChanged: detail.chatTab = currentIndex === 1
             AppTabButton { text: "Card" }
-            AppTabButton { text: "Ask AI" }
+            AppTabButton { text: "Ask" }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -292,7 +293,7 @@ Dialog {
                 spacing: 14
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: detail.cardPaneWidth < 900 ? 2 : 3
+                    columns: !detail.compactActions && detail.cardPaneWidth < 900 ? 2 : 3
                     columnSpacing: 12
                     rowSpacing: 12
                     ColumnLayout {
@@ -314,15 +315,16 @@ Dialog {
                         }
                     }
                     Flow {
-                        Layout.fillWidth: true
+                        Layout.fillWidth: !detail.compactActions
                         Layout.minimumWidth: 0
-                        Layout.preferredWidth: 650
-                        Layout.row: detail.cardPaneWidth < 900 ? 1 : 0
-                        Layout.column: detail.cardPaneWidth < 900 ? 0 : 1
-                        Layout.columnSpan: detail.cardPaneWidth < 900 ? 2 : 1
+                        Layout.preferredWidth: detail.compactActions ? (detail.narrationWarnings.hasStale ? 150 : 122) : 650
+                        Layout.row: !detail.compactActions && detail.cardPaneWidth < 900 ? 1 : 0
+                        Layout.column: !detail.compactActions && detail.cardPaneWidth < 900 ? 0 : 1
+                        Layout.columnSpan: !detail.compactActions && detail.cardPaneWidth < 900 ? 2 : 1
                         Layout.alignment: Qt.AlignRight
-                        spacing: 12
+                        spacing: detail.compactActions ? 4 : 12
                         AppButton {
+                            visible: !detail.compactActions
                             text: detail.cardPaneWidth < 500 ? "Edit" : "Edit card"
                             glyph: "edit"
                             primary: true
@@ -331,13 +333,15 @@ Dialog {
                             onClicked: detail.requestEdit()
                         }
                         AppButton {
-                            text: "Ask AI"
+                            visible: !detail.compactActions
+                            text: "Ask"
                             glyph: "robot"
                             hint: detail.chatOpen ? "Hide this card's chat pane" : "Open separate chats with this card as context. Only information retrieval tools are available."
                             enabled: !(detail.card.loadError && detail.card.loadError.code)
                             onClicked: detail.chatOpen ? detail.hideChat() : detail.showChat()
                         }
                         AppButton {
+                            visible: !detail.compactActions
                             text: detail.cardPaneWidth < 700 ? "Recall & help" : "Recall & study help"
                             glyph: "book"
                             hint: "See this card's recall evidence, recall strength and suggested study steps. Ask the language model for help only if you choose."
@@ -345,13 +349,15 @@ Dialog {
                             onClicked: detail.ui.openStudyGuidance(detail.cardId, "")
                         }
                         AppButton {
-                            text: detail.cardPaneWidth < 900 ? "Generate" : "Generate similar card"
+                            visible: !detail.compactActions
+                            text: !detail.compactActions && detail.cardPaneWidth < 900 ? "Generate" : "Generate similar card"
                             glyph: "cards"
                             hint: "Draft a varied card testing the same concept with the configured language model. Review it before saving."
                             enabled: !!detail.card.id && !app.busy && !(detail.card.loadError && detail.card.loadError.code)
                             onClicked: detail.ui.openGenerateSimilar(detail.cardId)
                         }
                         AppButton {
+                            visible: !detail.compactActions
                             text: detail.cardPaneWidth < 620 ? "Narrate" : "Record narration"
                             glyph: "mic"
                             enabled: !!detail.card.id && !(detail.card.loadError && detail.card.loadError.code)
@@ -360,10 +366,26 @@ Dialog {
                         AppButton {
                             text: "Dismiss check follow-up"
                             glyph: "check"
-                            visible: detail.ui.hasCheckFollowUp(detail.card)
+                            visible: !detail.compactActions && detail.ui.hasCheckFollowUp(detail.card)
                             enabled: !!detail.card.id && !app.busy && !(detail.card.loadError && detail.card.loadError.code)
                             hint: "Remove correctness and completeness follow-up marks. Keeps other tags and review schedules."
                             onClicked: detail.ui.dismissCheckFollowUp(detail.cardId)
+                        }
+                        GlyphButton {
+                            objectName: "detailEdit"
+                            visible: detail.compactActions
+                            glyph: "edit"
+                            hint: "Edit card"
+                            enabled: !!detail.card.id && !app.busy
+                            onClicked: detail.requestEdit()
+                        }
+                        GlyphButton {
+                            objectName: "detailNarrate"
+                            visible: detail.compactActions
+                            glyph: "mic"
+                            hint: "Record narration"
+                            enabled: !!detail.card.id && !(detail.card.loadError && detail.card.loadError.code)
+                            onClicked: detail.ui.openCardNarration(detail.cardId)
                         }
                         NarrationWarning {
                             shown: detail.narrationWarnings.hasStale
@@ -378,24 +400,38 @@ Dialog {
                                 y: parent.height
                                 ui: detail.ui
                                 cardId: detail.cardId
+                                detailView: detail
                                 onBeforeAction: detail.close()
+                                Repeater {
+                                    model: detail.compactActions && Theme.preferences.showUndoRedo ? ["undo", "redo"] : []
+                                    AppMenuItem {
+                                        required property string modelData
+                                        glyph: modelData
+                                        text: detail.ui.historyActionHint(modelData)
+                                        enabled: detail.ui.historyActionAvailable(modelData)
+                                        onTriggered: {
+                                            cardMenu.close()
+                                            Qt.callLater(detail.ui.runAction, modelData)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                     RowLayout {
                         Layout.row: 0
-                        Layout.column: detail.cardPaneWidth < 900 ? 1 : 2
-                        spacing: 12
+                        Layout.column: !detail.compactActions && detail.cardPaneWidth < 900 ? 1 : 2
+                        spacing: detail.compactActions ? 4 : 12
                         HistoryActionButton {
                             objectName: "cardDetailUndoButton"
                             ui: detail.ui
-                            visible: Theme.preferences.showUndoRedo
+                            visible: !detail.compactActions && Theme.preferences.showUndoRedo
                             action: "undo"
                         }
                         HistoryActionButton {
                             objectName: "cardDetailRedoButton"
                             ui: detail.ui
-                            visible: Theme.preferences.showUndoRedo
+                            visible: !detail.compactActions && Theme.preferences.showUndoRedo
                             action: "redo"
                         }
                         GlyphButton { glyph: "close"; hint: "Close card detail"; onClicked: detail.close() }

@@ -109,7 +109,9 @@ Tap Defer to move the current card to the end of the queue without grading it.
 Tap Postpone to choose a later date. Hold either control for half a second to
 see its hint without taking the action. Phone hints omit keyboard shortcuts.
 
-Swipe a deck or card row to scroll. Tap a card to open its details directly.
+Decks and cards both scroll continuously. Tap a card to open its details.
+Hold the pencil or microphone for a hint. The three-dot menu also offers
+Edit and Record narration, alongside Ask and other card actions.
 The Library preview pane is reserved for wider desktop windows. Hold a row to
 open its actions. Tap a menu item to choose it. Dragging or holding an item
 leaves the menu action inactive. Swipe over either side of a card to scroll its details. In the

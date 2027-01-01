@@ -25,8 +25,8 @@ These shortcuts apply only while the card modal owns keyboard focus; a dialog
 opened above it keeps its own keyboard controls.
 
 In Card detail, E opens the editor and Escape returns to the previous context
-when the Ask AI pane is closed.
-Typing in an Ask AI text field keeps its normal text input. In an existing-card
+when the Ask pane is closed.
+Typing in an Ask text field keeps its normal text input. In an existing-card
 editor, Escape returns to detail or the originating preview only if the draft
 is unchanged. If it has changes, a visible reminder keeps the draft open;
 Ctrl+S saves it and returns after storage confirms success. New-card forms still

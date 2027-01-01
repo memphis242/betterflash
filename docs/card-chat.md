@@ -1,12 +1,12 @@
-# Ask AI about a card
+# Ask about a card
 
 Cards and decks marked [local only](local-only.md) are never sent to a remote
 model or service.
 
-**Ask AI** is available in a saved card's actions menu, preview, and detail
+**Ask** is available in a saved card's actions menu, preview, and detail
 view. It opens the card detail modal with a chat pane on the right. The divider
 can be dragged, or focused and adjusted with the left and right arrow keys.
-Its width is remembered. Narrow windows use **Card** and **Ask AI** tabs so
+Its width is remembered. Narrow windows use **Card** and **Ask** tabs so
 neither view is squeezed into an unusable column.
 
 Card detail and edit dialogs expand with the window to accommodate their
@@ -21,7 +21,7 @@ model receives the question, conversation history, and a snapshot of the
 card's text, kind, deck name, and tags. Attached images are not inspected.
 LLMs can be wrong, have knowledge cutoffs, and miss recent changes.
 
-Opening Ask AI starts with a new conversation instead of selecting a prior
+Opening Ask starts with a new conversation instead of selecting a prior
 one. An empty conversation without an unsent draft can be reused when opening
 the pane again. A draft remains attached to its conversation and can be
 revisited with the chat selector. At the saved-chat limit, select or delete an

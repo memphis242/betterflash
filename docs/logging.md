@@ -35,7 +35,7 @@ Provider transport failures also retain their specific status and bounded
 response evidence. Ordinary Qt warnings and application storage errors use the
 same logging system. Debug level can record additional successful model activity.
 
-Correctness and completeness checks, and Ask AI, can tell a model why its tool
+Correctness and completeness checks, and Ask, can tell a model why its tool
 request was rejected and let it correct the request within fixed limits. Unknown
 tools are never executed. Error details show the rejected call, turn, allowed
 tools, recovery attempts, and reason the app could not proceed. Search and other

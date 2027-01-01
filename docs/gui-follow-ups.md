@@ -37,10 +37,10 @@ for the user's visual and interaction review.
   findings remain available independently of that limit, including after its
   modal closes. Reports do not change content or certify an edit as correct.
 
-### Ask AI
+### Ask
 
 - The model warning appears above the conversation and below the composer.
-- Explicitly opening Ask AI starts with an empty conversation. An unused empty
+- Explicitly opening Ask starts with an empty conversation. An unused empty
   chat can be reused only when its context matches and it has no unsent draft;
   prior conversations and protected drafts remain selectable.
 - Messages render selectable Markdown. Code and inline code remain distinct;

@@ -125,14 +125,14 @@ Item {
             visible: !pane.composing
             Layout.fillWidth: true
             Label {
-                text: "Ask AI"
+                text: "Ask"
                 color: Theme.ink
                 font.pixelSize: 20
                 font.bold: true
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
-            GlyphButton { glyph: "close"; hint: "Close Ask AI"; onClicked: pane.closeRequested() }
+            GlyphButton { glyph: "close"; hint: "Close Ask"; onClicked: pane.closeRequested() }
         }
         RowLayout {
             visible: !pane.composing

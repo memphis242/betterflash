@@ -30,7 +30,7 @@ consume provider credits and may incur charges. **Test model** explicitly sends
 a small request to validate the selection.
 
 The native Anthropic pathway supports the model operations used by the app,
-including retrieval tools in Ask AI. It uses API version `2026-10-21`, omits
+including retrieval tools in Ask. It uses API version `2026-10-21`, omits
 removed sampling parameters, and retains signed thinking blocks within retrieval
 exchanges. JSON-only operations request a JSON object through instructions and
 validate the returned data before use. This is not schema-constrained output;
@@ -41,7 +41,7 @@ so the selected model uses its default behavior.
 
 Provider replies remain subject to model
 availability, billing limits, tool behavior, and incomplete or inaccurate
-answers. See [Ask AI](card-chat.md) and [API-key reuse](api-keys.md).
+answers. See [Ask](card-chat.md) and [API-key reuse](api-keys.md).
 
 API behavior was checked against the official [Messages reference](https://platform.claude.com/docs/en/api/messages/create),
 [API version history](https://platform.claude.com/docs/en/api/versioning), and
