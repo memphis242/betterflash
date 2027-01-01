@@ -336,6 +336,12 @@ void VoiceTest::invalidHttpResponsesSurfaceErrors_data() {
     QTest::addColumn<QString>("code");
     QTest::addColumn<bool>("fatal");
     QTest::newRow("authentication") << 401 << QByteArrayLiteral("{}") << QStringLiteral("GROQ_KEY_REJECTED") << true;
+    QTest::newRow("explicit-invalid-key") << 403 << QByteArrayLiteral(R"({"error":{"code":"invalid_api_key"}})")
+        << QStringLiteral("GROQ_KEY_REJECTED") << true;
+    QTest::newRow("network-policy") << 403
+        << QByteArrayLiteral(R"({"error":{"message":"Access denied. Please check your network settings."}})")
+        << QStringLiteral("GROQ_NETWORK_DENIED") << true;
+    QTest::newRow("forbidden") << 403 << QByteArrayLiteral("{}") << QStringLiteral("GROQ_ACCESS_DENIED") << true;
     QTest::newRow("rate-limit") << 429 << QByteArrayLiteral("{}") << QStringLiteral("GROQ_RATE_LIMITED") << false;
     QTest::newRow("redirect") << 302 << QByteArrayLiteral("{}") << QStringLiteral("VOICE_REDIRECT_BLOCKED") << false;
     QTest::newRow("malformed-json") << 200 << QByteArrayLiteral("not JSON") << QStringLiteral("VOICE_TRANSCRIPT_INVALID") << false;

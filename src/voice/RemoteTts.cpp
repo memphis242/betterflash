@@ -1,5 +1,6 @@
 #include "RemoteTts.h"
 #include "VoiceAudio.h"
+#include "SpeechAccess.h"
 #include "core/DiagnosticLog.h"
 #include "integrations/ApiKeyBinding.h"
 #include "integrations/ApiKeyRegistry.h"
@@ -145,6 +146,8 @@ QString RemoteTts::sanitizedProviderError(const QByteArray &payload, const int h
     QJsonObject errorObject;
     const QJsonValue errorValue = root.value(QStringLiteral("error"));
     if (errorValue.isObject()) errorObject = errorValue.toObject();
+    if (httpStatus == 403 && SpeechAccess::networkDenied(errorObject))
+        return SpeechAccess::networkRecovery();
     const auto valueText = [](const QJsonValue &value) {
         return value.isString() ? value.toString() : QString();
     };
@@ -397,7 +400,7 @@ void RemoteTts::handleReply(QNetworkReply *const reply, const QByteArray &payloa
     }
     if (httpStatus >= 400) {
         const QString providerError = sanitizedProviderError(payload, httpStatus);
-        const QString recovery = httpStatus == 401 || httpStatus == 403
+        const QString recovery = httpStatus == 401
             ? QStringLiteral("Check the speech output API key and whether the account can use this model.")
             : httpStatus == 429
             ? QStringLiteral("Check the provider rate limit or spend limit, then try again.")
@@ -409,9 +412,12 @@ void RemoteTts::handleReply(QNetworkReply *const reply, const QByteArray &payloa
         if (!credential.isEmpty()) detail.replace(credential, QStringLiteral("[redacted]"));
         if (const auto *const log = DiagnosticLog::instance()) detail = log->redact(detail);
         m_overallTimeout->stop();
-        emit failed(providerError.isEmpty()
-                ? QStringLiteral("Remote speech service rejected the request (HTTP %1). %2").arg(httpStatus).arg(recovery)
-                : QStringLiteral("Remote speech service rejected the request: %1").arg(providerError), m_request, detail);
+        if (!providerError.isEmpty())
+            emit failed(QStringLiteral("Remote speech service rejected the request: %1").arg(providerError), m_request, detail);
+        else if (httpStatus == 403)
+            emit failed(SpeechAccess::permissionRecovery(), m_request, detail);
+        else
+            emit failed(QStringLiteral("Remote speech service rejected the request (HTTP %1). %2").arg(httpStatus).arg(recovery), m_request, detail);
         return;
     }
     if (!networkError.isEmpty()) {

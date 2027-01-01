@@ -1,6 +1,7 @@
 #include "VoiceTranscriber.h"
 
 #include "VoiceAudio.h"
+#include "SpeechAccess.h"
 #include "core/DiagnosticLog.h"
 
 #include <QHttpMultiPart>
@@ -64,8 +65,11 @@ void VoiceTranscriber::submit(const QByteArrayView pcm, const quint64 epoch) {
         QString detail = QStringLiteral("Endpoint: https://api.groq.com/openai/v1/audio/transcriptions\nHTTP status: %1\nNetwork error %2: %3")
             .arg(status ? QString::number(status) : QStringLiteral("not received"))
             .arg(static_cast<int>(reply->error())).arg(reply->errorString());
+        QJsonObject providerError;
         if (status < 200 || status >= 300) {
             const QByteArray body = reply->read(16385);
+            if (status == 403)
+                providerError = QJsonDocument::fromJson(body).object().value(QStringLiteral("error")).toObject();
             if (!body.isEmpty()) detail += QStringLiteral("\nResponse body: ") + QString::fromUtf8(body.left(16384))
                 + (body.size() > 16384 || reply->bytesAvailable() > 0 ? QStringLiteral("\n[Response truncated]") : QString());
         }
@@ -75,8 +79,12 @@ void VoiceTranscriber::submit(const QByteArrayView pcm, const quint64 epoch) {
             emit errorOccurred(QStringLiteral("VOICE_RESPONSE_TOO_LARGE"), QStringLiteral("Groq returned an oversized response. Try voice again."), false, epoch, detail);
         } else if (status >= 300 && status < 400) {
             emit errorOccurred(QStringLiteral("VOICE_REDIRECT_BLOCKED"), QStringLiteral("The speech endpoint redirected the request. Update BetterFlash before retrying."), false, epoch, detail);
-        } else if (status == 401 || status == 403) {
+        } else if (status == 401 || providerError.value(QStringLiteral("code")).toString() == QStringLiteral("invalid_api_key")) {
             emit errorOccurred(QStringLiteral("GROQ_KEY_REJECTED"), QStringLiteral("Groq rejected the API key. Replace it in Voice settings and enable voice again."), true, epoch, detail);
+        } else if (status == 403) {
+            const bool network = SpeechAccess::networkDenied(providerError);
+            emit errorOccurred(network ? QStringLiteral("GROQ_NETWORK_DENIED") : QStringLiteral("GROQ_ACCESS_DENIED"),
+                network ? SpeechAccess::networkRecovery() : SpeechAccess::permissionRecovery(), true, epoch, detail);
         } else if (status == 429) {
             emit errorOccurred(QStringLiteral("GROQ_RATE_LIMITED"), QStringLiteral("Groq is rate limiting speech requests. Wait and retry, or check your account limits."), false, epoch, detail);
         } else if (reply->error() == QNetworkReply::TimeoutError || reply->error() == QNetworkReply::OperationCanceledError) {

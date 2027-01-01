@@ -307,6 +307,12 @@ entry. See [API-key reuse](api-keys.md).
 fallback to another speech provider. Remote audio uses the same default output
 device and microphone suspension as local playback.
 
+If only the recognition key was transferred to Android, select **Reuse key**
+in Speech output and choose the speech recognition entry for the same origin.
+If Groq returns HTTP 403 and asks you to check network settings, compare
+the phone and desktop network paths, including any VPN or proxy. A 403
+alone does not establish that the key is invalid.
+
 Under Local, the **System speech engine** option uses Qt's selected platform engine. Fedora
 requires a working Speech Dispatcher engine and audio output for that option;
 Android uses the configured Android system engine.
