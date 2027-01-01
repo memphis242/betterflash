@@ -586,7 +586,9 @@ bfs-account add-device main phone
 ```
 
 Each `add-device` prints a token **once**. Store the four under clear names.
-One token per device lets you revoke a lost phone on its own.
+One token per device lets you revoke a lost phone on its own. Give every
+further device its own in the same way, now or later:
+`bfs-account add-device main laptop`.
 
 An account is one collection. `rehearsal` exists because a device's collection
 binds permanently to the first account it syncs with: a mistake made there
@@ -645,7 +647,8 @@ Install the desktop app and the Android app from the same commit as the server,
 or a compatible one: every device and the server must speak the same protocol
 version.
 
-**First, the rehearsal.** The desktop app stores one token per server address,
+**First, the rehearsal.** One computer and one phone are enough, and any
+computer can take the PC's part. The desktop app stores one token per server address,
 shared by all collections on the PC. Pass the rehearsal token through the
 environment instead, so it is never saved:
 
@@ -683,7 +686,9 @@ fault apart.
    connection, enter the `main pc` token, Save token, Synchronize now.
 3. Only when that finishes, connect the phone's normal BetterFlash app, with an
    **empty** collection, using the `main phone` token. It downloads everything.
-4. Compare deck and card counts, then turn on "Sync automatically" on both.
+4. Connect each further device the same way as the phone: an **empty**
+   collection, and its own `main` token.
+5. Compare deck and card counts, then turn on "Sync automatically" on all.
 
 Last, retire the rehearsal tokens. The account's few files can stay:
 
