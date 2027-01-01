@@ -5,6 +5,10 @@ import QtQml
 
 QtObject {
     id: theme
+    readonly property bool phonePlatform: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    function shortcutHint(label, binding) {
+        return phonePlatform || !binding ? label : label + " (" + binding + ")"
+    }
     readonly property real disabledControlOpacity: 0.35
     readonly property bool reducedMotion: preferences.reducedMotion
     readonly property bool hasChoice: preferences.hasThemeChoice

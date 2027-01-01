@@ -11,8 +11,14 @@ Item {
     readonly property bool descriptionEditing: details.descriptionEditing
     readonly property var decks: Study.fromCollection(app.decks, app.cards, app.history)
     readonly property var selectedDeck: decks.find(d => d.id === app.selectedDeckId) || ({})
-    readonly property bool narrow: width < 720
-    readonly property bool paneOpen: !!selectedDeck.id && preferences.detailsOpen
+    readonly property bool phone: Theme.phonePlatform || ui.compactLayout
+    readonly property bool narrow: phone || width < 720
+    property bool phoneDetailsOpen: false
+    function setDetailsOpen(open) {
+        if (phone) phoneDetailsOpen = open
+        else preferences.detailsOpen = open
+    }
+    readonly property bool paneOpen: !!selectedDeck.id && (phone ? phoneDetailsOpen : preferences.detailsOpen)
     readonly property var scopeIds: {
         const ids = [app.selectedDeckId];
         for (let i = 0; i < ids.length; ++i)
@@ -114,8 +120,12 @@ Item {
     Connections {
         target: app
         function onSelectedDeckIdChanged() {
-            overview.preferences.detailsOpen = true;
-            graph.revealSelection();
+            if (overview.phone) {
+                overview.phoneDetailsOpen = false
+            } else {
+                overview.preferences.detailsOpen = true
+                graph.revealSelection()
+            }
         }
         function onBusyChanged() { Qt.callLater(overview.finishDescriptionSave); }
     }
@@ -125,6 +135,7 @@ Item {
         columnSpacing: 0
         rowSpacing: 0
         RowLayout {
+            visible: !overview.phone
             Layout.row: 0
             Layout.column: 0
             Layout.fillWidth: true
@@ -139,12 +150,16 @@ Item {
                 onClicked: overview.ui.openDeckEditor("", "")
             }
             GlyphButton {
+                id: desktopActions
+                visible: !overview.phone
                 glyph: "more"
                 hint: "Selected deck actions"
                 enabled: !!overview.selectedDeck.id && !app.busy
                 onClicked: deckMenu.open()
                 AppMenu {
                     id: deckMenu
+                    objectName: "reviewDetailMenu"
+                    parent: overview.phone ? details.actionsButton : desktopActions
                     y: parent.height
                     AppMenuItem { glyph: "folder"
                         text: "New child deck"
@@ -174,6 +189,8 @@ Item {
         }
         DeckHierarchyStudy {
             id: graph
+            objectName: "reviewDeckTree"
+            compact: overview.phone
             visible: app.decks.length > 0 && (!overview.narrow || !overview.paneOpen)
             Layout.row: 1
             Layout.column: 0
@@ -187,7 +204,7 @@ Item {
             interactionBusy: app.busy || app.reviewing
             onDeckSelected: id => {
                 overview.ui.setDeck(id, true);
-                overview.preferences.detailsOpen = true;
+                overview.setDetailsOpen(true)
             }
             onReviewRequested: id => {
                 overview.cancelOwnedSummary();
@@ -197,10 +214,11 @@ Item {
                 }
             }
             onContextMenuRequested: (id, menuPoint) => overview.openGraphDeckMenu(id, menuPoint)
-            onShowDetailsRequested: overview.preferences.detailsOpen = true
+            onShowDetailsRequested: overview.setDetailsOpen(true)
         }
         DeckActionsMenu {
             id: graphDeckMenu
+            objectName: "reviewDeckMenu"
             parent: Overlay.overlay
             ui: overview.ui
             deckId: ""
@@ -246,6 +264,9 @@ Item {
         }
         DeckStudyDetails {
             id: details
+            objectName: "reviewDeckDetails"
+            showActions: overview.phone
+            onActionsRequested: deckMenu.open()
             visible: overview.paneOpen
             Layout.row: overview.narrow ? 1 : 0
             Layout.column: overview.narrow ? 0 : 2
@@ -279,7 +300,7 @@ Item {
             summaryRetryText: overview.summaryResult.text ? "Regenerate summary" : "Generate summary"
             onSummaryRetryRequested: overview.generateSummary()
             onDescriptionSaved: (id, text) => overview.saveDescription(id, text)
-            onCollapseRequested: overview.preferences.detailsOpen = false
+            onCollapseRequested: overview.setDetailsOpen(false)
             onReviewRequested: id => {
                 overview.cancelOwnedSummary();
                 if ((overview.selectedDeck.total || 0) === 0)
@@ -295,7 +316,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: 24
-            text: app.busy ? "Loading decks..." : "Your deck trees will appear here. Create a deck to begin."
+            text: app.busy ? "Loading decks..." : overview.phone ? "Create a deck in Library to begin."
+                : "Your deck trees will appear here. Create a deck to begin."
             color: Theme.inkMuted
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

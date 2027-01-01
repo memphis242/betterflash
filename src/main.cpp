@@ -42,6 +42,7 @@
 #include <QQuickWindow>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QTimer>
 #include <memory>
 
@@ -60,6 +61,9 @@ int main(int argc, char **argv) {
     qputenv("ANDROID_OPENSSL_SUFFIX", "_3");
 #endif
     QGuiApplication application(argc, argv);
+#ifdef Q_OS_ANDROID
+    QGuiApplication::styleHints()->setMousePressAndHoldInterval(500);
+#endif
     TextFocusDismissal textFocusDismissal(&application);
     const QStringList fontResources{
         QStringLiteral(":/fonts/IBMPlexMono-Regular.ttf"),

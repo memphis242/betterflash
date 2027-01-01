@@ -455,7 +455,7 @@ ApplicationWindow {
 
     readonly property bool canNavigateBack: Qt.inputMethod.visible
         || (page === 1 && library.compactLayout && library.cardsVisible)
-        || page !== 0 || (app.reviewing && !app.paused)
+        || page !== 0 || review.phoneDetailsOpen || (app.reviewing && !app.paused)
 
     function navigateBack() {
         if (Qt.inputMethod.visible) {
@@ -468,6 +468,10 @@ ApplicationWindow {
             return true
         if (page !== 0) {
             page = 0
+            return true
+        }
+        if (review.phoneDetailsOpen) {
+            review.closePhoneDetails()
             return true
         }
         if (app.reviewing && !app.paused) {
@@ -1125,7 +1129,7 @@ ApplicationWindow {
         const label = undo ? actionHistory.undoLabel : actionHistory.redoLabel
         const bindings = undo ? [shortcuts.bindings.undo] : [shortcuts.bindings.redo, shortcuts.bindings.redoAlternate]
         const keys = bindings.filter(value => !!value).join(" / ")
-        return (undo ? "Undo" : "Redo") + (label ? ": " + label : "") + (keys ? " (" + keys + ")" : "")
+        return Theme.shortcutHint((undo ? "Undo" : "Redo") + (label ? ": " + label : ""), keys)
     }
     function shortcutAllowed(action) {
         if (review.choosingParts && (action.startsWith("grade") || action === "review")) return false
@@ -1427,7 +1431,7 @@ ApplicationWindow {
             GlyphButton {
                 objectName: "commandPaletteButton"
                 glyph: "keyboard"
-                hint: "Command palette (" + shortcuts.displayBindings.commandPalette + ")"
+                hint: Theme.shortcutHint("Command palette", shortcuts.displayBindings.commandPalette)
                 onClicked: commandPalette.open()
             }
             AppButton {
@@ -2204,7 +2208,7 @@ ApplicationWindow {
                 GlyphButton {
                     glyph: "image"
                     focusPolicy: Qt.NoFocus
-                    hint: "Insert image (" + shortcuts.displayBindings.editorImage + ")"
+                    hint: Theme.shortcutHint("Insert image", shortcuts.displayBindings.editorImage)
                     enabled: editorTabs.currentIndex === 0 && !media.busy && !window.editorModelBusy
                     onClicked: chooseImage()
                 }
@@ -2212,7 +2216,7 @@ ApplicationWindow {
                     glyph: "eye-closed-lashes"
                     objectName: "editorClozeButton"
                     focusPolicy: Qt.NoFocus
-                    hint: "Hide selected words (" + shortcuts.displayBindings.editorCloze + ")"
+                    hint: Theme.shortcutHint("Hide selected words", shortcuts.displayBindings.editorCloze)
                     enabled: editorTabs.currentIndex === 0 && !window.editorModelBusy
                     onClicked: hideSelection()
                 }
@@ -2772,7 +2776,7 @@ ApplicationWindow {
                         objectName: "saveCard"
                         text: editorSavePending ? "Saving card..." : editingGeneratedCard ? "Accept generated card" : repairingStoredCard ? "Repair card" : "Save card"
                         primary: true
-                        hint: shortcuts.displayBindings.saveCard
+                        hint: Theme.shortcutHint("Save card", shortcuts.displayBindings.saveCard)
                         enabled: !media.busy && !editorSavePending && !editorModelBusy && !app.busy
                         onClicked: submitCard()
                     }

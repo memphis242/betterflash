@@ -907,7 +907,7 @@ Item {
                     Item { Layout.fillWidth: true }
                     GlyphButton {
                         glyph: "search"; selected: library.searchingDecks || library.deckSearchVisible
-                        hint: (library.searchingDecks ? "Clear deck search" : library.deckSearchVisible ? "Hide deck search" : "Show deck search") + " (" + shortcuts.displayBindings.deckSearch + ")"
+                        hint: Theme.shortcutHint(library.searchingDecks ? "Clear deck search" : library.deckSearchVisible ? "Hide deck search" : "Show deck search", shortcuts.displayBindings.deckSearch)
                         onClicked: library.toggleDeckSearch()
                     }
                     GlyphButton {

@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
@@ -340,7 +341,11 @@ public:
         check(m_app.cards().size() >= 22, "fixture_cards_created");
         if (visible("cardDetailDialog")) close("cardDetailDialog");
         if (selectedCase == QStringLiteral("phone")) {
+            resize(390, 780);
             key(Qt::Key_1, Qt::AltModifier);
+            call("setDeck", {m_deckA, true});
+            check(!require("reviewIdle")->property("paneOpen").toBool(), "phone_review_starts_with_tree");
+            phoneDeckTree();
             m_app.startReview(m_deckA);
             if (!check(waitUntil([this] { return !m_app.busy() && m_app.reviewing(); }), "phone_review_started")) return finish();
             phone("dark");
@@ -1055,6 +1060,45 @@ private:
         m_app.refresh();
         check(waitUntil([this] {return !m_app.busy();}),"due_search_cleanup_finished");
     }
+    void phoneDeckTree()
+    {
+        for (int i = 0; i < 6; ++i)
+            m_app.createDeck(QStringLiteral("Practice %1").arg(i));
+        if (!check(waitUntil([this] { return !m_app.busy() && m_app.decks().size() >= 10; }),
+                   "phone_tree_fixture_ready")) return;
+        screenshot("phone-deck-tree");
+        click("reviewDeckTreeBottom");
+        check(!item("reviewDeckTreeBottom")->isEnabled() && item("reviewDeckTreeTop")->isEnabled(),
+              "phone_tree_reaches_bottom");
+        click("reviewDeckTreeTop");
+        check(!item("reviewDeckTreeTop")->isEnabled() && item("reviewDeckTreeBottom")->isEnabled(),
+              "phone_tree_returns_to_top");
+        QPointingDevice *const device = QTest::createTouchDevice();
+        const auto touch = [this, device](const QString &target, int duration) {
+            const QPoint center = rect(target).center().toPoint();
+            QTest::touchEvent(m_window, device).press(0, center, m_window);
+            QTest::qWait(duration);
+            QTest::touchEvent(m_window, device).release(0, center, m_window);
+            QTest::qWait(150);
+        };
+        touch("reviewDeckBranch_" + m_deckA, 60);
+        check(object("reviewDeckNode_" + m_deckChild) && !visible("reviewDeckDetails")
+              && !visible("reviewDeckMenu"), "phone_branch_only_expands");
+        screenshot("phone-deck-branch");
+        touch("reviewDeckNode_" + m_deckA, QGuiApplication::styleHints()->mousePressAndHoldInterval() + 150);
+        check(visible("reviewDeckMenu") && !visible("reviewDeckDetails"), "phone_hold_only_opens_menu");
+        close("reviewDeckMenu");
+        check(waitUntil([this] { return !visible("reviewDeckMenu"); }), "phone_tree_menu_closed");
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 20);
+        touch("reviewDeckNode_" + m_deckA, 60);
+        check(visible("reviewDeckDetails") && !visible("reviewDeckMenu"), "phone_tap_only_opens_details");
+        screenshot("phone-deck-details");
+        click("reviewDetailActions");
+        check(visible("reviewDetailMenu"), "phone_details_menu_opens");
+        close("reviewDetailMenu");
+        call("navigateBack");
+        check(visible("reviewDeckTree") && !visible("reviewDeckDetails"), "phone_back_restores_tree");
+    }
     void reviewIdleBrowser()
     {
         m_app.stopReview();
@@ -1376,6 +1420,61 @@ private:
         if (m_app.paused()) click("reviewPause");
         check(waitUntil([this] {return m_app.reviewing()&&!m_app.paused()&&visible("reviewWorkspace");}),
               "phone_review_resumes_after_navigation_"+theme);
+        QObject *const defer = require("deferCard");
+        QObject *const postpone = require("postponeCard");
+        const bool deferTouchTips = defer->property("touchToolTips").toBool();
+        const bool postponeTouchTips = postpone->property("touchToolTips").toBool();
+        defer->setProperty("touchToolTips", true);
+        postpone->setProperty("touchToolTips", true);
+        const int holdInterval = QGuiApplication::styleHints()->mousePressAndHoldInterval();
+        QGuiApplication::styleHints()->setMousePressAndHoldInterval(500);
+        const auto tipVisible = [](QObject *button) {
+            QQmlExpression expression(qmlContext(button), button, QStringLiteral("ToolTip.visible"));
+            const QVariant value = expression.evaluate();
+            if (expression.hasError()) throw std::runtime_error(expression.error().toString().toStdString());
+            return value.toBool();
+        };
+        const auto touchButton = [this,screen](const QString &name, bool pressed) {
+            const QPoint point = rect(name).center().toPoint();
+            if (pressed) QTest::touchEvent(m_window, screen).press(0, point, m_window);
+            else QTest::touchEvent(m_window, screen).release(0, point, m_window);
+        };
+        const QString deferred = currentVariant();
+        const QVariantList reviewHistory = m_app.history(), reviewSchedules = m_app.cards();
+        touchButton("deferCard", true);
+        QTest::qWait(60);
+        check(!tipVisible(defer), "phone_short_press_has_no_tooltip_" + theme);
+        touchButton("deferCard", false);
+        check(waitUntil([this,deferred] { return !m_app.busy() && currentVariant() != deferred; })
+              && !m_app.pendingCards().isEmpty()
+              && m_app.pendingCards().last().toMap().value("variantId").toString() == deferred
+              && m_app.history() == reviewHistory && m_app.cards() == reviewSchedules,
+              "phone_first_defer_tap_moves_card_to_queue_end_" + theme);
+        const QString afterDefer = currentVariant();
+        const QVariantList afterDeferQueue = m_app.pendingCards();
+        for (const QString &name : {QStringLiteral("deferCard"), QStringLiteral("postponeCard")}) {
+            QObject *const button = require(name);
+            touchButton(name, true);
+            QTest::qWait(400);
+            check(!tipVisible(button), "phone_hold_waits_before_tooltip_" + theme + "_" + name);
+            QTest::qWait(170);
+            check(tipVisible(button) && !visible("postponeDialog"),
+                  "phone_500ms_hold_shows_tooltip_" + theme + "_" + name);
+            touchButton(name, false);
+            QTest::qWait(80);
+            check(!tipVisible(button) && currentVariant() == afterDefer
+                  && m_app.pendingCards() == afterDeferQueue && m_app.history() == reviewHistory
+                  && m_app.cards() == reviewSchedules && !visible("postponeDialog"),
+                  "phone_hold_release_preserves_review_" + theme + "_" + name);
+        }
+        touchButton("postponeCard", true);
+        QTest::qWait(50);
+        touchButton("postponeCard", false);
+        check(waitUntil([this] { return visible("postponeDialog"); }), "phone_postpone_tap_opens_dialog_" + theme);
+        close("postponeDialog");
+        defer->setProperty("touchToolTips", deferTouchTips);
+        postpone->setProperty("touchToolTips", postponeTouchTips);
+        QGuiApplication::styleHints()->setMousePressAndHoldInterval(holdInterval);
         ensureLongCurrent(); if (!m_app.answerRevealed()) {focus("reviewQuestion"); key(Qt::Key_Space);}
         wheel("reviewScroll",theme+"_phone_review"); checkReviewQueuePreview(theme+"_phone");
         layouts(theme+"_phone_review"); screenshot(theme+"-phone-review");

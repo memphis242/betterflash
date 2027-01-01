@@ -7,6 +7,7 @@ import "DeckStudyData.js" as Study
 Item {
     id: graph
     required property var decks
+    property bool compact: Qt.platform.os === "android" || width <= 600
     property int variant: 0
     property string selectedId: "biology"
     property bool detailsVisible: true
@@ -18,7 +19,7 @@ Item {
     property string pendingSelectionId: ""
     property var expandedBranches: ({})
     readonly property var visibleDecks: collectVisible()
-    readonly property var diagram: Study.layout(visibleDecks, variant)
+    readonly property var diagram: layoutDiagram()
     readonly property bool allExpanded: decks.filter(d => decks.some(c => c.parent === d.id)).every(d => isExpanded(d))
     readonly property var ancestors: ancestorIds(selectedId)
     readonly property var captions: ["Parents above, subdecks below", ""]
@@ -57,6 +58,10 @@ Item {
     function scheduleSelection(id) {
         if (!graph.visible || graph.interactionBusy)
             return;
+        if (compact) {
+            graph.deckSelected(id);
+            return;
+        }
         graph.pendingSelectionId = id;
         selectionDelay.restart();
     }
@@ -71,6 +76,32 @@ Item {
         graph.contextMenuRequested(id, Qt.point(x, y));
     }
 
+    function layoutDiagram() {
+        const layout = Study.layout(visibleDecks, variant);
+        if (!compact) return layout;
+        const byId = new Map();
+        const nodes = layout.nodes.map(node => {
+            const compactNode = Object.assign({}, node, {
+                x: variant === 1 ? 68 + node.depth * 158 : (node.x - 120) * 0.6 + 68,
+                y: (node.y - 48) * 0.58 + 30,
+                diameter: node.root ? 100 : 94
+            });
+            byId.set(node.id, compactNode);
+            return compactNode;
+        });
+        const groups = layout.groups.map(group => Object.assign({}, group, {
+            top: (group.top - 48) * 0.58 + 30,
+            bottom: (group.bottom - 48) * 0.58 + 30
+        }));
+        return {
+            nodes: nodes,
+            edges: layout.edges.map(edge => ({from: byId.get(edge.from.id), to: byId.get(edge.to.id)})),
+            groups: groups,
+            depthCount: layout.depthCount,
+            width: nodes.reduce((extent, node) => Math.max(extent, node.x + node.diameter / 2 + 22), 1),
+            height: nodes.reduce((extent, node) => Math.max(extent, node.y + node.diameter / 2 + 18), 1)
+        };
+    }
     function generationLabel(depth) {
         switch (depth) {
         case 0: return "Root deck";
@@ -132,7 +163,7 @@ Item {
     }
 
     function isExpanded(deck) {
-        return expandedBranches[deck.id] === undefined ? !deck.parent : expandedBranches[deck.id];
+        return expandedBranches[deck.id] === undefined ? !compact && !deck.parent : expandedBranches[deck.id];
     }
     function collectVisible() {
         const visible = [];
@@ -155,7 +186,6 @@ Item {
         const changed = Object.assign({}, expandedBranches);
         changed[id] = !isExpanded(deck);
         expandedBranches = changed;
-        deckSelected(id);
         restorePosition(id, position);
     }
     function toggleOverview() {
@@ -228,32 +258,75 @@ Item {
         spacing: 0
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 24
-            Layout.rightMargin: 18
-            Layout.preferredHeight: 58
+            Layout.leftMargin: graph.compact ? 12 : 24
+            Layout.rightMargin: graph.compact ? 12 : 18
+            Layout.preferredHeight: graph.compact ? 42 : 58
             spacing: 8
             Label {
-                visible: graph.width >= 620 && graph.captions[graph.variant].length > 0
+                visible: !graph.compact && graph.width >= 620 && graph.captions[graph.variant].length > 0
                 text: graph.captions[graph.variant]
                 color: Theme.inkMuted
                 font.pixelSize: 11
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
+            Rectangle {
+                visible: graph.compact && graph.decks.some(deck => Number(deck.due || 0) > 0)
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: width / 2
+                color: Theme.canvas
+                border.color: Theme.accent
+                Label {
+                    anchors.centerIn: parent
+                    text: "R"
+                    color: Theme.accent
+                    font.family: Theme.monoFont
+                    font.pixelSize: 12
+                    font.bold: true
+                }
+                Accessible.name: "Review due, including subdecks"
+            }
+            Label {
+                visible: graph.compact && graph.decks.some(deck => Number(deck.due || 0) > 0)
+                text: "Review due"
+                color: Theme.inkMuted
+                font.pixelSize: 12
+            }
+            Item { visible: graph.compact; Layout.fillWidth: true }
+            GlyphButton {
+                objectName: "reviewDeckTreeTop"
+                visible: graph.compact
+                glyph: "up"
+                hint: "Scroll to the first deck"
+                enabled: viewport.contentY > 1
+                opacity: enabled ? 1 : 0.35
+                onClicked: { viewport.cancelFlick(); graph.clampScroll(viewport.contentX, 0) }
+            }
+            GlyphButton {
+                objectName: "reviewDeckTreeBottom"
+                visible: graph.compact
+                glyph: "down"
+                hint: "Scroll to the last deck"
+                enabled: viewport.contentY < viewport.contentHeight - viewport.height - 1
+                opacity: enabled ? 1 : 0.35
+                onClicked: { viewport.cancelFlick(); graph.clampScroll(viewport.contentX, viewport.contentHeight) }
+            }
             AppButton {
+                visible: !graph.compact
                 text: graph.allExpanded ? "Overview" : "Expand all"
                 hint: graph.allExpanded ? "Show roots and their immediate subdecks" : "Show every level of every deck tree"
                 onClicked: graph.toggleOverview()
             }
             AppButton {
-                visible: graph.width >= 460
+                visible: !graph.compact && graph.width >= 460
                 text: "-"
                 implicitWidth: 34
                 hint: "Zoom out"
                 onClicked: graph.changeZoom(1 / 1.2)
             }
             Label {
-                visible: graph.width >= 460
+                visible: !graph.compact && graph.width >= 460
                 text: Math.round(graph.viewScale * 100) + "%"
                 color: Theme.inkMuted
                 font.pixelSize: 11
@@ -261,20 +334,20 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
             }
             AppButton {
-                visible: graph.width >= 460
+                visible: !graph.compact && graph.width >= 460
                 text: "+"
                 implicitWidth: 34
                 hint: "Zoom in"
                 onClicked: graph.changeZoom(1.2)
             }
             AppButton {
-                visible: graph.width >= 460
+                visible: !graph.compact && graph.width >= 460
                 text: "100%"
                 hint: "Restore the default node size"
                 onClicked: graph.changeZoom(1 / graph.viewScale)
             }
             PaneToggleButton {
-                visible: !graph.detailsVisible
+                visible: !graph.compact && !graph.detailsVisible
                 collapsed: true
                 rightSide: true
                 hint: "Open details for the selected deck"
@@ -283,7 +356,7 @@ Item {
         }
         RowLayout {
             objectName: "reviewDeckKey"
-            visible: graph.decks.some(deck => Number(deck.due || 0) > 0)
+            visible: !graph.compact && graph.decks.some(deck => Number(deck.due || 0) > 0)
             Layout.fillWidth: true
             Layout.leftMargin: 24
             Layout.rightMargin: 18
@@ -315,6 +388,7 @@ Item {
         }
         Flickable {
             id: viewport
+            objectName: "reviewDeckTreeViewport"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -354,7 +428,7 @@ Item {
                     c.translate(scene.x - viewport.contentX, scene.y - viewport.contentY);
                     c.scale(graph.viewScale, graph.viewScale);
                     c.lineCap = "round";
-                    if (graph.variant === 1) {
+                    if (graph.variant === 1 && !graph.compact) {
                         c.strokeStyle = graph.lineColor;
                         c.lineWidth = 1;
                         for (const group of graph.diagram.groups) {
@@ -397,6 +471,8 @@ Item {
                     delegate: Button {
                         id: node
                         required property var modelData
+                        objectName: "reviewDeckNode_" + modelData.id
+                        property bool held: false
                         readonly property bool chosen: graph.selectedId === modelData.id
                         readonly property bool onPath: graph.ancestors.indexOf(modelData.id) >= 0
                         readonly property int childCount: graph.decks.filter(d => d.parent === modelData.id).length
@@ -407,17 +483,25 @@ Item {
                         padding: 9
                         Accessible.name: modelData.deck.name
                         Accessible.description: "Deck in " + modelData.deck.parentPath
-                        ToolTip.visible: hovered || activeFocus
+                        ToolTip.visible: !graph.compact && (hovered || activeFocus)
                         ToolTip.text: modelData.deck.name + " / " + modelData.deck.total + " cards including subdecks"
-                        onClicked: graph.scheduleSelection(modelData.id)
+                        onPressed: held = false
+                        onPressAndHold: {
+                            if (!graph.compact) return;
+                            held = true;
+                            const menuPoint = node.mapToItem(graph, node.width + 8, 0);
+                            graph.showContextMenu(node.modelData.id, menuPoint.x, menuPoint.y);
+                        }
+                        onClicked: if (!held) graph.scheduleSelection(modelData.id)
                         TapHandler {
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                             acceptedButtons: Qt.RightButton
                             onTapped: {
                                 const menuPoint = node.mapToItem(graph, node.width + 8, 0);
                                 graph.showContextMenu(node.modelData.id, menuPoint.x, menuPoint.y);
                             }
                         }
-                        onDoubleClicked: graph.startReview(node.modelData.id)
+                        onDoubleClicked: if (!graph.compact) graph.startReview(node.modelData.id)
                         Keys.onPressed: event => {
                             if (event.key === Qt.Key_Menu || event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
                                 const menuPoint = node.mapToItem(graph, node.width + 8, 0);
@@ -434,13 +518,16 @@ Item {
                             }
                             textFormat: Text.PlainText
                             color: node.chosen ? Theme.accent : Theme.ink
-                            font.pixelSize: node.modelData.root ? 20 : 18
+                            font.pixelSize: graph.compact ? (node.modelData.root ? 14 : 13) : node.modelData.root ? 20 : 18
                             font.bold: node.modelData.root || node.chosen
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                             wrapMode: Text.WordWrap
                             fontSizeMode: Text.Fit
-                            minimumPixelSize: 13
+                            minimumPixelSize: graph.compact ? 11 : 13
+                            bottomPadding: graph.compact ? 20 : 0
+                            maximumLineCount: graph.compact ? 3 : 2147483647
+                            elide: graph.compact ? Text.ElideRight : Text.ElideNone
                         }
                         background: Rectangle {
                             radius: width / 2
@@ -458,21 +545,24 @@ Item {
                             }
                         }
                         GlyphButton {
+                            objectName: "reviewDeckBranch_" + node.modelData.id
                             visible: node.childCount > 0
-                            x: parent.width - 4
-                            y: parent.height * 0.63
-                            width: 26
-                            height: 26
-                            glyphSize: 12
+                            x: graph.compact ? parent.width - 38 : parent.width - 4
+                            y: graph.compact ? parent.height - 38 : parent.height * 0.63
+                            width: graph.compact ? 38 : 26
+                            height: width
+                            z: 3
+                            glyphSize: graph.compact ? 16 : 12
+                            idleFill: graph.compact ? Theme.surfaceRaised : Theme.transparent
                             glyph: graph.isExpanded(node.modelData.deck) ? "minus" : "plus"
                             hint: (graph.isExpanded(node.modelData.deck) ? "Hide" : "Show") + " " + node.childCount + " subdecks in " + node.modelData.deck.name
                             onClicked: graph.toggleBranch(node.modelData.id)
                         }
                         Rectangle {
                             visible: Number(node.modelData.deck.due || 0) > 0
-                            x: node.width - width - 10
-                            y: 10
-                            width: 26
+                            x: graph.compact ? (node.width - width) / 2 : node.width - width - 10
+                            y: graph.compact ? -8 : 10
+                            width: graph.compact ? 22 : 26
                             height: width
                             radius: width / 2
                             color: Theme.canvas
@@ -499,7 +589,7 @@ Item {
                 }
             }
             Rectangle {
-                visible: graph.variant === 1
+                visible: graph.variant === 1 && !graph.compact
                 x: viewport.contentX
                 y: viewport.contentY
                 width: viewport.width
@@ -529,6 +619,7 @@ Item {
             }
         }
         Label {
+            visible: !graph.compact
             Layout.fillWidth: true
             Layout.margins: 18
             text: "Scroll to explore. Use + to open branches. Drag to pan. Ctrl+wheel to zoom."

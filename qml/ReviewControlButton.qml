@@ -13,7 +13,7 @@ FocusScope {
     readonly property var design: Controls.get(designIndex)
     readonly property string glyph: design.glyphs[action] || design.glyphs.defer
     readonly property string accessibleName: action === "return" ? "Center the active card in the review queue" : action === "postpone" ? "Review this card on a later date" : "Defer this card to the end of the review queue"
-    readonly property string hint: accessibleName + (action === "defer" ? " (D)" : action === "postpone" ? " (S)" : "")
+    readonly property string hint: Theme.shortcutHint(accessibleName, action === "defer" ? "D" : action === "postpone" ? "S" : "")
     readonly property bool highlighted: enabled && (hovered || demonstrateHover || down)
     readonly property bool plain: design.buttonStyle === "plain"
     readonly property bool grouped: design.buttonStyle === "capsule"

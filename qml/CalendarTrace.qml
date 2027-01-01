@@ -450,7 +450,7 @@ Item {
         spacing: 4
         AppButton {
             text: "Today"
-            hint: "Return to today without changing zoom (T when the timeline is focused)"
+            hint: Theme.shortcutHint("Return to today without changing zoom", "T when the timeline is focused")
             font.pixelSize: 11
             onClicked: trace.showToday()
         }

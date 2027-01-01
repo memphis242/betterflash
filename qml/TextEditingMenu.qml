@@ -12,7 +12,7 @@ AppMenu {
     AppMenuItem {
         text: "Undo"
         glyph: "undo"
-        hint: "Undo the last text edit (Ctrl+Z)."
+        hint: Theme.shortcutHint("Undo the last text edit", "Ctrl+Z")
         enabled: menu.editable && menu.editor.canUndo
         onTriggered: menu.editor.undo()
     }
@@ -27,21 +27,21 @@ AppMenu {
     AppMenuItem {
         text: "Cut"
         glyph: "cut"
-        hint: "Cut the selected text (Ctrl+X)."
+        hint: Theme.shortcutHint("Cut the selected text", "Ctrl+X")
         enabled: menu.editable && menu.hasSelection
         onTriggered: menu.editor.cut()
     }
     AppMenuItem {
         text: "Copy"
         glyph: "copy"
-        hint: "Copy the selected text (Ctrl+C)."
+        hint: Theme.shortcutHint("Copy the selected text", "Ctrl+C")
         enabled: menu.hasSelection
         onTriggered: menu.editor.copy()
     }
     AppMenuItem {
         text: "Paste"
         glyph: "paste"
-        hint: "Paste text at the caret, replacing any selection (Ctrl+V)."
+        hint: Theme.shortcutHint("Paste text at the caret, replacing any selection", "Ctrl+V")
         enabled: menu.editable && menu.editor.canPaste
         onTriggered: menu.editor.paste()
     }
@@ -56,7 +56,7 @@ AppMenu {
     AppMenuItem {
         text: "Select all"
         glyph: "select-all"
-        hint: "Select all text (Ctrl+A)."
+        hint: Theme.shortcutHint("Select all text", "Ctrl+A")
         enabled: menu.editor && menu.editor.length > 0
         onTriggered: menu.editor.selectAll()
     }

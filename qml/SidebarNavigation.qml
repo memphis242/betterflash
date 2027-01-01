@@ -68,7 +68,7 @@ Rectangle {
                 Layout.minimumHeight: rail.collapsed ? 52 : 88
                 padding: 0
                 ToolTip.visible: hovered || activeFocus
-                ToolTip.text: modelData.name + (rail.bindings[modelData.action] ? " (" + rail.bindings[modelData.action] + ")" : "")
+                ToolTip.text: Theme.shortcutHint(modelData.name, rail.bindings[modelData.action])
                 Accessible.name: ToolTip.text
                 Accessible.description: modelData.description
                 onClicked: rail.pageRequested(index)

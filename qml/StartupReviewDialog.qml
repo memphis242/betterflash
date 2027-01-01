@@ -100,7 +100,7 @@ Dialog {
                     focusPolicy: Qt.TabFocus
                     text: app.paused ? "Resume" : "Pause"
                     glyph: app.paused ? "play" : "pause"
-                    hint: (app.paused ? "Resume review" : "Pause review") + " (" + shortcuts.displayBindings.pause + ")"
+                    hint: Theme.shortcutHint(app.paused ? "Resume review" : "Pause review", shortcuts.displayBindings.pause)
                     enabled: dialog.inReview && !app.busy && !dialog.ui.pitStopToolOpen
                     onClicked: dialog.togglePause()
                 }
@@ -120,7 +120,7 @@ Dialog {
                 GlyphButton {
                     id: pitStopClose
                     glyph: "close"
-                    hint: "Close Review Pit Stop (q, Esc)"
+                    hint: Theme.shortcutHint("Close Review Pit Stop", "q, Esc")
                     enabled: !app.busy && !dialog.ui.pitStopToolOpen
                     onClicked: dialog.requestClose()
                 }

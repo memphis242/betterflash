@@ -388,7 +388,7 @@ Item {
                             checked: Theme.preferences.showUndoRedo
                             onToggled: Theme.preferences.showUndoRedo = checked
                             ToolTip.visible: hovered
-                            ToolTip.text: "Keep the recent-action controls visible. Their keyboard shortcuts remain available when hidden."
+                            ToolTip.text: Theme.phonePlatform ? "Keep the recent-action controls visible." : "Keep the recent-action controls visible. Their keyboard shortcuts remain available when hidden."
                         }
                         SettingsSwitch {
                             Layout.fillWidth: true

@@ -101,7 +101,7 @@ Dialog {
             }
             GlyphButton {
                 glyph: "close"
-                hint: "Close card preview (q or Esc)"
+                hint: Theme.shortcutHint("Close card preview", "q or Esc")
                 onClicked: preview.close()
             }
         }
@@ -158,10 +158,10 @@ Dialog {
     }
     footer: Flow {
         spacing: preview.compact ? 6 : 10
-        AppButton { visible: !preview.compact; text: "Close"; hint: "q or Esc"; onClicked: preview.close() }
+        AppButton { visible: !preview.compact; text: "Close"; hint: Theme.shortcutHint(text, "q or Esc"); onClicked: preview.close() }
         AppButton {
             id: editCard
-            hint: "Shift+E"
+            hint: Theme.shortcutHint(text, "Shift+E")
             objectName: "previewEditCard"
             text: "Edit card"
             enabled: !app.busy && !!preview.card.id
@@ -173,7 +173,7 @@ Dialog {
         }
         AppButton {
             id: addAnother
-            hint: "Shift+A"
+            hint: Theme.shortcutHint(text, "Shift+A")
             objectName: "previewAddAnotherCard"
             text: preview.compact ? "Add another" : "Add another card"
             primary: true

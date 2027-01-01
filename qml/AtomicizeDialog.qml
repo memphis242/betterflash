@@ -518,7 +518,7 @@ Dialog {
                 objectName: "atomicPreviewToggle"
                 text: dialog.preview ? "Edit Markdown" : "Preview"
                 enabled: !dialog.applying && !atomic.busy
-                hint: "Switch Markdown source and preview (Ctrl+Tab / Ctrl+Shift+Tab)"
+                hint: Theme.shortcutHint("Switch Markdown source and preview", "Ctrl+Tab / Ctrl+Shift+Tab")
                 onClicked: dialog.navigateDraftPreview()
             }
             Item {

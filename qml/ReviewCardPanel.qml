@@ -181,7 +181,7 @@ ColumnLayout {
                 objectName: panel.compact ? "" : "revealAnswer"
                 visible: !panel.compact && !app.answerRevealed
                 text: "Reveal answer"
-                hint: shortcuts.displayBindings.review
+                hint: Theme.shortcutHint("Reveal answer", shortcuts.displayBindings.review)
                 primary: false
                 Layout.fillWidth: true
                 Layout.preferredHeight: panel.compact ? 68 : 188
@@ -357,13 +357,13 @@ ColumnLayout {
                     Layout.preferredHeight: panel.compact ? 46 : 68
                     padding: 5
                     enabled: !app.paused && !app.busy && !panel.gradingBlocked
-                    hint: modelData.label + " recall (" + shortcuts.displayBindings[modelData.action] + ")"
+                    hint: Theme.shortcutHint(modelData.label + " recall", shortcuts.displayBindings[modelData.action])
                     contentItem: Column {
                         spacing: 2
                         Label {
                             textFormat: Text.PlainText
                             width: parent.width
-                            visible: !panel.compact
+                            visible: !panel.compact && !Theme.phonePlatform
                             text: shortcuts.displayBindings[modelData.action]
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight

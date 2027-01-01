@@ -15,6 +15,8 @@ Item {
     }
     required property var ui
     readonly property bool hasCard: !!app.currentCard.id
+    readonly property bool phoneDetailsOpen: deckOverview.visible && deckOverview.phone && deckOverview.paneOpen
+    function closePhoneDetails() { deckOverview.setDetailsOpen(false) }
     readonly property bool correctionDialogVisible: gradeCorrectionDialog.visible
     readonly property bool previewHasFocus: reviewQueuePreviewList.activeFocus
     readonly property bool timelineScrollHasFocus: reviewQueueScrollBar.activeFocus
@@ -184,7 +186,7 @@ Item {
                                 id: reviewPause
                                 objectName: "reviewPause"
                                 focusPolicy: Qt.TabFocus
-                                hint: (app.paused ? "Resume review" : "Pause review") + " (" + shortcuts.displayBindings.pause + ")"
+                                hint: Theme.shortcutHint(app.paused ? "Resume review" : "Pause review", shortcuts.displayBindings.pause)
                                 glyph: app.paused ? "play" : "pause"
                                 enabled: !app.busy
                                 onClicked: app.paused ? app.resumeReview() : app.pauseReview()
@@ -725,7 +727,8 @@ Item {
                     Accessible.role: Accessible.ScrollBar
                     Accessible.name: "Review timeline position"
                     ToolTip.visible: hovered
-                    ToolTip.text: "Scroll through the review deck. Arrow keys move one card; Page Up and Page Down move one view; Home and End move to the first and last card."
+                    ToolTip.text: Theme.phonePlatform ? "Scroll through the review deck."
+                        : "Scroll through the review deck. Arrow keys move one card; Page Up and Page Down move one view; Home and End move to the first and last card."
                     function moveToContent(value) {
                         centering.stop();
                         reviewQueuePreviewList.cancelFlick();
@@ -797,7 +800,7 @@ Item {
                         Layout.preferredWidth: page.ui.width < 600 ? 28 : 38
                         Layout.fillHeight: true
                         direction: -1
-                        hint: "Previous card (" + shortcuts.displayBindings.previousCard + ")"
+                        hint: Theme.shortcutHint("Previous card", shortcuts.displayBindings.previousCard)
                         enabled: reviewQueuePreviewList.logicalActiveIndex > 0 && !app.busy && !app.paused
                         onClicked: app.navigateReview(-1)
                     }
@@ -840,7 +843,7 @@ Item {
                                     id: deferUtility
                                     objectName: "deferCard"
                                     glyph: "queue-tail"
-                                    hint: "Defer this card to the end of the review queue" + (shortcuts.displayBindings.defer ? " (" + shortcuts.displayBindings.defer + ")" : "")
+                                    hint: Theme.shortcutHint("Defer this card to the end of the review queue", shortcuts.displayBindings.defer)
                                     enabled: !app.busy && page.hasCard && page.cardGrade(app.currentCard) < 0
                                     onClicked: app.deferCard()
                                 }
@@ -848,7 +851,7 @@ Item {
                                     id: postponeUtility
                                     objectName: "postponeCard"
                                     glyph: "calendar-day"
-                                    hint: "Review this card on a later date" + (shortcuts.displayBindings.postpone ? " (" + shortcuts.displayBindings.postpone + ")" : "")
+                                    hint: Theme.shortcutHint("Review this card on a later date", shortcuts.displayBindings.postpone)
                                     enabled: !app.busy && page.hasCard && page.cardGrade(app.currentCard) < 0
                                     onClicked: ui.openPostpone()
                                 }
@@ -869,11 +872,10 @@ Item {
                                 selected: voice.microphoneArmed || voice.listening
                                 enabled: !app.busy && !voice.modelTestBusy && !voice.sttTestBusy && !voice.ttsTestBusy
                                     && (!voice.customSttTests || (!voice.customSttTests.busy && !voice.customSttTests.recording))
-                                hint: voice.reviewMode === "always-on"
+                                hint: Theme.shortcutHint(voice.reviewMode === "always-on"
                                     ? (voice.microphoneArmed || voice.listening ? "Stop listening" : "Start listening")
-                                        + (shortcuts.displayBindings.microphone ? " (" + shortcuts.displayBindings.microphone + ")" : "")
-                                    : (voice.microphoneArmed || voice.listening ? "Cancel microphone" : "Speak once")
-                                        + (shortcuts.displayBindings.microphone ? " (" + shortcuts.displayBindings.microphone + ")" : "")
+                                    : (voice.microphoneArmed || voice.listening ? "Cancel microphone" : "Speak once"),
+                                    shortcuts.displayBindings.microphone)
                                 onClicked: voice.triggerMicrophone()
                             }
                         }
@@ -909,7 +911,7 @@ Item {
                         Layout.preferredWidth: page.ui.width < 600 ? 28 : 38
                         Layout.fillHeight: true
                         direction: 1
-                        hint: "Next card (" + shortcuts.displayBindings.nextCard + ")"
+                        hint: Theme.shortcutHint("Next card", shortcuts.displayBindings.nextCard)
                         enabled: reviewQueuePreviewList.logicalActiveIndex < page.reviewCards.length - 1 && !app.busy && !app.paused
                         onClicked: app.navigateReview(1)
                     }

@@ -8,7 +8,7 @@ GridLayout {
     required property bool keyboardContext
     function bindingHint(action) {
         const binding = shortcuts.displayBindings[action]
-        return binding ? " (" + binding + ")" : ""
+        return Theme.shortcutHint("", binding)
     }
     Instantiator {
         model: ["correctness", "completeness"]

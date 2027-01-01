@@ -6,6 +6,7 @@ MenuItem {
     property string glyph: ""
     property bool danger: false
     property string hint: ""
+    property bool tapOnly: Qt.platform.os === "android" || Qt.platform.os === "ios"
     readonly property color actionInk: !enabled ? Theme.inkMuted : danger ? Theme.error : Theme.ink
     readonly property real checkSpace: checkable && indicator ? indicator.width + spacing : 0
     readonly property real submenuSpace: subMenu && arrow ? arrow.width + spacing : 0
@@ -18,11 +19,11 @@ MenuItem {
     topPadding: 8
     bottomPadding: 8
     spacing: 12
-    hoverEnabled: true
+    hoverEnabled: !tapOnly
     font.family: Theme.uiFont
     font.pixelSize: 15
     palette.windowText: enabled ? (danger ? Theme.error : Theme.ink) : Theme.inkMuted
-    ToolTip.visible: hovered && hint.length > 0
+    ToolTip.visible: !tapOnly && hovered && hint.length > 0
     ToolTip.text: hint
     TextMetrics { id: labelMetrics; text: item.text; font: item.font }
     contentItem: Item {
@@ -63,10 +64,34 @@ MenuItem {
             }
         }
     }
+    MouseArea {
+        anchors.fill: parent
+        enabled: item.tapOnly
+        acceptedButtons: Qt.LeftButton
+        preventStealing: false
+        property point pressPosition: Qt.point(0, 0)
+        property bool tapCandidate: false
+        onPressed: mouse => {
+            pressPosition = Qt.point(mouse.x, mouse.y)
+            tapCandidate = true
+        }
+        onPositionChanged: mouse => {
+            if (pressed && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y)
+                    >= Qt.styleHints.startDragDistance)
+                tapCandidate = false
+        }
+        onPressAndHold: tapCandidate = false
+        onCanceled: tapCandidate = false
+        onClicked: mouse => {
+            if (tapCandidate && !mouse.wasHeld)
+                item.click()
+        }
+    }
     background: Rectangle {
         radius: 8
-        color: item.enabled && (item.hovered || item.highlighted) ? Theme.accentSoft : Theme.transparent
-        border.width: item.activeFocus ? 1 : 0
+        color: item.enabled && !item.tapOnly && (item.hovered || item.highlighted) ? Theme.accentSoft : Theme.transparent
+        border.width: item.activeFocus && (!item.tapOnly || item.focusReason === Qt.TabFocusReason
+                                          || item.focusReason === Qt.BacktabFocusReason) ? 1 : 0
         border.color: Theme.accent
     }
 }

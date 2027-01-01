@@ -99,9 +99,19 @@ permissions, audio routes and output still need device verification.
 At widths up to 600 logical pixels, pinned bottom tabs replace the desktop
 navigation rail. Library shows either decks or cards at full width, with a Cards button and a Decks
 return action. Phone pane changes retain the desktop split-pane preferences.
+Review opens on the deck tree. Tap a deck for its details, hold it for actions,
+or tap its plus or minus to change the visible branches. The R marks decks
+with due cards, including subdecks. The arrows jump to the top or bottom.
+Use Back to return from deck details to the tree. Manage root decks in Library.
+
+Tap Defer to move the current card to the end of the queue without grading it.
+Tap Postpone to choose a later date. Hold either control for half a second to
+see its hint without taking the action. Phone hints omit keyboard shortcuts.
+
 Swipe a deck or card row to scroll. Tap a card to open its details directly.
 The Library preview pane is reserved for wider desktop windows. Hold a row to
-open its actions. Swipe over either side of a card to scroll its details. In the
+open its actions. Tap a menu item to choose it. Dragging or holding an item
+leaves the menu action inactive. Swipe over either side of a card to scroll its details. In the
 card editor, swipe to scroll or hold a word to select it without opening the keyboard.
 Tap the text to type, or use the keyboard button in the floating selection menu.
 Tap the closed eye to turn selected front text into a cloze.
@@ -133,7 +143,7 @@ Debug builds install as BetterFlash Preview (`org.betterflash.app.preview`),
 with separate storage, credentials and identity. Use disposable server accounts
 and data there. The daily-use package is `org.betterflash.app`. Both builds
 disable development reset actions. For each new release, increase
-`BETTERFLASH_ANDROID_VERSION_CODE` (default 8) and build with `--release`.
+`BETTERFLASH_ANDROID_VERSION_CODE` (default 9) and build with `--release`.
 
 ### Release signing
 

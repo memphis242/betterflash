@@ -10,6 +10,9 @@ Rectangle {
     required property var deck
     property int variant: 0
     property bool busy: false
+    property bool showActions: false
+    readonly property alias actionsButton: deckActions
+    signal actionsRequested()
     property string actionText: "Start review"
     property bool actionEnabled: true
     property bool reviewOrderAvailable: false
@@ -190,6 +193,15 @@ Rectangle {
                     font.weight: Font.DemiBold
                     wrapMode: Text.Wrap
                 }
+            }
+            GlyphButton {
+                id: deckActions
+                objectName: "reviewDetailActions"
+                visible: pane.showActions
+                enabled: !pane.busy && !!pane.deckId
+                glyph: "more"
+                hint: "Deck actions"
+                onClicked: pane.actionsRequested()
             }
             PaneToggleButton {
                 Layout.preferredWidth: 48
@@ -702,7 +714,7 @@ Rectangle {
                                         text: "Save description"
                                         enabled: !pane.busy
                                         primary: true
-                                        hint: "Save description changes (Ctrl+Enter)"
+                                        hint: Theme.shortcutHint("Save description changes", "Ctrl+Enter")
                                         onClicked: pane.saveDescription()
                                     }
                                     RowLayout {

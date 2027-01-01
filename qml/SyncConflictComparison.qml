@@ -384,7 +384,8 @@ Item {
                             Keys.onLeftPressed: comparisonSettings.columnWidth = Math.max(240, comparisonSettings.columnWidth - 20)
                             Keys.onRightPressed: comparisonSettings.columnWidth = Math.min(800, comparisonSettings.columnWidth + 20)
                             ToolTip.visible: widthHover.hovered
-                            ToolTip.text: "Drag or use arrow keys to resize comparison columns"
+                            ToolTip.text: Theme.phonePlatform ? "Drag to resize comparison columns"
+                                                        : "Drag or use arrow keys to resize comparison columns"
                         }
                     }
                 }
