@@ -5,6 +5,16 @@ project. Keep comments focused on current behavior, never on historical
 implementation details. Never use an em dash, emoji, automatic agent
 co-author attribution, or a remote session label in project text or commits.
 
+## Server access
+
+- Never SSH into any of the user's servers, ever. This applies to all agents,
+  including subagents, for every purpose, including read-only checks, debugging,
+  file transfers, deployments, maintenance and recovery.
+- Never use a tunnel, remote shell, automated SSH wrapper, SCP, SFTP or another
+  indirect method to bypass this rule. Give the user the commands to run on
+  their server themselves and wait for them to share the results. A request to
+  deploy or fix a server does not authorize direct access.
+
 ## Architecture and data
 
 - Use C++23, const-correct interfaces, checked external input, and assertions
