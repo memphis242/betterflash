@@ -169,6 +169,8 @@ class LocalOnlyTest final : public QObject {
 private slots:
     void schemaTenMigrationLeavesRecordsUnmarkedAndIntact();
     void togglesPersistAndSyncInTheSameOperation();
+    void syncResetPreservesDeletedCardPrivacy();
+    void failedResetRetainsPendingChanges();
     void failedOutboxWriteLeavesTheMarkUnchanged();
     void undoAndRedoFollowTheMarkAcrossDevices();
     void newCardArgumentOnlyMarksNewCards();
@@ -486,6 +488,58 @@ void LocalOnlyTest::checkpointRestoreKeepsTheMarkOfADeletedCard()
     QVERIFY(restoreCheckpoint(app,deckId,checkpoint));
     QVERIFY(!card(app,cardId).isEmpty());
     QVERIFY2(own(card(app,cardId)),"The card was marked when it was deleted and returned unmarked.");
+}
+
+void LocalOnlyTest::failedResetRetainsPendingChanges()
+{
+    QTemporaryDir directory;
+    AppController app(directory.path());
+    QVERIFY(idle(app));
+    const QString deckId=addDeck(app);
+    const QString cardId=addCard(app,deckId,"Preserve me",true);
+    QVERIFY(!cardId.isEmpty());
+    const QVariantMap before=batch(app);
+    QVERIFY(!before.value("events").toList().isEmpty());
+    struct DatabaseAccess db(app.storagePath());
+    QVERIFY(db.run("CREATE TRIGGER fail_seed BEFORE INSERT ON sync_outbox WHEN NEW.event_type='card.upsert' "
+                   "BEGIN SELECT RAISE(ABORT,'failed seed write'); END"));
+    QSignalSpy reset(&app,&AppController::syncConnectionReset);
+    app.resetSyncConnection(model::uuid());
+    QVERIFY(idle(app));
+    QCOMPARE(reset.size(),1);
+    QVERIFY(reset.first().at(1).toString().contains("failed seed write"));
+    const QVariantMap after=batch(app);
+    QCOMPARE(after.value("events"),before.value("events"));
+    QCOMPARE(after.value("changeOrigins"),before.value("changeOrigins"));
+    QVERIFY(!after.contains("seedEmptyCollection"));
+    QVERIFY(effective(card(app,cardId)));
+}
+
+void LocalOnlyTest::syncResetPreservesDeletedCardPrivacy()
+{
+    QTemporaryDir directory;
+    AppController app(directory.path());
+    QVERIFY(idle(app));
+    const QString deckId=addDeck(app),cardId=addCard(app,deckId);
+    QVERIFY(!deckId.isEmpty()); QVERIFY(!cardId.isEmpty());
+    const QString checkpoint=createCheckpoint(app,deckId);
+    QVERIFY(!checkpoint.isEmpty());
+    app.setCardLocalOnly(cardId,true); QVERIFY(idle(app));
+    app.deleteCard(cardId); QVERIFY(idle(app));
+    QVERIFY(card(app,cardId).isEmpty());
+
+    const QString requestId=model::uuid();
+    QSignalSpy reset(&app,&AppController::syncConnectionReset);
+    app.resetSyncConnection(requestId);
+    if (reset.isEmpty()) QVERIFY(reset.wait(10000));
+    QCOMPARE(reset.size(),1);
+    QCOMPARE(reset.first().at(0).toString(),requestId);
+    QVERIFY2(reset.first().at(1).toString().isEmpty(),qPrintable(reset.first().at(1).toString()));
+    QVERIFY(idle(app));
+    QVERIFY(restoreCheckpoint(app,deckId,checkpoint));
+    QVERIFY(!card(app,cardId).isEmpty());
+    QVERIFY2(own(card(app,cardId)),"The restored card lost its local-only protection during sync reset.");
+    QVERIFY(effective(card(app,cardId)));
 }
 
 void LocalOnlyTest::portableFormatEightRoundTripsAndSevenImports()

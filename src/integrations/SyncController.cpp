@@ -50,6 +50,8 @@ QString recovery(const int status, const QByteArray &body, const QString &fallba
         return QStringLiteral("Server storage is full. Free space on the server and retry. Keep your local collection.");
     if (code == QStringLiteral("STORAGE_QUOTA"))
         return QStringLiteral("The account reached its storage limit. Ask the administrator to raise the database or attachment limit, then retry.");
+    if (code == QStringLiteral("DESTINATION_NOT_EMPTY"))
+        return QStringLiteral("The destination received other changes. Choose an empty account for this collection.");
     if (code == QStringLiteral("COLLECTION_MISMATCH"))
         return QStringLiteral("This account has a different collection. Restore the original account or server backup before syncing.");
     switch (status) {
@@ -190,6 +192,7 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
     : QObject(parent), m_app(app), m_mediaDirectory(mediaDirectory) {
     Q_ASSERT(m_app);
     m_endpoint = m_settings.value(QStringLiteral("sync/endpoint")).toString();
+    m_requireManualSync = m_settings.value(preferenceKey(QStringLiteral("resetNeedsManual")), false).toBool();
     m_lastSync = m_settings.value(lastSyncKey(m_endpoint)).toString();
     m_alwaysManual = m_settings.value(preferenceKey(QStringLiteral("alwaysManual")),
         !m_settings.value(QStringLiteral("sync/automatic"),true).toBool()).toBool();
@@ -247,6 +250,77 @@ SyncController::SyncController(AppController *app, const QString &mediaDirectory
         scheduleConflictCheck(1);
     });
     connect(m_app, &AppController::syncResponseApplied, this, &SyncController::finishApply);
+    connect(m_app, &AppController::syncConnectionReset, this, [this](const QString &requestId, const QString &error) {
+        if (!m_resetting || requestId != m_resetRequestId) return;
+        Q_ASSERT(m_busy);
+        if (!error.isEmpty()) {
+            m_settings.setValue(QStringLiteral("sync/endpoint"), m_resetEndpoint);
+            m_settings.sync();
+            const bool restored = m_settings.status() == QSettings::NoError;
+            m_endpoint = restored ? m_resetEndpoint : QString();
+            m_status.clear();
+            m_error = error + (restored
+                ? QStringLiteral(" The previous server address was restored. Automatic sync remains paused until a manual sync succeeds.")
+                : QStringLiteral(" The previous server address could not be restored in settings. Check settings storage, then re-enter it."));
+            m_syncOutcome = QStringLiteral("error");
+            m_errorDetail.clear();
+            m_resetEndpoint.clear();
+            m_resetRequestId.clear();
+            emit configurationChanged();
+            m_resetting = false;
+            m_busy = false;
+            emit changed();
+            return;
+        }
+        QString credentialWarning;
+        const QString storageState = m_credentials->storageState();
+        if (storageState == QStringLiteral("environment")) {
+            credentialWarning = QStringLiteral("SYNC_TOKEN_ENVIRONMENT: The old sync token is supplied by the environment. Remove BETTERFLASH_SYNC_TOKEN and BETTERFLASH_SYNC_ENDPOINT from the environment before restarting if it should no longer be used.");
+        } else if (storageState != QStringLiteral("missing") && storageState != QStringLiteral("removed")) {
+            m_credentials->clear();
+            const bool finished = m_credentials->finishPending();
+            if (!finished || m_credentials->storageState() != QStringLiteral("removed"))
+                credentialWarning = QStringLiteral("SYNC_TOKEN_REMOVE: The connection was reset, but the old token may remain in secure storage. Reopen the old server address and use Clear token, or remove the credential from the system keyring. %1").arg(m_credentials->status().left(320));
+        }
+        for (const QString &name : {QStringLiteral("automaticReady"), QStringLiteral("conflictPaused"),
+                                    QStringLiteral("localResolutionPending"), QStringLiteral("collectionId"),
+                                    QStringLiteral("openConflicts")}) {
+            m_settings.remove(scopedSyncKey(m_app->storagePath() + QLatin1Char('\n') + m_resetEndpoint, name));
+        }
+        m_settings.remove(lastSyncKey(m_resetEndpoint));
+        m_settings.sync();
+        if (m_settings.status() != QSettings::NoError) {
+            if (!credentialWarning.isEmpty()) credentialWarning += QLatin1Char(' ');
+            credentialWarning += QStringLiteral("SYNC_SETTINGS_WRITE: The connection was reset, but old sync settings could not be removed. Check settings storage permissions.");
+        }
+        m_resetEndpoint.clear();
+        m_resetRequestId.clear();
+        m_lastSync.clear();
+        m_outageInProgress = false;
+        updateOutageClock(false);
+        m_outageActiveMs = 0;
+        m_outageReminder = false;
+        m_autoReady = false;
+        m_conflictPaused = false;
+        m_conflictResolvedRemotely = false;
+        m_localResolutionPending = false;
+        m_openConflictCount = 0;
+        m_automaticFailure = false;
+        m_pollCollectionId.clear();
+        m_review.clear();
+        m_workspace.clear();
+        m_workspaceError.clear();
+        m_syncOutcome = QStringLiteral("idle");
+        m_status = QStringLiteral("Sync connection reset. Save a server address and token, then synchronize manually.");
+        m_error = credentialWarning;
+        m_errorDetail.clear();
+        configureCredentials();
+        emit configurationChanged();
+        m_resetting = false;
+        m_busy = false;
+        emit changed();
+        emit connectionReset();
+    });
     connect(m_app, &AppController::syncNoticesChanged, this, &SyncController::setSyncNotices);
     setSyncNotices(m_app->syncNotices());
     scheduleConflictCheck(300000);
@@ -273,6 +347,7 @@ void SyncController::scheduleAutoSync(const int delayMs) {
         m_autoSyncTimer.start(delayMs);
 }
 void SyncController::setAutoSync(const bool enabled) {
+    if (m_resetting) return;
     if (m_alwaysManual == !enabled) return;
     m_alwaysManual = !enabled;
     m_settings.setValue(preferenceKey(QStringLiteral("alwaysManual")), !enabled);
@@ -464,6 +539,10 @@ void SyncController::reportAccountChangeBlocked(const QString &error) {
     m_reportingAccountChange = false;
 }
 bool SyncController::rejectAccountChangeDuringApply() {
+    if (m_resetting) {
+        reportAccountChangeBlocked(QStringLiteral("SYNC_RESETTING: Wait for the sync connection reset to finish."));
+        return true;
+    }
     if (!m_busy || m_phase != Phase::Applying) return false;
     const QString error = QStringLiteral("SYNC_FINALIZING: Wait for saved sync changes to finish applying before changing the endpoint or credentials.");
     reportAccountChangeBlocked(error);
@@ -640,6 +719,7 @@ void SyncController::fail(const QString &code, const QString &message, const QSt
     emit changed();
 }
 void SyncController::cancel() {
+    if (m_resetting) return;
     if (m_busy && m_phase == Phase::Applying) {
         if (m_cancelRequested) return;
         m_cancelRequested = true;
@@ -657,6 +737,54 @@ void SyncController::cancel() {
         m_syncOutcome = m_conflictPaused ? QStringLiteral("conflicts") : QStringLiteral("idle");
         emit changed();
     }
+}
+void SyncController::resetConnection() {
+    if (m_resetting) return;
+    if (m_busy) {
+        reportAccountChangeBlocked(QStringLiteral("SYNC_BUSY: Wait for the current sync operation to finish before resetting the connection."));
+        return;
+    }
+    if (m_app->reviewing() || m_app->startupReviewActive()) {
+        reportAccountChangeBlocked(QStringLiteral("SYNC_RESET_REVIEW: Finish the current review before resetting sync."));
+        return;
+    }
+    m_resetting = true;
+    m_busy = true;
+    m_autoSyncTimer.stop();
+    m_conflictCheckTimer.stop();
+    m_successTimer.stop();
+    m_pollLookupRequestId.clear();
+    if (m_pollReply) {
+        m_pollReply->disconnect(this);
+        m_pollReply->abort();
+        m_pollReply->deleteLater();
+        m_pollReply = nullptr;
+    }
+    m_resetEndpoint = m_endpoint;
+    m_settings.setValue(preferenceKey(QStringLiteral("resetNeedsManual")), true);
+    m_settings.setValue(QStringLiteral("sync/endpoint"), QString());
+    m_settings.sync();
+    m_requireManualSync = true;
+    if (m_settings.status() != QSettings::NoError) {
+        m_error = QStringLiteral("SYNC_SETTINGS_WRITE: Could not disconnect the sync server in application settings. Check settings storage permissions and retry.");
+        m_syncOutcome = QStringLiteral("error");
+        m_errorDetail.clear();
+        m_resetEndpoint.clear();
+        m_resetting = false;
+        m_busy = false;
+        emit configurationChanged();
+        emit changed();
+        return;
+    }
+    m_endpoint.clear();
+    m_error.clear();
+    m_errorDetail.clear();
+    m_syncOutcome = QStringLiteral("idle");
+    m_status = QStringLiteral("Resetting the sync connection.");
+    m_resetRequestId = betterflash::model::uuid();
+    emit configurationChanged();
+    emit changed();
+    m_app->resetSyncConnection(m_resetRequestId);
 }
 void SyncController::reviewRecordConflict(const QString &entity, const QString &id) {
     if (m_busy || (entity!="card"&&entity!="deck") || !betterflash::model::validUuid(id)) return;
@@ -820,8 +948,20 @@ void SyncController::identifyCollection() {
         }
         const QString bound = m_batch.value(QStringLiteral("collectionId")).toString();
         if (!bound.isEmpty() && bound != identity) {
-            fail(QStringLiteral("SYNC_COLLECTION_MISMATCH"), QStringLiteral("This device is bound to a different sync collection. Restore the original endpoint and account token, or use a separate local collection."));
+            fail(QStringLiteral("SYNC_COLLECTION_MISMATCH"), QStringLiteral("This device is bound to a different sync collection. Restore the original address and token, or choose Reset sync connection to move to a new account."));
             return;
+        }
+        if (m_batch.value("seedEmptyCollection").toBool()) {
+            const auto first = info.value("firstEventId");
+            if (!capabilities.contains("seed-empty-collection") || first.metaType().id() != QMetaType::QString) {
+                fail("SYNC_SEED_UNSUPPORTED", "Update the sync server before moving a nonempty collection. It must support checking for an empty destination.");
+                return;
+            }
+            const auto events = m_batch.value("events").toList();
+            if (events.isEmpty() || (!first.toString().isEmpty() && first.toString() != events.first().toMap().value("id").toString())) {
+                fail("SYNC_DESTINATION_NOT_EMPTY", "The selected account already contains changes. Choose an empty account to preserve independent review schedules.");
+                return;
+            }
         }
         if (m_rounds == 1)
             m_reviewClockOffsetMs = reviewClockOffset(info.value("serverTimeMs"), sent, received, elapsed);
@@ -1097,6 +1237,11 @@ void SyncController::finishApply(const QString &requestId, const bool success, c
         m_settings.setValue(stateKey(QStringLiteral("localResolutionPending")), m_localResolutionPending);
     }
     if (manual && open && *open == 0) {
+        if (m_requireManualSync) {
+            m_requireManualSync = false;
+            m_settings.setValue(preferenceKey(QStringLiteral("resetNeedsManual")), false);
+            emit configurationChanged();
+        }
         m_conflictPaused = false;
         m_conflictResolvedRemotely = false;
         m_localResolutionPending = false;

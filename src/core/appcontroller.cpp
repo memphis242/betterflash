@@ -67,6 +67,7 @@ AppController::AppController(const QString &storageDir,QObject *parent)
     });
 
     connect(m_worker,&DatabaseWorker::atomicSplitApplied,this,&AppController::atomicSplitApplied);
+    connect(m_worker,&DatabaseWorker::syncConnectionReset,this,&AppController::syncConnectionReset);
     connect(m_worker,&DatabaseWorker::syncBatchReady,this,&AppController::syncBatchReady);
     connect(m_worker,&DatabaseWorker::syncBatchFailed,this,&AppController::syncBatchFailed);
     connect(m_worker,&DatabaseWorker::syncBatchFailedForRequest,this,&AppController::syncBatchFailedForRequest);
@@ -622,6 +623,11 @@ void AppController::setSpokenAnswer(const QString &answer)
 {m_spokenAnswer=answer.left(1024*1024);emit spokenAnswerChanged();}
 void AppController::refresh() {invoke([](DatabaseWorker *worker){worker->snapshot();});}
 void AppController::acknowledgeSyncNotices(const QString &revision) {invoke([revision](DatabaseWorker *worker){worker->acknowledgeSyncNotices(revision);});}
+void AppController::resetSyncConnection(const QString &requestId)
+{
+    if (!invoke([requestId](DatabaseWorker *worker) { worker->resetSyncConnection(requestId); }))
+        emit syncConnectionReset(requestId, QStringLiteral("WORKER_UNAVAILABLE: Could not queue the sync reset. Restart BetterFlash and retry."));
+}
 void AppController::requestSyncIdentity(const QString &requestId) {invoke([=](DatabaseWorker *worker){worker->requestSyncBatch(requestId,true);});}
 void AppController::requestSyncBatch(const QString &requestId) {invoke([=](DatabaseWorker *worker){worker->requestSyncBatch(requestId);});}
 void AppController::applySyncResponse(const QVariantMap &response)

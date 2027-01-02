@@ -287,6 +287,7 @@ int main(int argc, char **argv) {
     actionHistory.watchProperties(voice.transcriptCorrector(), QStringLiteral("Change transcript correction"),
         {"enabled", "vocabulary"});
     actionHistory.watchProperties(&sync, QStringLiteral("Change sync settings"), {"endpoint"});
+    QObject::connect(&sync, &SyncController::connectionReset, &app, &AppController::historyInvalidated);
     actionHistory.watchProperties(&librarySearch, QStringLiteral("Change search settings"),
         {"semanticEnabled", "provider", "localProfile"});
     actionHistory.watchState(&librarySearch, QStringLiteral("Change embedding connection"),

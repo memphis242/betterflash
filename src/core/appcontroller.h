@@ -148,6 +148,7 @@ public:
     Q_INVOKABLE void loadCardTimeline(const QString &cardId, int offset = 0, const QString &requestId = {});
     Q_INVOKABLE void loadStudyAnalytics(const QStringList &deckIds = {}, const QString &requestId = {});
     Q_INVOKABLE void acknowledgeSyncNotices(const QString &revision);
+    void resetSyncConnection(const QString &requestId);
     void requestSyncIdentity(const QString &requestId);
     Q_INVOKABLE void requestSyncBatch(const QString &requestId = {});
     Q_INVOKABLE void applySyncResponse(const QVariantMap &response);
@@ -170,6 +171,7 @@ signals:
     void pendingGradeCorrectionChanged();
     void atomicSplitApplied(const QString &sourceId,bool success,const QStringList &newIds);
     void syncNoticesChanged(const QVariantMap &notices);
+    void syncConnectionReset(const QString &requestId, const QString &error);
     void syncBatchReady(const QVariantMap &batch);
     void syncBatchFailed(const QString &code, const QString &message);
     void syncBatchFailedForRequest(const QString &requestId,const QString &code,const QString &message);

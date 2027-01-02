@@ -251,6 +251,18 @@ public:
                 && !visible("syncAddressError"), "sync_saved_address_feedback");
             address->setProperty("text", "https://edited.invalid");
             check(!visible("syncAddressConfirmation"), "sync_edit_clears_confirmation");
+            auto *const reset = item("resetSyncConnection");
+            check(QMetaObject::invokeMethod(reset, "click") && waitUntil([this] { return visible("syncResetDialog"); }),
+                  "sync_reset_requires_confirmation");
+            click("cancelSyncReset");
+            check(!visible("syncResetDialog") && address->property("text").toString() == "https://edited.invalid",
+                  "sync_cancel_preserves_address_draft");
+            check(QMetaObject::invokeMethod(reset, "click"), "sync_reset_reopens");
+            QTest::qWait(100);
+            click("confirmSyncReset");
+            check(waitUntil([this] { return require("syncResetDialog")->property("completed").toBool(); })
+                  && address->property("text").toString().isEmpty(), "sync_reset_clears_address");
+            close("syncResetDialog");
             emit m_app.syncNoticesChanged({{"summary",QVariantMap{{"open",3},{"resolved",0},{"scheduleRepairs",0}}}});
             for (const QSize size : {QSize(1320,860),QSize(390,780)}) {
                 resize(size.width(),size.height());

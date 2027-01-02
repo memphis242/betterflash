@@ -28,6 +28,7 @@ class SyncController final : public QObject {
     Q_PROPERTY(QString reviewError READ reviewError NOTIFY changed)
     Q_PROPERTY(QString lastSync READ lastSync NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool resetting READ resetting NOTIFY changed)
     Q_PROPERTY(bool autoSync READ autoSync WRITE setAutoSync NOTIFY configurationChanged)
     Q_PROPERTY(bool alwaysManual READ alwaysManual WRITE setAlwaysManual NOTIFY configurationChanged)
     Q_PROPERTY(bool conflictPaused READ conflictPaused NOTIFY changed)
@@ -61,7 +62,8 @@ public:
     QString reviewError() const { return m_error; }
     QString lastSync() const { return m_lastSync; }
     bool busy() const { return m_busy; }
-    bool autoSync() const { return m_autoReady && !m_alwaysManual; }
+    bool resetting() const { return m_resetting; }
+    bool autoSync() const { return m_autoReady && !m_alwaysManual && !m_requireManualSync; }
     bool alwaysManual() const { return m_alwaysManual; }
     bool conflictPaused() const { return m_conflictPaused; }
     bool conflictResolvedRemotely() const { return m_conflictResolvedRemotely; }
@@ -83,7 +85,9 @@ public:
     Q_INVOKABLE void resolveConflict(const QString &choice, const QVariantMap &edits = {});
     Q_INVOKABLE void closeConflictReview();
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void resetConnection();
 signals:
+    void connectionReset();
     void workspaceCommitted(const QString &kind);
     void draftChanged();
     void configurationChanged();
@@ -135,6 +139,10 @@ private:
     QTimer m_outageTimer;
     QElapsedTimer m_outageActiveTimer;
     bool m_autoReady = false;
+    bool m_requireManualSync = false;
+    bool m_resetting = false;
+    QString m_resetRequestId;
+    QString m_resetEndpoint;
     bool m_alwaysManual = false;
     bool m_conflictPaused = false;
     bool m_conflictResolvedRemotely = false;

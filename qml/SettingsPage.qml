@@ -7,10 +7,25 @@ Item {
     id: settingsPage
     readonly property bool compact: width < 650
     required property var ui
-    readonly property bool modalDialogOpen: tokenDialog.visible || transferDialog.visible || voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
+    readonly property bool modalDialogOpen: resetSyncDialog.visible || tokenDialog.visible || transferDialog.visible || voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
         || syncKeyStatus.dialogOpen || searchSettings.dialogOpen || webSearchSettings.dialogOpen || syncNoticeDialog.visible || conflictDialog.visible || typographyComparison.visible
     ApiKeyTransferDialog { id: transferDialog }
     SyncTokenDialog { id: tokenDialog }
+    SyncResetDialog { id: resetSyncDialog }
+    Connections {
+        target: sync
+        function onConnectionReset() {
+            settingsPage.syncTokenDraft = ""
+            syncTokenField.text = Qt.binding(() => settingsPage.syncTokenDraft)
+            syncEndpointInline.text = Qt.binding(() => sync.endpoint)
+            syncEndpointInline.confirmation = ""
+            syncEndpointInline.saveError = ""
+            Qt.callLater(() => {
+                if (settingsPage.section === 4)
+                    settingsScroll.revealRange(syncEndpointInline, saveConnection)
+            })
+        }
+    }
     SyncConflictDialog { id: conflictDialog; ui: settingsPage.ui }
     TypographyComparisonDialog { id: typographyComparison; ui: settingsPage.ui }
     component SettingsButton: AppButton { font.pixelSize: 16 }
@@ -890,6 +905,15 @@ Item {
                             message: sync.error
                             details: sync.errorDetail
                             Layout.fillWidth: true
+                        }
+                        SettingsButton {
+                            objectName: "resetSyncConnection"
+                            text: "Reset sync connection"
+                            enabled: !sync.busy && !sync.resetting && !app.busy && !actionHistory.busy
+                            onClicked: {
+                                Qt.inputMethod.hide()
+                                resetSyncDialog.open()
+                            }
                         }
                         SettingsButton {
                             text: "Mark sync notices read"

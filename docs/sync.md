@@ -79,6 +79,41 @@ names match. Competing edits with the same ID use the conflict rules below.
 If a device has a pending-change error, preserve its database and backup
 before trying to repair it. Never clear a device to make the other one win.
 
+### Reset the sync connection
+
+Use **Settings > Sync > Reset sync connection** when moving the local
+collection to a different server database or account. Updating an address
+or rotating a token for the same account does not require a reset. If a
+server restore unexpectedly changed its identity, restore the original
+server database first.
+
+1. Export a backup. Finish active reviews, downloads and conflict decisions.
+   Choose a device with the complete collection. Changes still on other
+   devices or only on the old server will not be copied by this step.
+2. Confirm **Reset connection**. BetterFlash saves a private SQLite recovery
+   copy in the collection's `recovery` directory, disconnects this device,
+   clears the saved address and requests removal of its saved token.
+   Environment credentials must be removed separately. The server and
+   other devices stay unchanged. Session undo and redo are cleared.
+3. Save the new server address and device token. Choose **Synchronize now**.
+   A nonempty collection requires an empty destination account on a server
+   supporting `seed-empty-collection`. Use a separate empty local collection
+   to join a populated account. Check the uploaded cards and reviews before
+   connecting additional devices.
+
+The first upload includes the current deck hierarchy, cards, referenced
+media, schedules and review history, including downloaded records and
+unsent edits. Old deletion requests and the original server's conflict
+history are excluded. Local checkpoints remain on the device. A recovery
+copy of SQLite alone does not include the separate media files.
+
+BetterFlash blocks the reset if it cannot preserve a recovery copy, read
+the records, or finish outstanding remote work safely. If the old server
+is unavailable with pending changes or conflicts, keep the original
+collection and its media. Export and verify a portable backup in a separate
+collection before migrating the available records. Unreceived changes
+require recovering the old server.
+
 ### Reviewing conflicts
 
 Open **View conflicts** from the banner or **Settings > Sync**. The list
@@ -228,10 +263,17 @@ protocol version, and capabilities. Protocol 5 clients check this identity
 before uploading attachments or events and bind it locally in the transaction
 that applies the first successful response. Subsequent sync attempts to a
 different account or replacement server database fail before uploading. Keep
-the server identity when restoring its database. A device can join a new
-account with a separate local collection; changing credentials is not an
-account migration tool. An unbound collection's first sync trusts the account
+the server identity when restoring its database. To move local data, use
+[Reset the sync connection](#reset-the-sync-connection). Changing the
+address or token alone preserves the binding. An unbound collection's first sync trusts the account
 selected by its endpoint and token, so verify them before the initial sync.
+
+For a nonempty reset, the client checks the `seed-empty-collection`
+capability and `firstEventId` from the authenticated info response before
+uploading media. The first sync POST carries `seedEmptyCollection: true`.
+The server checks for an empty ledger under the write lock, allowing a
+retry with the same first event ID after a lost response. Older servers
+continue to support ordinary sync and joining from an empty collection.
 
 An authenticated `GET /v1/authorize` answers `200` from the token alone and
 `401` otherwise. It reads no body and takes none of the account's request

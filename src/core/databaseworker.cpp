@@ -3477,6 +3477,165 @@ void DatabaseWorker::acknowledgeSyncNotices(const QString &revision)
     emit syncNoticesChanged(notices);
     done("Sync notices marked read");
 }
+void DatabaseWorker::resetSyncConnection(const QString &requestId)
+{
+    assertThread();
+    const auto reject=[&](const QString &code, const QString &message, const QString &detail = {}) {
+        emit syncConnectionReset(requestId, code + QStringLiteral(": ") + message
+                                 + (detail.isEmpty() ? QString{} : QStringLiteral(" ") + detail));
+        fail(code, message, detail);
+    };
+    if (!m_db.isOpen()) {
+        reject("STORAGE_UNAVAILABLE", "Storage is unavailable. Check the data directory and restart.");
+        return;
+    }
+    m_sqlDetail.clear();
+    if (requestId.isEmpty() || requestId.size()>128 || requestId.contains(QChar::Null)) {
+        reject("INVALID_SYNC_REQUEST", "The reset request identifier is invalid. Restart BetterFlash and retry.");
+        return;
+    }
+    if (m_sessionActive || m_startupSession) {
+        reject("SYNC_RESET_REVIEW", "Finish the active review before changing sync servers.");
+        return;
+    }
+    QSqlQuery pending(m_db);
+    if (!pending.exec("SELECT EXISTS(SELECT 1 FROM active_conflicts), EXISTS(SELECT 1 FROM remote_pending), EXISTS(SELECT 1 FROM remote_deletion_scopes)") || !pending.next()) {
+        reject("SYNC_RESET_READ", "Could not check outstanding sync changes. Check storage and retry.", pending.lastError().text());
+        return;
+    }
+    if (pending.value(0).toBool() || pending.value(1).toBool() || pending.value(2).toBool() || m_hierarchyPageIncomplete) {
+        reject("SYNC_RESET_CONFLICT", "Resolve outstanding sync conflicts and complete the current download before changing servers.");
+        return;
+    }
+    pending.finish();
+    QSqlQuery foreignKeys(m_db);
+    if (!foreignKeys.exec("PRAGMA foreign_key_check")) {
+        reject("SYNC_RESET_READ", "Could not check collection integrity. Check storage and retry.", foreignKeys.lastError().text());
+        return;
+    }
+    if (foreignKeys.next()) {
+        reject("SYNC_RESET_INTEGRITY", "The collection has broken record references. Preserve a backup and repair the collection before changing servers.",
+               QStringLiteral("Table %1, row %2.").arg(foreignKeys.value(0).toString(), foreignKeys.value(1).toString()));
+        return;
+    }
+    if (foreignKeys.lastError().isValid()) {
+        reject("SYNC_RESET_READ", "Could not finish checking collection integrity. Check storage and retry.", foreignKeys.lastError().text());
+        return;
+    }
+    foreignKeys.finish();
+    if (!createRecoveryBackup()) {
+        reject("SYNC_RESET_BACKUP", "Could not make the recovery copy. No sync settings were changed.", m_sqlDetail);
+        return;
+    }
+
+    const qint64 oldCursor=m_cursor;
+    m_cursor=0;
+    const bool committed=mutate([&] {
+        // The new server gets the current collection as independent changes.
+        // Earlier timeline events remain available locally and do not become pending.
+        for (const QString &statement : {
+                 QStringLiteral("DELETE FROM sync_outbox"),
+                 QStringLiteral("UPDATE local_events SET echoed=1"),
+                 QStringLiteral("DELETE FROM seen_events WHERE id NOT IN (SELECT id FROM local_events)"),
+                 QStringLiteral("UPDATE seen_events SET seq=0"),
+                 QStringLiteral("INSERT OR IGNORE INTO seen_events(id,seq) SELECT id,0 FROM local_events"),
+                 QStringLiteral("DELETE FROM change_origins"),
+                 QStringLiteral("DELETE FROM entity_sequences"),
+                 QStringLiteral("DELETE FROM tombstones"),
+                 QStringLiteral("DELETE FROM active_conflicts"),
+                 QStringLiteral("DELETE FROM remote_pending"),
+                 QStringLiteral("DELETE FROM remote_deletion_scopes"),
+                 QStringLiteral("DELETE FROM metadata WHERE key IN ('sync_collection_id','sync_notices')"),
+                 QStringLiteral("DELETE FROM metadata WHERE key GLOB 'review_owner:*'"),
+                 QStringLiteral("INSERT INTO metadata(key,value) VALUES('sync_cursor','0') ON CONFLICT(key) DO UPDATE SET value='0'")}) {
+            if (!execute(statement)) return false;
+        }
+
+        QHash<QString,QList<struct model::Deck>> children;
+        QSqlQuery decks(m_db);
+        if (!decks.exec("SELECT id,name,description,created_at,parent_id,tag_vocabulary,local_only FROM decks ORDER BY id")) {m_sqlDetail=decks.lastError().text();return false;}
+        qsizetype deckCount=0;
+        while (decks.next()) {
+            const struct model::Deck value=readDeck(decks);
+            const auto parsed=model::deckFromMap(model::toMap(value));
+            if (!value.tagVocabularyError.isEmpty() || !parsed) {
+                m_sqlDetail=QStringLiteral("Deck %1 is invalid: %2").arg(value.id, !value.tagVocabularyError.isEmpty() ? value.tagVocabularyError : parsed.error());
+                return false;
+            }
+            children[value.parentId].append(value);
+            ++deckCount;
+        }
+        if (decks.lastError().isValid()) {m_sqlDetail=decks.lastError().text();return false;}
+        QList<QString> parents{QString{}};
+        qsizetype emitted=0;
+        for (qsizetype index=0; index<parents.size(); ++index) {
+            for (const struct model::Deck &value : std::as_const(children[parents.at(index)])) {
+                if (!appendLocalChange("deck.upsert", {{"deck",model::toMap(value)}})) return false;
+                parents.append(value.id);
+                ++emitted;
+            }
+        }
+        if (emitted!=deckCount) {m_sqlDetail=QStringLiteral("The deck hierarchy contains a cycle or missing parent. Repair it before changing servers.");return false;}
+
+        QSqlQuery cards(m_db);
+        if (!cards.exec("SELECT id,deck_id,kind,front,back,tags,point_count,narrations,narration_fingerprints,created_at,modified_at,local_only FROM notes ORDER BY id")) {m_sqlDetail=cards.lastError().text();return false;}
+        while (cards.next()) {
+            QString storageError;
+            const struct model::Card value=readCard(cards,&storageError);
+            QList<struct model::Variant> schedules;
+            QSqlQuery scheduleQuery(m_db);
+            scheduleQuery.prepare("SELECT id,card_id,variant_key,due,review_count,stability,difficulty,graduated FROM review_variants WHERE card_id=? ORDER BY variant_key");
+            scheduleQuery.addBindValue(value.id);
+            if (!scheduleQuery.exec()) {m_sqlDetail=scheduleQuery.lastError().text();return false;}
+            while (scheduleQuery.next()) {
+                QString scheduleError;
+                const struct model::Variant schedule=readVariant(scheduleQuery,&scheduleError);
+                if (!scheduleError.isEmpty()) {m_sqlDetail=QStringLiteral("Card %1 schedule: %2").arg(value.id,scheduleError);return false;}
+                schedules.append(schedule);
+            }
+            if (scheduleQuery.lastError().isValid()) {m_sqlDetail=scheduleQuery.lastError().text();return false;}
+            const QVariantMap issue=model::cardReadIssue(value,schedules,storageError);
+            if (!value.dateMetadataError.isEmpty() || !issue.isEmpty() || !m_sqlDetail.isEmpty()) {
+                if (m_sqlDetail.isEmpty()) m_sqlDetail=QStringLiteral("Card %1 is invalid: %2").arg(value.id, !value.dateMetadataError.isEmpty() ? value.dateMetadataError : issue.value("detail").toString());
+                return false;
+            }
+            if (!validateMedia(value) || !appendLocalChange("card.upsert", {{"card",model::toMap(value)}, {"variants",variantMaps(schedules)}})) return false;
+        }
+        if (cards.lastError().isValid()) {m_sqlDetail=cards.lastError().text();return false;}
+
+        QSqlQuery reviews(m_db);
+        if (!reviews.exec("SELECT id,card_id,variant_id,deck_name,grade,recall_fraction,response_seconds,reviewed_at,due,session_id,session_deck_name,session_started_at FROM reviews ORDER BY reviewed_at,id")) {m_sqlDetail=reviews.lastError().text();return false;}
+        while (reviews.next()) {
+            QString storageError;
+            const struct model::Review value=readReview(reviews,&storageError);
+            const auto parsed=model::reviewFromMap(model::toMap(value));
+            if (!storageError.isEmpty() || !parsed) {
+                m_sqlDetail=QStringLiteral("Review %1 is invalid: %2").arg(value.id, !storageError.isEmpty() ? storageError : parsed.error());
+                return false;
+            }
+            if (!appendLocalChange("review.add", {{"review",model::toMap(value)}, {"historyOnly",true}})) return false;
+        }
+        if (reviews.lastError().isValid()) {m_sqlDetail=reviews.lastError().text();return false;}
+        return execute("DELETE FROM metadata WHERE key='seed_empty_collection'")
+            && execute("INSERT INTO metadata(key,value) SELECT 'seed_empty_collection','1' WHERE EXISTS(SELECT 1 FROM sync_outbox)");
+    });
+    if (!committed) {
+        m_cursor=oldCursor;
+        reject("SYNC_RESET_STORAGE", "Could not prepare this collection for another sync server. Existing sync settings and changes were preserved.",
+               m_sqlDetail + QStringLiteral(" Recovery copy: ") + m_lastRecoveryBackup);
+        return;
+    }
+    m_collectionId.clear();
+    m_requests.clear();
+    m_requestOrder.clear();
+    m_hierarchyPageIncomplete=false;
+    m_syncReviewConflicts.clear();
+    m_syncHistoryConflicts.clear();
+    emit syncNoticesChanged({});
+    emit syncConnectionReset(requestId, {});
+    done(QStringLiteral("Sync connection reset. Recovery copy: %1").arg(m_lastRecoveryBackup));
+}
+
 void DatabaseWorker::requestSyncBatch(const QString &requestId, const bool identityOnly)
 {
     if (!ready()) {emit syncBatchFailed("STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");emit syncBatchFailedForRequest(requestId,"STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");return;}
@@ -3550,8 +3709,17 @@ void DatabaseWorker::requestSyncBatch(const QString &requestId, const bool ident
     while (m_requestOrder.size()>64) m_requests.remove(m_requestOrder.takeFirst());
     const QVariantMap notices=syncNotices();
     if (!m_sqlDetail.isEmpty()) {reject("SYNC_STORAGE","Could not read retained sync notices. Preserve the database and inspect details.",m_sqlDetail);return;}
-    emit syncBatchReady({{"syncNotices",notices},{"deviceId",m_deviceId},{"cursor",m_cursor},{"events",events},{"changeOrigins",origins},{"hasMoreLocal",hasMoreLocal},
-                         {"requestId",requestId},{"collectionId",m_collectionId}});
+    QVariantMap batch{{"syncNotices",notices},{"deviceId",m_deviceId},{"cursor",m_cursor},{"events",events},{"changeOrigins",origins},
+                      {"hasMoreLocal",hasMoreLocal},{"requestId",requestId},{"collectionId",m_collectionId}};
+    if (m_collectionId.isEmpty()) {
+        QSqlQuery seed(m_db);
+        if (!seed.exec("SELECT EXISTS(SELECT 1 FROM metadata WHERE key='seed_empty_collection')") || !seed.next()) {
+            reject("SYNC_STORAGE", "Could not verify destination requirements. Check local storage.", seed.lastError().text());
+            return;
+        }
+        if (seed.value(0).toBool()) batch.insert("seedEmptyCollection", true);
+    }
+    emit syncBatchReady(batch);
     done("Sync changes prepared");
 }
 
@@ -3618,6 +3786,7 @@ void DatabaseWorker::applySyncResponse(const QVariantMap &response)
         if (!retryRemoteEvents(unresolvedDependencies)
             || (!responseCollectionId.isEmpty()
                 && !execute("INSERT INTO metadata(key,value) VALUES('sync_collection_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{responseCollectionId}))
+            || (!responseCollectionId.isEmpty() && !execute("DELETE FROM metadata WHERE key='seed_empty_collection'"))
             || !execute("UPDATE metadata SET value=? WHERE key='sync_cursor'",{QString::number(cursor)})) return false;
         QSqlQuery pending(m_db);
         if (!pending.exec("SELECT EXISTS(SELECT 1 FROM sync_outbox)" )||!pending.next()) {m_sqlDetail=pending.lastError().text();return false;}

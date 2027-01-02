@@ -38,7 +38,7 @@ ColumnLayout {
                 id: action
                 anchors.centerIn: parent
                 objectName: "synchronize"
-                text: root.controller.busy ? "Synchronizing" : "Synchronize now"
+                text: root.working ? "Synchronizing" : "Synchronize now"
                 enabled: !root.controller.busy && root.endpointReady && !!root.controller.endpoint && root.controller.hasToken
                 onClicked: root.controller.synchronize()
             }

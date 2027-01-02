@@ -67,6 +67,7 @@ public:
     void loadStudyAnalytics(const QStringList &deckIds = {}, const QString &requestId = {});
     void acknowledgeSyncNotices(const QString &revision);
     void requestSyncBatch(const QString &requestId, bool identityOnly=false);
+    void resetSyncConnection(const QString &requestId);
     void applySyncResponse(const QVariantMap &response);
 
 signals:
@@ -103,6 +104,7 @@ signals:
     void syncBatchFailed(const QString &code, const QString &message);
     void syncBatchFailedForRequest(const QString &requestId,const QString &code,const QString &message);
     void syncResponseApplied(const QString &requestId,bool success,bool hasMore);
+    void syncConnectionReset(const QString &requestId, const QString &error);
     void syncApplied(bool success, bool hasMore);
     void cardTimelineReady(const QString &cardId, const QVariantMap &result);
     void studyAnalyticsReady(const QStringList &deckIds, const QVariantMap &result);

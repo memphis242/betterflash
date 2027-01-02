@@ -61,6 +61,18 @@ class SyncTests(unittest.TestCase):
     def sync(self, events, cursor=0):
         return self.request("POST", "/v1/sync", {"deviceId": self.device, "cursor": cursor, "events": events})
 
+    def test_empty_collection_seed_is_atomic_and_retryable(self):
+        event = self.event()
+        body = {"deviceId": self.device, "cursor": 0, "collectionId": self.store.collection_id,
+                "events": [event], "seedEmptyCollection": True}
+        self.assertEqual(self.request("GET", "/v1/info")[1]["firstEventId"], "")
+        self.assertEqual(self.request("POST", "/v1/sync", body)[0], 200)
+        self.assertEqual(self.request("GET", "/v1/info")[1]["firstEventId"], event["id"])
+        self.assertEqual(self.request("POST", "/v1/sync", body)[0], 200)
+        status, reply = self.request("POST", "/v1/sync", dict(body, events=[self.event()]))
+        self.assertEqual((status, reply["error"]["code"]), (409, "DESTINATION_NOT_EMPTY"))
+        self.assertEqual(len(self.sync([])[1]["events"]), 1)
+
     def test_retry_acknowledges_same_uuid_without_duplicate(self):
         event = self.event()
         status, first = self.sync([event])

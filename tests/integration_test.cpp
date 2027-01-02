@@ -1916,6 +1916,153 @@ private slots:
             QCOMPARE(outboxCount(app->storagePath()), 0);
         }
     }
+    void resetSyncConnectionMovesLocalStateToDifferentServer() {
+        // Each server owns a separate, freshly initialized collection database.
+        QProcess secondServer;
+        secondServer.setProcessEnvironment(m_server.processEnvironment());
+        const QString secondDatabase = m_temporary.filePath(QStringLiteral("destination/reset-server.sqlite"));
+        const QString secondMedia = m_temporary.filePath(QStringLiteral("destination/reset-server-media"));
+        const QStringList arguments{QStringLiteral(BETTERFLASH_SOURCE_DIR "/server/main.py"),
+            QStringLiteral("--port"), QStringLiteral("0"), QStringLiteral("--database"), secondDatabase,
+            QStringLiteral("--media"), secondMedia};
+        QStringList initializeArguments = arguments;
+        initializeArguments.append(QStringLiteral("--initialize-storage"));
+        secondServer.start(QStringLiteral("python3"), initializeArguments);
+        QVERIFY(secondServer.waitForFinished(10000));
+        QVERIFY2(secondServer.exitCode() == 0, secondServer.readAllStandardError().constData());
+        secondServer.start(QStringLiteral("python3"), arguments);
+        QVERIFY(secondServer.waitForStarted(5000));
+        QVERIFY(secondServer.waitForReadyRead(5000));
+        const QString message = QString::fromUtf8(secondServer.readAllStandardOutput());
+        const auto match = QRegularExpression(QStringLiteral("http://127\\.0\\.0\\.1:[0-9]+" )).match(message);
+        QVERIFY2(match.hasMatch(), qPrintable(message));
+        const QString secondEndpoint = match.captured() + QStringLiteral("/v1/sync");
+
+        const QString sourceDir = m_temporary.filePath(QStringLiteral("reset-source"));
+        const QString deviceDir = m_temporary.filePath(QStringLiteral("reset-device"));
+        QString deckId;
+        QString downloadedCardId;
+        QString localCardId;
+        QString imageMarkdown;
+        struct DatabaseSnapshot expected;
+        {
+            AppController source(sourceDir);
+            AppController device(deviceDir);
+            QVERIFY(waitIdle(source)); QVERIFY(waitIdle(device));
+            MediaStore media(sourceDir);
+            const QString input = m_temporary.filePath(QStringLiteral("reset-input.png"));
+            QImage image(16, 16, QImage::Format_RGB32);
+            image.fill(Qt::green);
+            QVERIFY(image.save(input));
+            QSignalSpy imported(&media, &MediaStore::imageImported);
+            media.importImage(QUrl::fromLocalFile(input), QStringLiteral("diagram"));
+            QTRY_COMPARE_WITH_TIMEOUT(imported.size(), 1, 5000);
+            imageMarkdown = imported.first().first().toString();
+            source.createDeck(QStringLiteral("Reset transfer"));
+            QVERIFY(waitIdle(source));
+            deckId = source.decks().first().toMap().value(QStringLiteral("id")).toString();
+            QVERIFY(source.saveCard({}, deckId, QStringLiteral("reverse"), imageMarkdown,
+                                    QStringLiteral("Downloaded answer"), {}, 1));
+            QVERIFY(waitIdle(source));
+            downloadedCardId = source.cards().first().toMap().value(QStringLiteral("id")).toString();
+            SyncController sourceSync(&source, source.mediaPath());
+            SyncController sync(&device, device.mediaPath());
+            configureSync(sourceSync, m_endpoint); configureSync(sync, m_endpoint);
+            QVERIFY2(synchronize(sourceSync), qPrintable(sourceSync.error()));
+            QVERIFY2(synchronize(sync), qPrintable(sync.error()));
+            QCOMPARE(device.cards().size(), 1);
+            QCOMPARE(QDir(device.mediaPath()).entryList(QDir::Files).size(), 1);
+            device.startReview(deckId); QVERIFY(waitIdle(device));
+            QVERIFY(device.reviewing());
+            device.revealAnswer(); QVERIFY(waitIdle(device));
+            device.grade(3); QVERIFY(waitIdle(device));
+            device.stopReview(); QVERIFY(waitIdle(device));
+            QVERIFY2(synchronize(sync), qPrintable(sync.error()));
+            expected = readSnapshot(device.storagePath(), downloadedCardId);
+            QVERIFY(expected.valid);
+            QCOMPARE(expected.historyCount, 1);
+            QVERIFY(device.saveCard({}, deckId, QStringLiteral("basic"), QStringLiteral("Unsent local question"),
+                                    QStringLiteral("Unsent local answer"), {}, 1));
+            QVERIFY(waitIdle(device));
+            for (const QVariant &entry : device.cards()) {
+                const QString id = entry.toMap().value(QStringLiteral("id")).toString();
+                if (id != downloadedCardId) localCardId = id;
+            }
+            QVERIFY(!localCardId.isEmpty());
+            QVERIFY(outboxCount(device.storagePath()) > 0);
+
+            // Switching endpoints alone must keep the old binding and refuse writes.
+            qputenv("BETTERFLASH_SYNC_ENDPOINT", secondEndpoint.toUtf8());
+            configureSync(sync, secondEndpoint);
+            QVERIFY(!synchronize(sync));
+            QVERIFY2(sync.error().startsWith(QStringLiteral("SYNC_COLLECTION_MISMATCH")), qPrintable(sync.error()));
+            QCOMPARE(device.cards().size(), 2);
+            {
+                const QString connection = betterflash::model::uuid();
+                {
+                    QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+                    database.setDatabaseName(secondDatabase);
+                    database.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+                    QVERIFY(database.open());
+                    QSqlQuery query(database);
+                    QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*) FROM events")));
+                    QVERIFY(query.next());
+                    QCOMPARE(query.value(0).toInt(), 0);
+                    database.close();
+                }
+                QSqlDatabase::removeDatabase(connection);
+            }
+
+            QSignalSpy completed(&sync, &SyncController::connectionReset);
+            sync.resetConnection();
+            QTRY_VERIFY_WITH_TIMEOUT(!sync.resetting(), 10000);
+            QVERIFY2(completed.size() == 1, qPrintable(sync.error()));
+            QVERIFY(!sync.resetting());
+            QVERIFY(sync.endpoint().isEmpty());
+            QVERIFY(!sync.hasToken());
+            QCOMPARE(device.cards().size(), 2);
+            const struct DatabaseSnapshot detached = readSnapshot(device.storagePath(), downloadedCardId);
+            QVERIFY(detached.valid);
+            QCOMPARE(detached.forward, expected.forward);
+            QCOMPARE(detached.reverse, expected.reverse);
+            QCOMPARE(detached.historyCount, expected.historyCount);
+        }
+        // Restart before the first sync with the new server to verify durable detachment.
+        AppController restarted(deviceDir);
+        QVERIFY(waitIdle(restarted));
+        SyncController resetSync(&restarted, restarted.mediaPath());
+        QVERIFY(!resetSync.autoSync());
+        qputenv("BETTERFLASH_SYNC_ENDPOINT", m_endpoint.toUtf8());
+        configureSync(resetSync, m_endpoint);
+        QVERIFY(!resetSync.autoSync());
+        QVERIFY(!synchronize(resetSync));
+        QVERIFY2(resetSync.error().startsWith("SYNC_DESTINATION_NOT_EMPTY"), qPrintable(resetSync.error()));
+        qputenv("BETTERFLASH_SYNC_ENDPOINT", secondEndpoint.toUtf8());
+        configureSync(resetSync, secondEndpoint);
+        QVERIFY2(synchronize(resetSync), qPrintable(resetSync.error()));
+        QVERIFY2(synchronize(resetSync), qPrintable(resetSync.error()));
+
+        AppController fresh(m_temporary.filePath(QStringLiteral("reset-fresh")));
+        QVERIFY(waitIdle(fresh));
+        SyncController freshSync(&fresh, fresh.mediaPath());
+        configureSync(freshSync, secondEndpoint);
+        QVERIFY2(synchronize(freshSync), qPrintable(freshSync.error()));
+        QCOMPARE(fresh.cards().size(), 2);
+        QCOMPARE(fresh.decks().size(), 1);
+        QCOMPARE(QDir(fresh.mediaPath()).entryList(QDir::Files).size(), 1);
+        const struct DatabaseSnapshot downloaded = readSnapshot(fresh.storagePath(), downloadedCardId);
+        const struct DatabaseSnapshot local = readSnapshot(fresh.storagePath(), localCardId);
+        QVERIFY(downloaded.valid); QVERIFY(local.valid);
+        QCOMPARE(downloaded.front, imageMarkdown);
+        QCOMPARE(local.front, QStringLiteral("Unsent local question"));
+        QCOMPARE(downloaded.forward, expected.forward);
+        QCOMPARE(downloaded.reverse, expected.reverse);
+        QCOMPARE(downloaded.historyCount, expected.historyCount);
+        QCOMPARE(downloaded.reviewedAt, expected.reviewedAt);
+
+        secondServer.terminate();
+        QVERIFY(secondServer.waitForFinished(5000));
+    }
     void deviceSyncTransfersNotesImagesAndReviews() {
         AppController first(m_temporary.filePath(QStringLiteral("first")));
         AppController second(m_temporary.filePath(QStringLiteral("second")));

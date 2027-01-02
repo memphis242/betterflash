@@ -1434,6 +1434,9 @@ class Store:
             raise ProtocolError("INVALID_REQUEST", "This device identifier is reserved for the server's own events.")
         if len(events) > EVENT_LIMIT:
             raise ProtocolError("EVENT_LIMIT", "Send at most 100 events per batch.")
+        if "seedEmptyCollection" in body and (body["seedEmptyCollection"] is not True or cursor != 0
+                or not events or not collection_id or "conflictWorkspace" in body or "conflictReview" in body):
+            raise ProtocolError("INVALID_REQUEST", "A collection seed requires a first batch and a verified collection ID.")
         if "reviewTimeline" in body and type(body["reviewTimeline"]) is not bool:
             raise ProtocolError("INVALID_REQUEST", "Review timeline support must be a boolean.")
         clock_offset_ms = body.get("reviewClockOffsetMs", 0)
@@ -1540,6 +1543,11 @@ class Store:
             try:
                 phase = GraduationProjection(database, self.collection_id, validate_event, stored_instant, ProtocolError)
                 latest = database.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
+                if body.get("seedEmptyCollection") and latest:
+                    # A lost first response may cause the same batch to be retried.
+                    first = database.execute("SELECT event_id FROM events ORDER BY seq LIMIT 1").fetchone()
+                    if first[0] != events[0]["id"]:
+                        raise ProtocolError("DESTINATION_NOT_EMPTY", "Choose an empty account for the local collection.", 409)
                 initial_latest = latest
                 if cursor < 0 or cursor > latest:
                     raise ProtocolError("INVALID_CURSOR", "The cursor is outside the master ledger.")
@@ -1915,13 +1923,15 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with closing(store.connect()) as database:
                         summary = store.conflict_summary(database)
+                        first = database.execute("SELECT event_id FROM events ORDER BY seq LIMIT 1").fetchone()
                 except (OSError, sqlite3.Error) as failure:
                     diagnostics.record(40, "info_storage_failed", request_id=self._request_id, **diagnostics.cause(failure))
                     self.send_error_value(ProtocolError("STORAGE_ERROR", "Cannot read sync account status. Check server storage and logs, then retry.", 500), body=body)
                 else:
                     self.send_json(200, {"collectionId": store.collection_id, "protocolVersion": PROTOCOL_VERSION,
+                                         "firstEventId": first[0] if first else "",
                                          "serverTimeMs": time.time_ns() // 1_000_000, "conflictSummary": summary,
-                                         "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place", "active-conflicts", "conflict-workspace"]}, body=body)
+                                         "capabilities": ["independent-schedules", "hierarchy-repair", "short-interval-schedules", "numbered-cloze-markers", "conflict-recovery", "review-timeline", "resolve-in-place", "active-conflicts", "conflict-workspace", "seed-empty-collection"]}, body=body)
             return
         match = MEDIA_RE.fullmatch(path)
         if not match:

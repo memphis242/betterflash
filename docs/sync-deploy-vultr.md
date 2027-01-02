@@ -590,9 +590,11 @@ One token per device lets you revoke a lost phone on its own. Give every
 further device its own in the same way, now or later:
 `bfs-account add-device main laptop`.
 
-An account is one collection. `rehearsal` exists because a device's collection
-binds permanently to the first account it syncs with: a mistake made there
-costs nothing.
+Each account has its own collection. Use disposable local collections for
+`rehearsal` so test data stays separate from daily use. The first successful
+sync binds a local collection to its account. [Reset sync connection](sync.md#reset-the-sync-connection)
+moves existing data to an empty account, so avoid using it to switch from
+rehearsal to daily use.
 
 **Verify [BOX]:** `systemctl is-active caddy bfs-sync` prints `active` twice.
 
