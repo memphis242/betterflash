@@ -5,6 +5,7 @@ import QtQuick.Layouts
 ColumnLayout {
     id: root
     required property var controller
+    readonly property bool working: controller.busy && controller.syncOutcome === "working"
     property bool endpointReady: true
     property bool showDetails: false
     signal viewConflictsRequested()
@@ -24,10 +25,11 @@ ColumnLayout {
                 anchors.fill: action
                 anchors.margins: -4
                 radius: 7
-                color: Theme.transparent
-                border.width: root.controller.syncOutcome === "success" || root.controller.syncOutcome === "error"
+                color: root.working ? Theme.accentSoft : Theme.transparent
+                border.width: root.working || root.controller.syncOutcome === "success" || root.controller.syncOutcome === "error"
                     || root.controller.syncOutcome === "conflicts" ? 2 : 0
-                border.color: root.controller.syncOutcome === "success" ? Theme.success
+                border.color: root.working ? Theme.accent
+                    : root.controller.syncOutcome === "success" ? Theme.success
                     : root.controller.syncOutcome === "conflicts" ? Theme.warning
                     : root.controller.syncOutcome === "error" ? Theme.error : Theme.transparent
                 z: -1
@@ -42,12 +44,33 @@ ColumnLayout {
             }
         }
 
-        BusyIndicator {
-            visible: root.controller.syncOutcome === "working"
-            running: visible && !Theme.reducedMotion
-            width: 22
-            height: 22
+        Row {
+            id: progress
+            visible: root.working
+            height: action.implicitHeight + 8
+            spacing: 5
+            property int count: 1
+            Accessible.role: Accessible.Indicator
             Accessible.name: "Synchronization in progress"
+            Timer {
+                interval: 320
+                running: progress.visible && !Theme.reducedMotion
+                repeat: true
+                onRunningChanged: progress.count = 1
+                onTriggered: progress.count = progress.count % 3 + 1
+            }
+            Repeater {
+                model: 3
+                Rectangle {
+                    required property int index
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 7
+                    height: 7
+                    radius: 4
+                    color: Theme.accent
+                    opacity: Theme.reducedMotion || index < progress.count ? 1 : 0.22
+                }
+            }
         }
         Label {
             visible: root.controller.syncOutcome === "success"
