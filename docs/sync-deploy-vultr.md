@@ -586,7 +586,9 @@ bfs-account add-device main phone
 ```
 
 Each `add-device` prints a token **once**. Store the four under clear names.
-One token per device lets you revoke a lost phone on its own.
+One token per device lets you revoke a lost phone on its own. Give every
+further device its own in the same way, now or later:
+`bfs-account add-device main laptop`.
 
 An account is one collection. `rehearsal` exists because a device's collection
 binds permanently to the first account it syncs with: a mistake made there
@@ -597,7 +599,7 @@ costs nothing.
 **Verify [PC]:** this one check covers DNS, VPN, certificate, Caddy and server:
 
 ```bash
-curl https://flashcards.example.com/health      # {"ok":true}
+curl https://flashcards.example.com/health      # {"ok":true,"tag":"deploy-...","commit":"..."}
 ```
 
 `bfs-deploy` waits for the first certificate, which takes a minute
@@ -645,7 +647,8 @@ Install the desktop app and the Android app from the same commit as the server,
 or a compatible one: every device and the server must speak the same protocol
 version.
 
-**First, the rehearsal.** The desktop app stores one token per server address,
+**First, the rehearsal.** One computer and one phone are enough, and any
+computer can take the PC's part. The desktop app stores one token per server address,
 shared by all collections on the PC. Pass the rehearsal token through the
 environment instead, so it is never saved:
 
@@ -690,7 +693,9 @@ fault apart.
    **empty** collection, using the `main phone` token. For USB transfer,
    verify the CLI shows **BetterFlash** before approving. Synchronize to
    download the collection.
-4. Compare deck and card counts, then turn on "Sync automatically" on both.
+4. Connect each further device the same way as the phone: an **empty**
+   collection, and its own `main` token.
+5. Compare deck and card counts, then turn on "Sync automatically" on all.
 
 Last, retire the rehearsal tokens. The account's few files can stay:
 
@@ -758,8 +763,8 @@ git push origin deploy-<name>
 Every day at 10:30 UTC `bfs-deploy.timer` looks for a new deploy tag, and
 builds and installs its commit. To deploy right away, **[BOX]** run
 `bfs-deploy`; `bfs-deploy --check` says what it would do. **Verify:**
-`deploy-... is live`, a green `bfs-deploy` check, and `/health` answers from
-the PC.
+`deploy-... is live`, a green `bfs-deploy` check, and `/health` from the PC
+names the new tag and commit.
 
 What the box requires before it runs anything from the repository:
 
@@ -1169,7 +1174,7 @@ the layers apart:
 ```bash
 netbird status                                     # Connected, or the VPN is the fault
 dig +short flashcards.example.com                  # 100.x.y.z, or DNS is
-curl -sS https://flashcards.example.com/health     # {"ok":true}, or read the error below
+curl -sS https://flashcards.example.com/health     # {"ok":true,...}, or read the error below
 ```
 
 | `curl` or the app says | Meaning | Do |

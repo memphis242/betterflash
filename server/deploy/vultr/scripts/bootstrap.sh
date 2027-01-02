@@ -157,8 +157,11 @@ harden_host() {
     bfs_warn "abrt was installed; its services are now disabled"
   fi
   install -d /etc/systemd/journald.conf.d
-  printf '[Journal]\nSystemMaxUse=500M\n' >/etc/systemd/journald.conf.d/bfs.conf
+  # persistent: the default keeps the journal in memory, and loses it at a
+  # reboot, unless /var/log/journal exists. The flush moves what is in memory.
+  printf '[Journal]\nStorage=persistent\nSystemMaxUse=500M\n' >/etc/systemd/journald.conf.d/bfs.conf
   systemctl restart systemd-journald
+  journalctl --flush
 
   # Security updates daily, never an automatic reboot: a reboot locks the
   # volume and takes sync down until someone unlocks it. Only updates that

@@ -26,6 +26,8 @@ deploy() {
   printf '  as expected: %s\n' "$(grep -F -- "$text" "$LOG" | tail -n 1 | cut -c1-200)"
 }
 live_commit() { sed -n 's/^commit=//p' /opt/bfs/current/RELEASE; }
+# reports <tag> <commit>: /health names them as what is running
+reports() { [[ $(curl -fsS -m 5 http://127.0.0.1:8765/health) == *"\"$1\""*"\"$2\""* ]]; }
 serves() { curl -fsS -m 5 http://127.0.0.1:8765/health >/dev/null; }
 # sign <tag> <commit> <key> [seconds since the epoch]
 sign() {
@@ -112,6 +114,7 @@ deploy 1 "deploy-1 is live and answers on this box" --without-ci
 grep "using the release built from this commit" "$LOG" >/dev/null
 [[ $(live_commit) == "$first" ]]
 serves
+reports deploy-1 "$first"
 bfs-account create main >/dev/null
 bfs-account add-device main pc >/dev/null
 deploy 0 "nothing new" --without-ci
@@ -125,6 +128,7 @@ deploy 1 "deploy-2 is live and answers on this box" --without-ci
 grep "is unchanged; taking it from" "$LOG" >/dev/null
 [[ $(live_commit) == "$second" ]]
 serves
+reports deploy-2 "$second"
 
 sign deploy-2-again "$second" /root/operator.pub "$(( $(date +%s) + 2 ))"
 deploy 0 "is already live"

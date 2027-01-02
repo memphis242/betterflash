@@ -86,6 +86,25 @@ MEDIA_CACHE_ENTRIES = 16384
 Image.MAX_IMAGE_PIXELS = IMAGE_PIXELS
 
 
+def read_release(path):
+    """Return the deploy tag and commit that a release's RELEASE file names.
+
+    Each is None when unknown: a source checkout has no such file, and a
+    release built from an untagged commit names no tag.
+    """
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    fields = dict(line.split("=", 1) for line in lines if "=" in line)
+    return MappingProxyType({key: fields.get(key) or None for key in ("tag", "commit")})
+
+
+# Read once, so that it describes the running code even after the files of
+# another release are put in place.
+RELEASE = read_release(Path(__file__).resolve().parent.parent / "RELEASE")
+
+
 def filter_decoder_warnings():
     """Decide what Pillow's warnings do in this process."""
     warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
@@ -1871,7 +1890,7 @@ class Handler(BaseHTTPRequestHandler):
         if path is None:
             return
         if path == "/health":
-            self.send_json(200, {"ok": True}, body=body)
+            self.send_json(200, {"ok": True, **RELEASE}, body=body)
             return
         if path == "/v1/authorize":
             # A reverse proxy asks this before it accepts a request body, so it

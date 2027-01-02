@@ -52,7 +52,9 @@ preserve partial state for inspection. Do not mix old and new account files.
 
 Check authenticated GET /ready and /v1/info through HTTPS with a private
 curl configuration file (mode 0600, Bearer header inside the file, never on
-the command line). /health is unauthenticated liveness only. /ready checks
+the command line). /health is unauthenticated: it shows liveness, and the
+deploy tag and commit of the running release, which are null when the server
+runs from a source checkout. /ready checks
 the authenticated account identity, obtains a database write lock, rolls
 back an update and syncs a temporary media file. It can return 503 during
 contention. Check the collection ID against the expected account.

@@ -2,8 +2,8 @@
 #
 # Build a release tarball, on the workstation, or on the box when bfs-deploy
 # runs it. It contains:
-#   RELEASE        id, commit, build time, what Caddy was built from, and
-#                  which Pillow is inside
+#   RELEASE        id, commit, its newest deploy tag if it has one, build time,
+#                  what Caddy was built from, and which Pillow is inside
 #   server/        the sync server's Python files, and beside them the Pillow
 #                  they import (PIL/, pillow.libs/)
 #   caddy/caddy    Caddy with the Porkbun DNS module (xcaddy, in podman)
@@ -73,6 +73,7 @@ cd "$repo"
 command -v podman >/dev/null || die "podman is not on PATH; install it (it builds Caddy in a container)"
 python3 -m pip --version >/dev/null 2>&1 || die "python3 -m pip does not run; install python3-pip"
 commit=$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}") || die "'${1:-HEAD}' is not a commit in $repo"
+tag=$(git for-each-ref --points-at="$commit" --sort=-taggerdate --count=1 --format='%(refname:lstrip=2)' 'refs/tags/deploy-*')
 [[ -z $(git status --porcelain -- server) ]] || log "warning: server/ has uncommitted changes; they are NOT in this release"
 
 id="$(date -u +%Y%m%dT%H%MZ)-${commit:0:10}"
@@ -169,6 +170,7 @@ fi
 cat >"$stage/RELEASE" <<EOF
 id=$id
 commit=$commit
+tag=$tag
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 caddy=$CADDY_VERSION
 caddy_module=$CADDY_MODULE
