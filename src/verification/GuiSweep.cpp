@@ -234,6 +234,23 @@ public:
             call("openSyncConfig");
             check(visible("synchronize"),"manual_sync_available");
             check(!visible("syncStatusBanner"),"no_spurious_sync_alert");
+            resize(390, 820);
+            focus("syncEndpointInline");
+            const int minimumHeight = m_window->minimumHeight();
+            m_window->setMinimumHeight(320);
+            resize(390, 390);
+            check(rect("settingsScroll").contains(rect("syncEndpointInline")), "sync_address_visible_after_keyboard_resize");
+            m_window->setMinimumHeight(minimumHeight);
+            resize(390, 820);
+            auto *const address = item("syncEndpointInline");
+            address->setProperty("text", "http://invalid.example");
+            check(QMetaObject::invokeMethod(address, "saveAddress") && visible("syncAddressError")
+                && !visible("syncAddressConfirmation"), "sync_invalid_address_feedback");
+            address->setProperty("text", "https://test.invalid");
+            check(QMetaObject::invokeMethod(address, "saveAddress") && visible("syncAddressConfirmation")
+                && !visible("syncAddressError"), "sync_saved_address_feedback");
+            address->setProperty("text", "https://edited.invalid");
+            check(!visible("syncAddressConfirmation"), "sync_edit_clears_confirmation");
             emit m_app.syncNoticesChanged({{"summary",QVariantMap{{"open",3},{"resolved",0},{"scheduleRepairs",0}}}});
             for (const QSize size : {QSize(1320,860),QSize(390,780)}) {
                 resize(size.width(),size.height());

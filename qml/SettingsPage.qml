@@ -345,6 +345,26 @@ Item {
             ScrollView {
                 id: settingsScroll
                 objectName: "settingsScroll"
+                function revealSyncField() {
+                    if (!visible || settingsPage.section !== 4) return
+                    const field = syncEndpointInline.activeFocus ? syncEndpointInline
+                        : syncTokenField.activeFocus ? syncTokenField : null
+                    if (!field) return
+                    const last = field === syncEndpointInline ? saveConnection : field
+                    revealRange(field, last)
+                }
+                function revealRange(first, last) {
+                    const viewport = contentItem
+                    const top = first.mapToItem(viewport, 0, 0).y - 10
+                    const bottom = last.mapToItem(viewport, 0, last.height).y + 10
+                    const delta = Math.min(top, Math.max(0, bottom - viewport.height))
+                    if (delta !== 0) {
+                        viewport.cancelFlick()
+                        viewport.contentY = Math.max(viewport.originY, Math.min(viewport.contentY + delta,
+                            viewport.originY + viewport.contentHeight - viewport.height))
+                    }
+                }
+                onHeightChanged: Qt.callLater(revealSyncField)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
@@ -739,12 +759,33 @@ Item {
                         Label { text: "Server address"; color: Theme.inkMuted; font.pixelSize: 15 }
                         TextField {
                             id: syncEndpointInline
+                            objectName: "syncEndpointInline"
                             Layout.fillWidth: true
                             text: sync.endpoint
                             readonly property bool pending: text.trim() !== sync.endpoint
+                            property string confirmation: ""
+                            property string saveError: ""
+                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
+                            onActiveFocusChanged: if (activeFocus) Qt.callLater(settingsScroll.revealSyncField)
+                            onTextChanged: {
+                                confirmation = ""
+                                saveError = ""
+                            }
                             function saveAddress() {
-                                if (sync.saveEndpoint(text.trim()))
+                                const saved = sync.saveEndpoint(text.trim())
+                                if (saved) {
                                     text = Qt.binding(() => sync.endpoint)
+                                    saveError = ""
+                                    confirmation = sync.endpoint ? "Server address saved." : "Server address cleared."
+                                    confirmationTimer.restart()
+                                } else {
+                                    confirmation = ""
+                                    saveError = sync.error
+                                    addressError.resetNotice()
+                                }
+                                if (Qt.platform.os === "android") Qt.inputMethod.hide()
+                                Qt.callLater(() => settingsScroll.revealRange(saveConnection,
+                                    saved ? addressConfirmation : addressError))
                             }
                             onAccepted: saveAddress()
                             placeholderText: "https://your-server.example"
@@ -754,9 +795,31 @@ Item {
                             Layout.fillWidth: true
                             spacing: 10
                             SettingsButton {
+                                id: saveConnection
                                 text: "Save connection"
                                 primary: true
                                 onClicked: syncEndpointInline.saveAddress()
+                            }
+                            Timer {
+                                id: confirmationTimer
+                                interval: 5000
+                                onTriggered: syncEndpointInline.confirmation = ""
+                            }
+                            Label {
+                                id: addressConfirmation
+                                objectName: "syncAddressConfirmation"
+                                visible: !!text
+                                text: syncEndpointInline.confirmation
+                                color: Theme.checkActionOutline
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
+                            SettingsError {
+                                id: addressError
+                                objectName: "syncAddressError"
+                                message: syncEndpointInline.saveError
+                                details: message === sync.error ? sync.errorDetail : ""
+                                Layout.fillWidth: true
                             }
                             Label { text: "Access token"; color: Theme.inkMuted; font.pixelSize: 15 }
                             Label {
@@ -769,6 +832,7 @@ Item {
                             }
                             TextField {
                                 id: syncTokenField
+                                onActiveFocusChanged: if (activeFocus) Qt.callLater(settingsScroll.revealSyncField)
                                 Layout.fillWidth: true
                                 echoMode: TextInput.Password
                                 text: settingsPage.syncTokenDraft
@@ -822,7 +886,7 @@ Item {
                             Layout.fillWidth: true
                         }
                         SettingsError {
-                            visible: !!sync.error && sync.syncOutcome !== "error"
+                            visible: !!sync.error && sync.error !== syncEndpointInline.saveError && sync.syncOutcome !== "error"
                             message: sync.error
                             details: sync.errorDetail
                             Layout.fillWidth: true
