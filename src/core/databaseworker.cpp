@@ -351,6 +351,7 @@ bool DatabaseWorker::migrate()
             "CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS sync_outbox(position INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,device_id TEXT NOT NULL,event_type TEXT NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL,target_type TEXT NOT NULL,target_id TEXT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS outbox_target ON sync_outbox(target_type,target_id)",
+            "CREATE INDEX IF NOT EXISTS outbox_type_position ON sync_outbox(event_type,position)",
             "CREATE TABLE IF NOT EXISTS seen_events(id TEXT PRIMARY KEY,seq INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE IF NOT EXISTS local_events(id TEXT PRIMARY KEY,target_type TEXT NOT NULL,target_id TEXT NOT NULL,event TEXT NOT NULL,echoed INTEGER NOT NULL DEFAULT 0)",
             "CREATE INDEX IF NOT EXISTS local_events_target ON local_events(target_type,target_id)",
@@ -644,6 +645,61 @@ QVariantMap DatabaseWorker::cardPayload(const struct model::Card &record)
     if (!persisted) { if (m_sqlDetail.isEmpty()) m_sqlDetail=QStringLiteral("Card %1 could not be read after saving.").arg(record.id); return {}; }
     return {{"card",model::toMap(*persisted)},{"variants",variantMaps(cardVariants(record.id))}};
 }
+namespace {
+using ContentKey = QPair<QString,QString>;
+QHash<ContentKey,bool> historyContentTargets(const QJsonObject &payload)
+{
+    QHash<ContentKey,bool> targets;
+    for (const QJsonValue &entry:payload.value("changes").toArray()) {
+        const QJsonObject change=entry.toObject();
+        const QString entity=change.value("entity").toString();
+        if (!change.value("contextOnly").toBool() && (entity=="card" || entity=="deck"))
+            targets.insert({entity,change.value("id").toString()},change.value("after").isObject());
+    }
+    return targets;
+}
+}
+
+bool DatabaseWorker::pendingContentHead(const QString &entity, const QString &target, QString &previousId)
+{
+    assertThread();
+    assert(model::validUuid(target));
+    QSqlQuery pending(m_db);
+    pending.prepare("SELECT id,device_id,event_type,payload,position FROM sync_outbox WHERE target_type=? AND target_id=? "
+                    "UNION ALL SELECT id,device_id,event_type,payload,position FROM sync_outbox "
+                    "WHERE event_type='history.apply' ORDER BY position DESC");
+    pending.addBindValue(entity);
+    pending.addBindValue(target);
+    if (!pending.exec()) {m_sqlDetail=pending.lastError().text();return false;}
+    bool dependency=false;
+    previousId.clear();
+    while (pending.next()) {
+        const QString type=pending.value(2).toString();
+        const QString id=pending.value(0).toString();
+        const QString localId=pending.value(1).toString()==m_deviceId ? id : QString{};
+        bool live=type.endsWith(".upsert");
+        if (type=="deck.upsert" || type=="history.apply") {
+            const QJsonDocument payload=QJsonDocument::fromJson(pending.value(3).toString().toUtf8());
+            if (!payload.isObject()) {m_sqlDetail=QStringLiteral("Pending change %1 has an invalid payload.").arg(id);return false;}
+            if (type=="history.apply") {
+                const auto targets=historyContentTargets(payload.object());
+                const auto match=targets.constFind({entity,target});
+                if (match==targets.cend()) continue;
+                live=match.value();
+            } else if (payload.object().value("restoreDependency").toBool()) {
+                // Only the earliest reference following a deletion establishes a new head.
+                previousId=localId;
+                dependency=true;
+                continue;
+            }
+        }
+        if (live || !dependency) previousId=localId;
+        break;
+    }
+    if (pending.lastError().isValid()) {m_sqlDetail=pending.lastError().text();return false;}
+    return true;
+}
+
 bool DatabaseWorker::appendLocalChange(const QString &type, const QVariantMap &suppliedPayload, const LocalOnlyIntent intent)
 {
     QVariantMap payload=suppliedPayload;
@@ -725,12 +781,23 @@ bool DatabaseWorker::appendLocalChange(const QString &type, const QVariantMap &s
     if (encoded.toUtf8().size()>model::maxSyncEventBytes) {m_sqlDetail="This change exceeds the 3 MiB sync event limit. Shorten card content or split it into smaller cards.";return false;}
     const auto valid=betterflash::protocol::validateEvent(event);
     if (!valid) {m_sqlDetail=valid.error();return false;}
-    return execute("INSERT INTO sync_outbox(id,device_id,event_type,payload,created_at,target_type,target_id) VALUES(?,?,?,?,?,?,?)",{id,m_deviceId,type,json(payload),createdAt,targetType,targetId})
-        && execute("INSERT INTO seen_events(id,seq) VALUES(?,0)",{id})
-        && execute("INSERT INTO change_origins(id,base_cursor,previous_id) VALUES(?,?,"
-                   "(SELECT id FROM local_events WHERE target_type=? AND target_id=? AND echoed=0 ORDER BY rowid DESC LIMIT 1))",
-                   {id,m_cursor,targetType,targetId})
-        && execute("INSERT INTO local_events(id,target_type,target_id,event) VALUES(?,?,?,?)",{id,targetType,targetId,encoded});
+    QString contentHead;
+    ContentKey key{targetType,targetId};
+    if (type=="history.apply") {
+        const auto targets=historyContentTargets(QJsonObject::fromVariantMap(payload));
+        if (targets.size()==1) key=targets.cbegin().key();
+    }
+    const bool contentWrite=(key.first=="deck" || key.first=="card") && !payload.value("restoreDependency").toBool();
+    if (contentWrite && !pendingContentHead(key.first,key.second,contentHead)) return false;
+    if (!execute("INSERT INTO sync_outbox(id,device_id,event_type,payload,created_at,target_type,target_id) VALUES(?,?,?,?,?,?,?)",{id,m_deviceId,type,json(payload),createdAt,targetType,targetId})
+        || !execute("INSERT INTO seen_events(id,seq) VALUES(?,0)",{id})) return false;
+    if (contentWrite) {
+        if (!execute("INSERT INTO change_origins(id,base_cursor,previous_id) VALUES(?,?,?)",
+                     {id,m_cursor,contentHead.isEmpty()?QVariant{}:QVariant{contentHead}})) return false;
+    } else if (!execute("INSERT INTO change_origins(id,base_cursor,previous_id) VALUES(?,?,"
+                        "(SELECT id FROM local_events WHERE target_type=? AND target_id=? AND echoed=0 ORDER BY rowid DESC LIMIT 1))",
+                        {id,m_cursor,targetType,targetId})) return false;
+    return execute("INSERT INTO local_events(id,target_type,target_id,event) VALUES(?,?,?,?)",{id,targetType,targetId,encoded});
 }
 bool DatabaseWorker::validateMedia(const struct model::Card &record)
 {
@@ -3636,6 +3703,80 @@ void DatabaseWorker::resetSyncConnection(const QString &requestId)
     done(QStringLiteral("Sync connection reset. Recovery copy: %1").arg(m_lastRecoveryBackup));
 }
 
+bool DatabaseWorker::completePendingChangeOrigins()
+{
+    assertThread();
+    QSqlQuery marker(m_db);
+    if (!marker.exec("SELECT EXISTS(SELECT 1 FROM metadata WHERE key='pending_origin_reconstruction_v1')") || !marker.next()) {
+        m_sqlDetail=marker.lastError().text();
+        return false;
+    }
+    if (marker.value(0).toBool()) return true;
+    marker.finish();
+    return mutate([&] {
+        struct PendingHead { QString id; QString device; qint64 base=0; bool live=false; };
+        QHash<QPair<QString,QString>,struct PendingHead> heads;
+        QHash<QString,QString> ignoredDependencies;
+        QSqlQuery pending(m_db);
+        if (!pending.exec("SELECT o.id,o.device_id,o.event_type,o.target_type,o.target_id,o.payload,c.base_cursor,c.previous_id "
+                          "FROM sync_outbox o LEFT JOIN change_origins c USING(id) ORDER BY o.position")) {
+            m_sqlDetail=pending.lastError().text();return false;
+        }
+        QSqlQuery update(m_db);
+        if (!update.prepare("UPDATE change_origins SET previous_id=? WHERE id=? AND previous_id IS ?")) {
+            m_sqlDetail=update.lastError().text();return false;
+        }
+        while (pending.next()) {
+            const QString id=pending.value(0).toString(), device=pending.value(1).toString();
+            const QString type=pending.value(2).toString(), entity=pending.value(3).toString();
+            const QString target=pending.value(4).toString();
+            const bool history=type=="history.apply";
+            if (!history && ((entity!="card" && entity!="deck") || (type!=entity+".upsert" && type!=entity+".delete"))) continue;
+            bool validBase=false;
+            const qint64 base=pending.value(6).toLongLong(&validBase);
+            if (!validBase || base<0 || base>m_cursor || !model::validUuid(id)
+                || !model::validUuid(device) || (!history && !model::validUuid(target))) {
+                m_sqlDetail=QStringLiteral("Pending change %1 has invalid origin or identity data.").arg(id);return false;
+            }
+            ContentKey key{entity,target};
+            bool live=type.endsWith(".upsert");
+            if (history) {
+                const QJsonDocument payload=QJsonDocument::fromJson(pending.value(5).toString().toUtf8());
+                if (!payload.isObject()) {m_sqlDetail=QStringLiteral("Pending history change %1 has an invalid payload.").arg(id);return false;}
+                const auto targets=historyContentTargets(payload.object());
+                if (targets.size()!=1) {
+                    for (auto it=targets.cbegin();it!=targets.cend();++it)
+                        heads.insert(it.key(),{id,device,base,it.value()});
+                    continue;
+                }
+                key=targets.cbegin().key();
+                live=targets.cbegin().value();
+            }
+            const auto previous=heads.constFind(key);
+            if (type=="deck.upsert" && previous!=heads.cend() && previous->live) {
+                const QJsonDocument payload=QJsonDocument::fromJson(pending.value(5).toString().toUtf8());
+                if (!payload.isObject()) {m_sqlDetail=QStringLiteral("Pending deck change %1 has an invalid payload.").arg(id);return false;}
+                if (payload.object().value("restoreDependency").toBool()) {
+                    // Referencing an already live deck never replaces its content head.
+                    ignoredDependencies.insert(id,previous->id);
+                    continue;
+                }
+            }
+            const QVariant recorded=pending.value(7);
+            if (previous!=heads.cend() && previous->device==device && previous->base==base
+                && (recorded.isNull() || ignoredDependencies.value(recorded.toString())==previous->id)) {
+                update.bindValue(0,previous->id);
+                update.bindValue(1,id);
+                update.bindValue(2,recorded);
+                if (!update.exec()) {m_sqlDetail=update.lastError().text();return false;}
+            }
+            heads.insert(key,{id,device,base,live});
+        }
+        if (pending.lastError().isValid()) {m_sqlDetail=pending.lastError().text();return false;}
+        return execute("INSERT INTO metadata(key,value) VALUES('pending_origin_reconstruction_v1','1')");
+    });
+}
+
 void DatabaseWorker::requestSyncBatch(const QString &requestId, const bool identityOnly)
 {
     if (!ready()) {emit syncBatchFailed("STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");emit syncBatchFailedForRequest(requestId,"STORAGE_UNAVAILABLE","Storage is unavailable. Check the data directory and restart.");return;}
@@ -3645,6 +3786,10 @@ void DatabaseWorker::requestSyncBatch(const QString &requestId, const bool ident
         emit syncBatchReady({{"deviceId",m_deviceId},{"cursor",m_cursor},{"events",QVariantList{}},
                              {"requestId",requestId},{"collectionId",m_collectionId}});
         done();
+        return;
+    }
+    if (!completePendingChangeOrigins()) {
+        reject("SYNC_ORIGIN_REPAIR", "Could not prepare pending change history. Preserve the collection and check the details before retrying.", m_sqlDetail);
         return;
     }
     QVariantList events;QVariantMap origins;QSqlQuery q(m_db);qint64 bytes=512,mediaBytes=0;bool hasMoreLocal=false;

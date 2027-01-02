@@ -1282,7 +1282,11 @@ void SyncController::setSyncNotices(const QVariantMap &notices) {
     Q_ASSERT(m_conflictedRecords.size() <= 10);
     m_notice.clear();
     if (m_contentConflicts > 0) {
-        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 conflict notice(s) since you last marked them read. Review competing versions in Sync settings. Schedule repairs apply automatically.").arg(m_contentConflicts);
+        m_notice = QStringLiteral("SYNC_CONTENT_CONFLICT: %1 saved sync notice(s) since you last marked them read.").arg(m_contentConflicts);
+        if (open && *open == 0)
+            m_notice += QStringLiteral(" No open conflicts at the last sync. You can mark these notices read.");
+        else if (open && *open > 0)
+            m_notice += QStringLiteral(" %1 open conflict(s) at the last sync. Review them in Sync settings.").arg(*open);
         if (!m_conflictedRecords.isEmpty()) m_notice += QStringLiteral(" Affected records (up to 10): ") + m_conflictedRecords.join(QStringLiteral(", "));
     }
     if (m_hierarchyResolutions > 0) {

@@ -674,7 +674,13 @@ inside the database transaction, so a new notice cannot be erased by an older
 acknowledgment. Marking notices read changes only local metadata and emits no
 sync event. A matching predecessor ID and device ID distinguish consecutive
 local edits across batches. A device ID alone cannot suppress a conflict.
-Missing predecessor information can produce a conservative notice.
+Before the first upload with this client, BetterFlash checks pending edits
+in outbox order. It restores missing links between consecutive changes to
+the same record when their device and starting cursor agree. A parent deck
+reference does not replace the live deck version. Ambiguous histories can
+still produce a conservative notice. This check leaves accepted events and
+existing decisions alone. After decisions on another device, sync manually
+to refresh the open count. Saved local notices can then be marked read.
 Content edits and reviews of the same card are independent. For direct
 card and deck writes and subtree deletions, `content_conflicts` identifies
 the competing master-ledger sequences. The review interface reads only the

@@ -1,3 +1,4 @@
+#include "core/actionhistory.h"
 #include "core/appcontroller.h"
 #include "core/cardmodel.h"
 #include "core/mediabackup.h"
@@ -1308,6 +1309,62 @@ private slots:
         QVERIFY(server.requests.isEmpty());
         QCOMPARE(outboxCount(app.storagePath()),1);
     }
+    void legacyFirstUploadPreservesEditOrderAcrossRestart() {
+        const QString directory=m_temporary.filePath("legacy-first");
+        QString cardId;
+        {
+            AppController writer(directory);
+            ActionHistory actions(&writer);
+            QVERIFY(waitIdle(writer));
+            const QString deck=create(writer,"First version");
+            QVERIFY(!deck.isEmpty());
+            QVERIFY(writer.saveCard({},deck,"basic","Original","Answer",{},1));
+            QVERIFY(waitIdle(writer));
+            cardId=writer.cards().first().toMap().value("id").toString();
+            QVERIFY(writer.saveCard(cardId,deck,"basic","Temporary","Answer",{},1));
+            QVERIFY(waitIdle(writer));
+            QVERIFY(actions.canUndo());
+            actions.undo();
+            QVERIFY(waitIdle(writer));
+            const QString filler=create(writer,"Unrelated deck");
+            for (int i=0; i<100; ++i) {
+                writer.updateDeck(filler,QString::number(i));
+                QVERIFY(waitIdle(writer));
+            }
+            writer.updateDeck(deck,"Latest deck");
+            QVERIFY(waitIdle(writer));
+            QVERIFY(writer.saveCard(cardId,deck,"basic","Latest question","Answer",{},1));
+            QVERIFY(waitIdle(writer));
+            const QString connection=betterflash::model::uuid();
+            {
+                QSqlDatabase database=QSqlDatabase::addDatabase("QSQLITE",connection);
+                database.setDatabaseName(writer.storagePath());
+                QVERIFY(database.open());
+                QSqlQuery origins(database);
+                QVERIFY(origins.exec("UPDATE change_origins SET previous_id=NULL"));
+                QVERIFY(origins.numRowsAffected()>100);
+            }
+            QSqlDatabase::removeDatabase(connection);
+            const QVariantMap first=prepare(writer);
+            QVERIFY(first.value("hasMoreLocal").toBool());
+            QVERIFY(receive(writer,upload(first)));
+        }
+        AppController resumed(directory);
+        QVERIFY(waitIdle(resumed));
+        SyncController sync(&resumed,resumed.mediaPath());
+        configureSync(sync,m_endpoint);
+        QVERIFY2(synchronize(sync),qPrintable(sync.error()));
+        QCOMPARE(sync.openConflictCount(),0);
+        QCOMPARE(outboxCount(resumed.storagePath()),0);
+        AppController reader(m_temporary.filePath("legacy-reader"));
+        QVERIFY(waitIdle(reader));
+        SyncController download(&reader,reader.mediaPath());
+        configureSync(download,m_endpoint);
+        QVERIFY2(synchronize(download),qPrintable(download.error()));
+        QCOMPARE(download.openConflictCount(),0);
+        QCOMPARE(readSnapshot(reader.storagePath(),cardId).front,QStringLiteral("Latest question"));
+        QCOMPARE(deckParents(reader),deckParents(resumed));
+    }
     void offlineBacklogRetainsOriginalPositionAcrossRestart() {
         AppController desktop(m_temporary.filePath("backlog-desktop"));
         QVERIFY(waitIdle(desktop));
@@ -1413,7 +1470,8 @@ private slots:
             QVERIFY(local.valid);
             QCOMPARE(local.forward,expected);
             QCOMPARE(local.historyCount,1);
-            QCOMPARE(device->syncNotices().value("contentConflictCount").toInt(),1);
+            QCOMPARE(device->syncNotices().value("contentConflictCount").toInt(),0);
+            QCOMPARE(device->syncNotices().value("summary").toMap().value("scheduleRepairs").toInt(),1);
             QCOMPARE(outboxCount(device->storagePath()),0);
         }
     }

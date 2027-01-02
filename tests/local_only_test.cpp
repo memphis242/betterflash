@@ -171,6 +171,9 @@ private slots:
     void togglesPersistAndSyncInTheSameOperation();
     void syncResetPreservesDeletedCardPrivacy();
     void failedResetRetainsPendingChanges();
+    void legacyPendingEditsKeepTheirPredecessorsAcrossBatches();
+    void deckDependenciesKeepRealPredecessorAcrossBatches();
+    void deckDependencyAfterDeletionEstablishesHead();
     void failedOutboxWriteLeavesTheMarkUnchanged();
     void undoAndRedoFollowTheMarkAcrossDevices();
     void newCardArgumentOnlyMarksNewCards();
@@ -488,6 +491,94 @@ void LocalOnlyTest::checkpointRestoreKeepsTheMarkOfADeletedCard()
     QVERIFY(restoreCheckpoint(app,deckId,checkpoint));
     QVERIFY(!card(app,cardId).isEmpty());
     QVERIFY2(own(card(app,cardId)),"The card was marked when it was deleted and returned unmarked.");
+}
+
+void LocalOnlyTest::deckDependenciesKeepRealPredecessorAcrossBatches()
+{
+    QTemporaryDir directory;
+    AppController app(directory.path());
+    QVERIFY(idle(app));
+    const QString deckId=addDeck(app),cardId=addCard(app,deckId);
+    QVERIFY(!cardId.isEmpty());
+    QVERIFY(!addCard(app,deckId,"Second card").isEmpty());
+    for (int i=0;i<102;++i) QVERIFY(edit(app,cardId,QStringLiteral("Edit %1").arg(i)));
+    app.updateDeck(deckId,"Updated deck");QVERIFY(idle(app));
+    QStringList deckIds;
+    {
+        struct DatabaseAccess db(app.storagePath());
+        QSqlQuery query(db.db);
+        query.prepare("SELECT o.id,c.previous_id FROM sync_outbox o JOIN change_origins c USING(id) "
+                      "WHERE o.target_type='deck' AND o.target_id=? ORDER BY o.position");
+        query.addBindValue(deckId);QVERIFY(query.exec());
+        QString lastPrevious;
+        while (query.next()) {deckIds.append(query.value(0).toString());lastPrevious=query.value(1).toString();}
+        QVERIFY(deckIds.size()>=3);
+        QCOMPARE(lastPrevious,deckIds.first());
+        QVERIFY(db.run("UPDATE change_origins SET previous_id=NULL"));
+    }
+    const QVariantMap first=batch(app);
+    QCOMPARE(first.value("events").toList().size(),100);
+    FakeServer server;
+    QVERIFY(apply(app,server.exchange(first)));
+    const QVariantMap second=batch(app);
+    const QString finalId=deckIds.last();
+    QCOMPARE(second.value("changeOrigins").toMap().value(finalId).toMap().value("previousId").toString(),deckIds.first());
+}
+
+void LocalOnlyTest::deckDependencyAfterDeletionEstablishesHead()
+{
+    QTemporaryDir directory;
+    AppController app(directory.path());
+    QVERIFY(idle(app));
+    const QString deckId=addDeck(app);
+    QVERIFY(!deckId.isEmpty());
+    for (int i=0;i<4;++i) {app.updateDeck(deckId,QStringLiteral("Deck %1").arg(i));QVERIFY(idle(app));}
+    QStringList ids;
+    {
+        struct DatabaseAccess db(app.storagePath());
+        QSqlQuery query(db.db);
+        query.prepare("SELECT id FROM sync_outbox WHERE target_type='deck' AND target_id=? ORDER BY position");
+        query.addBindValue(deckId);QVERIFY(query.exec());
+        while (query.next()) ids.append(query.value(0).toString());
+        QCOMPARE(ids.size(),5);
+        QSqlQuery change(db.db);
+        change.prepare("UPDATE sync_outbox SET event_type='deck.delete',payload=json_object('id',?) WHERE id=?");
+        change.addBindValue(deckId);change.addBindValue(ids.at(1));QVERIFY(change.exec());
+        change.prepare("UPDATE sync_outbox SET payload=json_set(payload,'$.restore',json('true'),'$.restoreDependency',json('true')) WHERE id=?");
+        change.addBindValue(ids.at(2));QVERIFY(change.exec());
+        change.bindValue(0,ids.at(3));QVERIFY(change.exec());
+        QVERIFY(db.run("UPDATE change_origins SET previous_id=NULL"));
+    }
+    const QVariantMap origins=batch(app).value("changeOrigins").toMap();
+    QCOMPARE(origins.value(ids.last()).toMap().value("previousId").toString(),ids.at(2));
+}
+
+void LocalOnlyTest::legacyPendingEditsKeepTheirPredecessorsAcrossBatches()
+{
+    QTemporaryDir directory;
+    AppController app(directory.path());
+    QVERIFY(idle(app));
+    const QString deckId=addDeck(app), cardId=addCard(app,deckId);
+    QVERIFY(!cardId.isEmpty());
+    for (int i=0;i<102;++i) QVERIFY(edit(app,cardId,QStringLiteral("Edit %1").arg(i)));
+    {
+        struct DatabaseAccess db(app.storagePath());
+        QVERIFY(db.run("UPDATE change_origins SET previous_id=NULL"));
+    }
+    const QVariantMap first=batch(app);
+    QCOMPARE(first.value("events").toList().size(),100);
+    const QVariantList events=first.value("events").toList();
+    const QVariantMap previous=events.at(99).toMap();
+    QCOMPARE(previous.value("type").toString(),QStringLiteral("card.upsert"));
+    FakeServer server;
+    QVERIFY(apply(app,server.exchange(first)));
+    const QVariantMap second=batch(app);
+    const QVariantList remainder=second.value("events").toList();
+    QVERIFY(!remainder.isEmpty());
+    const QString current=remainder.first().toMap().value("id").toString();
+    QCOMPARE(second.value("changeOrigins").toMap().value(current).toMap().value("previousId").toString(),
+             previous.value("id").toString());
+    QCOMPARE(second.value("changeOrigins").toMap().value(current).toMap().value("cursor").toLongLong(),0);
 }
 
 void LocalOnlyTest::failedResetRetainsPendingChanges()

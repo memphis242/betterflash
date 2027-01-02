@@ -258,6 +258,8 @@ private:
     bool ready();
     bool execute(const QString &sql, const QVariantList &parameters = {});
     bool mutate(const std::function<bool()> &work);
+    bool completePendingChangeOrigins();
+    bool pendingContentHead(const QString &entity, const QString &target, QString &previousId);
     // Whether an outgoing record deliberately sets its local-only mark.
     enum class LocalOnlyIntent { Unchanged, Explicit };
     bool appendLocalChange(const QString &type, const QVariantMap &payload,
