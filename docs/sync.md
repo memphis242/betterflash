@@ -662,7 +662,9 @@ The server retains both change objects,
 checks for conflicts against the original ledger position and returns the
 conflict details with the affected page. The client reports a completed sync with content conflicts
 and up to ten affected record IDs so the user can inspect the result. The total
-count covers all conflicts even when the metadata list is truncated to 1,000
+count covers content incidents, including multiple edits to one record. Automatic
+schedule repairs appear separately in `conflictSummary.scheduleRepairs`. The
+content count stays complete when the metadata list is truncated to 1,000
 records per page. Notice counts and up to ten record IDs are committed with the
 download cursor and retained in local collection metadata across canceled or
 failed later pages, app restarts, and clean subsequent syncs. Settings loads

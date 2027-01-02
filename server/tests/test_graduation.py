@@ -158,6 +158,34 @@ class GraduationTests(unittest.TestCase):
         result = self.sync(self.pc, [next_grade])
         self.assertEqual(result["events"][-1]["event"]["payload"]["variant"]["reviewCount"], 1)
 
+    def test_content_notices_exclude_automatic_schedule_repairs(self):
+        initial = self.sync(self.pc)["cursor"]
+        desktop_card = self.event(self.pc, "card.upsert", {
+            "card": {**self.card, "front": "Desktop version"}, "variants": [self.variant]})
+        phone_card = self.event(self.phone, "card.upsert", {
+            "card": {**self.card, "front": "Phone version"}, "variants": [self.variant]})
+        self.sync(self.pc, [desktop_card], initial)
+        self.sync(self.phone, [phone_card], initial)
+        self.sync(self.pc, [self.review(self.pc, True, 4)], initial)
+        stale = self.review(self.phone, False, 6)
+        response = self.sync(self.phone, [stale], initial)
+        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(len(response["contentConflicts"]), 1)
+        self.assertEqual(response["contentConflicts"][0]["eventId"], phone_card["id"])
+        self.assertEqual(response["conflictSummary"], {"open": 1, "resolved": 0, "scheduleRepairs": 1})
+        self.assertEqual(self.sync(self.phone, [stale], initial), response)
+        cursor, notices, records = initial, [], []
+        with patch.object(main, "RESPONSE_LIMIT", 1):
+            while True:
+                page = self.sync(self.phone, cursor=cursor)
+                notices.append(page["contentConflictCount"])
+                records.extend(page["contentConflicts"])
+                cursor = page["cursor"]
+                if not page["hasMore"]:
+                    break
+        self.assertEqual(sum(notices), 1)
+        self.assertEqual(records, response["contentConflicts"])
+
     def test_conflicting_learning_review_gets_authoritative_daily_repair(self):
         initial = self.sync(self.pc)["cursor"]
         graduation = self.review(self.pc, True, 4)
@@ -169,7 +197,8 @@ class GraduationTests(unittest.TestCase):
         repair = events[-1]
         self.assertTrue(repair["payload"]["variant"]["graduated"])
         self.assertEqual(repair["payload"]["variant"]["reviewCount"], 6)
-        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["contentConflictCount"], 0)
+        self.assertEqual(response["contentConflicts"], [])
         self.assertEqual(response["conflictSummary"], {"open": 0, "resolved": 0, "scheduleRepairs": 1})
         self.assertEqual(self.sync(self.phone, [stale], initial)["events"], response["events"])
         with closing(self.store.connect()) as database:
@@ -185,9 +214,10 @@ class GraduationTests(unittest.TestCase):
         self.assertEqual(repair["type"], "variant.upsert")
         self.assertTrue(repair["payload"]["variant"]["graduated"])
         self.assertEqual(repair["payload"]["variant"]["reviewCount"], 6)
-        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["contentConflictCount"], 0)
+        self.assertEqual(response["contentConflicts"], [])
 
-    def test_notice_is_on_repair_page_and_retry_does_not_duplicate_it(self):
+    def test_repair_pagination_and_retry_exclude_content_notices(self):
         initial = self.sync(self.pc)["cursor"]
         self.sync(self.pc, [self.review(self.pc, True, 4)], initial)
         stale = self.review(self.phone, False, 6)
@@ -202,7 +232,7 @@ class GraduationTests(unittest.TestCase):
                 if not page["hasMore"]:
                     break
         self.assertEqual([page["event"]["type"] for page in pages], ["review.add", "review.add", "variant.upsert"])
-        self.assertEqual(notices, [0, 0, 1])
+        self.assertEqual(notices, [0, 0, 0])
         self.assertEqual(self.sync(self.phone, [stale], initial)["events"], original["events"])
 
     def test_reset_and_history_undo_may_clear_graduation(self):
@@ -235,7 +265,8 @@ class GraduationTests(unittest.TestCase):
         page = self.sync(self.phone, [stale], initial)
         expected = {**reviewed["payload"]["variant"], "due": due}
         self.assertEqual(page["events"][-1]["event"]["payload"]["variant"], expected)
-        self.assertEqual(page["contentConflictCount"], 1)
+        self.assertEqual(page["contentConflictCount"], 0)
+        self.assertEqual(page["contentConflicts"], [])
         self.assertEqual(self.sync(self.phone, [stale], initial), page)
         with closing(self.store.connect()) as database:
             database.execute("DELETE FROM projection_versions WHERE name='graduation-v2-reset-intent'")
@@ -274,7 +305,8 @@ class GraduationTests(unittest.TestCase):
         repair = response["events"][-1]["event"]
         self.assertEqual(repair["type"], "variant.upsert")
         self.assertTrue(repair["payload"]["variant"]["graduated"])
-        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["contentConflictCount"], 0)
+        self.assertEqual(response["contentConflicts"], [])
 
     def test_unreviewed_postponement_does_not_clear_concurrent_graduation(self):
         initial = self.sync(self.pc)["cursor"]
@@ -286,7 +318,8 @@ class GraduationTests(unittest.TestCase):
         self.assertEqual([row["event"]["type"] for row in response["events"]],
                          ["review.add", "variant.upsert", "variant.upsert"])
         self.assertTrue(response["events"][-1]["event"]["payload"]["variant"]["graduated"])
-        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["contentConflictCount"], 0)
+        self.assertEqual(response["contentConflicts"], [])
 
     def test_orphan_variant_before_legacy_card_creation_does_not_graduate_it(self):
         card = {**self.card, "id": str(uuid4())}
@@ -591,7 +624,8 @@ class GraduationTests(unittest.TestCase):
         self.assertEqual(first["events"][-3]["event"], graduation)
         self.assertEqual(first["events"][-2]["event"], stale)
         self.assertTrue(first["events"][-1]["event"]["payload"]["variant"]["graduated"])
-        self.assertEqual(first["contentConflictCount"], 1)
+        self.assertEqual(first["contentConflictCount"], 0)
+        self.assertEqual(first["contentConflicts"], [])
         self.store = main.Store(self.store.path, self.store.media)
         self.assertEqual(self.sync(self.pc)["events"], first["events"])
         with closing(self.store.connect()) as database:
@@ -641,7 +675,8 @@ class GraduationTests(unittest.TestCase):
         response = self.sync(self.phone, [self.event(self.phone, "variant.upsert", {"variant": old_postpone})],
                              self.sync(self.pc)["cursor"])
         self.assertEqual([row["event"]["type"] for row in response["events"]], ["variant.upsert", "variant.upsert"])
-        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["contentConflictCount"], 0)
+        self.assertEqual(response["contentConflicts"], [])
         with closing(self.store.connect()) as database:
             database.execute("DELETE FROM projection_versions WHERE name='graduation-v2-reset-intent'")
             database.commit()
@@ -667,7 +702,8 @@ class GraduationTests(unittest.TestCase):
         repaired = response["events"][-1]["event"]["payload"]["variant"]
         self.assertTrue(repaired["graduated"])
         self.assertEqual(repaired["difficulty"], .3)
-        self.assertEqual(response["contentConflictCount"], 1)
+        self.assertEqual(response["contentConflictCount"], 0)
+        self.assertEqual(response["contentConflicts"], [])
 
     def test_projection_rebuild_card_deletion_and_restore_clear_old_conflict(self):
         graduation, stale = self.review(self.pc, True, 4), self.review(self.phone, False, 6)

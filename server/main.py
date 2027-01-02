@@ -1680,11 +1680,15 @@ class Store:
                 hierarchy_count = 0
                 if outgoing:
                     conflict_count = database.execute(
-                        "SELECT COUNT(*) FROM content_conflicts WHERE seq>? AND seq<=?",
+                        "SELECT COUNT(*) FROM content_conflicts AS c WHERE c.seq>? AND c.seq<=? "
+                        "AND NOT EXISTS (SELECT 1 FROM graduation_resolutions AS g WHERE g.resolution_seq=c.seq)",
                         (cursor, next_cursor)).fetchone()[0]
                     conflicts = [dict(row) for row in database.execute(
-                        "SELECT seq,event_id AS eventId,entity,entity_id AS id,previous_seq AS previousSeq,previous_event_id AS previousEventId "
-                        "FROM content_conflicts WHERE seq>? AND seq<=? ORDER BY seq LIMIT 1000",
+                        "SELECT c.seq,c.event_id AS eventId,c.entity,c.entity_id AS id,"
+                        "c.previous_seq AS previousSeq,c.previous_event_id AS previousEventId "
+                        "FROM content_conflicts AS c WHERE c.seq>? AND c.seq<=? "
+                        "AND NOT EXISTS (SELECT 1 FROM graduation_resolutions AS g WHERE g.resolution_seq=c.seq) "
+                        "ORDER BY c.seq LIMIT 1000",
                         (cursor, next_cursor)).fetchall()]
                     hierarchy_count = database.execute(
                         "SELECT COUNT(*) FROM hierarchy_resolutions WHERE resolution_seq>? AND resolution_seq<=?",
