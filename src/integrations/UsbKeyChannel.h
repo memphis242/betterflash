@@ -12,7 +12,8 @@ class QTcpSocket;
 class UsbKeyChannel final : public QObject {
     Q_OBJECT
 public:
-    explicit UsbKeyChannel(QObject *parent = nullptr);
+    enum class Purpose { ApiKeys, SyncToken };
+    explicit UsbKeyChannel(QObject *parent = nullptr, Purpose purpose = Purpose::ApiKeys);
     ~UsbKeyChannel() override;
 
     void listen();
@@ -36,6 +37,7 @@ private:
     void watchSocket(QLocalSocket *socket);
     void watchSocket(QTcpSocket *socket);
 
+    const QByteArray m_socketName;
     State m_state = State::Idle;
     QLocalServer *m_server = nullptr;
     QIODevice *m_device = nullptr;

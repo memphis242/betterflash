@@ -36,6 +36,34 @@ conflicts, choose **Sync now** to receive the decisions. A conflict-free
 manual sync is required to resume automatic sync after the last decision.
 Marking notices read does not lift the pause.
 
+### Send a phone token over USB
+
+Use the token generated for this phone and account. Keep the PC, laptop,
+rehearsal phone and main phone tokens separate. The utility checks the token
+format. Only the sync server can verify which account it belongs to.
+
+1. Connect one phone to a trusted Linux computer, enable USB debugging and
+   authorize the computer. Run `adb devices` and check that the phone is
+   listed as `device`. The utility uses the local ADB server on port 5037.
+2. In BetterFlash Preview for rehearsal or BetterFlash for daily use, open
+   Settings > Sync, enter the server address and tap **Save connection**.
+   Leave the token field empty and tap **Receive token**. To replace a
+   saved token, first use **Clear token** deliberately.
+3. From the project root after a desktop build, run
+   `scripts/send-sync-token.sh`. Paste the generated 43-character phone
+   token at the hidden prompt and press Enter. Keep the token out of command
+   arguments and shell history. Clear any clipboard copy after use.
+4. Check the app name, server and all four code groups on both screens.
+   Cancel if anything differs. Otherwise type `SEND` and press Enter on the
+   computer, then tap **Codes match, save token** on Android.
+5. Wait for the phone to confirm secure storage. If USB disconnects, check
+   the phone's token status before retrying. Saving does not start a sync.
+   Choose **Synchronize now** when ready.
+
+The receiver closes after two minutes or when the app leaves the foreground.
+Transfer uses a dedicated encrypted USB channel. Disable USB debugging again
+when finished if you do not otherwise need it.
+
 ### First sync with independent collections
 
 Select **Always sync manually** on both devices. Before connecting them,

@@ -52,6 +52,7 @@ local paths.
 
 ## Cloud models on Android
 
+For a generated sync token, see [Send a phone token over USB](sync.md#send-a-phone-token-over-usb).
 To copy saved Linux credentials, see [Transfer saved keys over USB](api-keys.md#transfer-saved-keys-from-linux-to-android).
 
 In Settings, choose **Language model** to configure Groq, Google Gemini,

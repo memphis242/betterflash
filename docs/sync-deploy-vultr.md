@@ -662,8 +662,13 @@ unset BETTERFLASH_SYNC_TOKEN
    Synchronize now.
 3. On the phone, install the NetBird app, sign in and approve the phone as a
    peer. Install **BetterFlash Preview** (the debug build, which has its own
-   storage; see [android.md](android.md)). Enter the address and the
-   `rehearsal phone` token, then synchronize.
+   storage; see [android.md](android.md)). Save the server address and tap
+   **Receive token**. On the Linux PC, run `scripts/send-sync-token.sh` from
+   the project root and paste the `rehearsal phone` token at the hidden
+   prompt. Verify **BetterFlash Preview**, the server and all four code
+   groups. Type `SEND`, confirm on the phone, then synchronize. See
+   [USB setup and transfer](sync.md#send-a-phone-token-over-usb) for details.
+   You can also enter the token manually.
 4. Put the phone in airplane mode and review. Meanwhile edit one of the same
    cards on the PC and sync it. Reconnect the phone, sync it, then sync the PC.
 
@@ -682,7 +687,9 @@ fault apart.
 2. In your normal desktop app: Settings > Sync, enter the address, Save
    connection, enter the `main pc` token, Save token, Synchronize now.
 3. Only when that finishes, connect the phone's normal BetterFlash app, with an
-   **empty** collection, using the `main phone` token. It downloads everything.
+   **empty** collection, using the `main phone` token. For USB transfer,
+   verify the CLI shows **BetterFlash** before approving. Synchronize to
+   download the collection.
 4. Compare deck and card counts, then turn on "Sync automatically" on both.
 
 Last, retire the rehearsal tokens. The account's few files can stay:

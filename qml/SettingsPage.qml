@@ -7,9 +7,10 @@ Item {
     id: settingsPage
     readonly property bool compact: width < 650
     required property var ui
-    readonly property bool modalDialogOpen: transferDialog.visible || voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
+    readonly property bool modalDialogOpen: tokenDialog.visible || transferDialog.visible || voiceSettings.dialogOpen || aiKeyEditor.dialogOpen || aiModelPicker.dialogOpen
         || syncKeyStatus.dialogOpen || searchSettings.dialogOpen || webSearchSettings.dialogOpen || syncNoticeDialog.visible || conflictDialog.visible || typographyComparison.visible
     ApiKeyTransferDialog { id: transferDialog }
+    SyncTokenDialog { id: tokenDialog }
     SyncConflictDialog { id: conflictDialog; ui: settingsPage.ui }
     TypographyComparisonDialog { id: typographyComparison; ui: settingsPage.ui }
     component SettingsButton: AppButton { font.pixelSize: 16 }
@@ -758,6 +759,14 @@ Item {
                                 onClicked: syncEndpointInline.saveAddress()
                             }
                             Label { text: "Access token"; color: Theme.inkMuted; font.pixelSize: 15 }
+                            Label {
+                                visible: Qt.platform.os === "android"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: Theme.inkMuted
+                                text: sync.hasToken ? "Clear the saved token before receiving a replacement over USB."
+                                    : "To receive over USB, save the server address and leave the token field empty."
+                            }
                             TextField {
                                 id: syncTokenField
                                 Layout.fillWidth: true
@@ -772,6 +781,12 @@ Item {
                                 Layout.minimumWidth: 0
                                 Layout.preferredWidth: 0
                                 spacing: 10
+                                SettingsButton {
+                                    text: "Receive token"
+                                    visible: Qt.platform.os === "android"
+                                    enabled: !sync.busy && !!sync.endpoint && !syncEndpointInline.pending && !sync.hasToken && !settingsPage.syncTokenDraft.length
+                                    onClicked: tokenDialog.open()
+                                }
                                 SettingsButton {
                                     text: "Save token"
                                     enabled: !sync.busy && !!sync.endpoint && !syncEndpointInline.pending && settingsPage.syncTokenDraft.trim().length > 0

@@ -13,7 +13,6 @@
 #endif
 
 namespace {
-constexpr auto SocketName = "org.betterflash.keys.v1";
 constexpr quint32 MaximumMessage = 512U * 1024U;
 constexpr qint64 ReadChunk = 65536;
 constexpr int MaximumAdbError = 4096;
@@ -26,7 +25,9 @@ QString adbError(const QByteArray &body) {
 }
 }
 
-UsbKeyChannel::UsbKeyChannel(QObject *parent) : QObject(parent) {}
+UsbKeyChannel::UsbKeyChannel(QObject *parent, const Purpose purpose)
+    : QObject(parent), m_socketName(purpose == Purpose::SyncToken
+          ? "org.betterflash.sync-token.v1" : "org.betterflash.keys.v1") {}
 UsbKeyChannel::~UsbKeyChannel() { stop(); }
 
 void UsbKeyChannel::listen() {
@@ -36,7 +37,7 @@ void UsbKeyChannel::listen() {
     m_server->setSocketOptions(QLocalServer::AbstractNamespaceOption);
     m_server->setMaxPendingConnections(1);
     connect(m_server, &QLocalServer::newConnection, this, &UsbKeyChannel::acceptPeer);
-    if (!m_server->listen(QString::fromLatin1(SocketName))) {
+    if (!m_server->listen(QString::fromLatin1(m_socketName))) {
         fail(QStringLiteral("Cannot open the Android USB receiver (%1). Close another transfer and retry.")
                  .arg(m_server->errorString()));
         return;
@@ -158,7 +159,7 @@ void UsbKeyChannel::readAvailable() {
                 m_input.remove(0, 4);
                 if (m_state == State::SelectingDevice) {
                     m_state = State::SelectingService;
-                    sendAdbRequest(QByteArrayLiteral("localabstract:org.betterflash.keys.v1"));
+                    sendAdbRequest(QByteArrayLiteral("localabstract:") + m_socketName);
                 } else {
                     startDevice();
                     if (!guard || m_state == State::Idle) return;

@@ -486,6 +486,43 @@ void SyncController::setToken(const QString &token) {
     scheduleAutoSync(3000);
     emit changed();
 }
+QString SyncController::storeTransferredToken(const QString &expectedEndpoint, const QString &token) {
+    static const QRegularExpression transferredTokenPattern(QStringLiteral("\\A[A-Za-z0-9_-]{43}\\z"));
+    const QString expected = normalizedEndpoint(expectedEndpoint);
+    if (expected.isEmpty() || expected != m_endpoint) {
+        return QStringLiteral("SYNC_TRANSFER_ENDPOINT: The sync server changed or is invalid. Reopen Receive token for the current server and retry.");
+    }
+    if (!transferredTokenPattern.match(token).hasMatch()) {
+        return QStringLiteral("SYNC_TRANSFER_TOKEN: The received token is invalid. Request a new token from the sync server utility and try again.");
+    }
+    if (m_busy || m_pollReply || !m_pollLookupRequestId.isEmpty()) {
+        return QStringLiteral("SYNC_BUSY: Wait for the current sync or conflict check to finish, then receive the token again.");
+    }
+
+    const QString storageState = m_credentials->storageState();
+    if (storageState == QStringLiteral("environment")) {
+        return QStringLiteral("SYNC_TOKEN_ENVIRONMENT: This server uses a read-only environment token. Remove that setting and restart before receiving another token.");
+    }
+    if (m_credentials->hasKey()) {
+        return QStringLiteral("SYNC_TOKEN_EXISTS: A token is already stored for this server. Clear it in Sync settings before receiving a replacement.");
+    }
+    if (storageState == QStringLiteral("loading") || storageState == QStringLiteral("saving")
+        || storageState == QStringLiteral("removing")) {
+        return QStringLiteral("SYNC_TOKEN_STORAGE_BUSY: Secure storage is still loading or saving. Wait for it to finish, then retry.");
+    }
+    if (storageState != QStringLiteral("missing") && storageState != QStringLiteral("removed")) {
+        return QStringLiteral("SYNC_TOKEN_STORAGE_STATE: Secure storage is not ready to receive a token. Resolve the credential storage status in Sync settings, then retry.");
+    }
+    if (!m_credentials->setKeyPersistently(token)) {
+        return QStringLiteral("SYNC_TOKEN_SAVE: Secure storage did not confirm that the token was saved. %1").arg(m_credentials->status().replace(token, QStringLiteral("[redacted]")).left(320));
+    }
+
+    m_autoSyncTimer.stop();
+    m_automaticFailure = false;
+    scheduleConflictCheck(300000);
+    emit changed();
+    return {};
+}
 void SyncController::clearToken() {
     if (rejectAccountChangeDuringApply()) return;
     cancel();

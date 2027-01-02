@@ -75,6 +75,7 @@ public:
     void setEndpoint(const QString &endpoint);
     Q_INVOKABLE bool saveEndpoint(const QString &endpoint);
     Q_INVOKABLE void setToken(const QString &token);
+    QString storeTransferredToken(const QString &expectedEndpoint, const QString &token);
     Q_INVOKABLE void clearToken();
     Q_INVOKABLE void synchronize();
     Q_INVOKABLE void reviewRecordConflict(const QString &entity, const QString &id);

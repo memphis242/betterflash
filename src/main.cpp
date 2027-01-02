@@ -19,6 +19,7 @@
 #include "integrations/StudyAssistant.h"
 #include "search/SearchController.h"
 #include "integrations/SyncController.h"
+#include "integrations/SyncTokenTransfer.h"
 #include "render/MarkdownView.h"
 #include "render/CodeRendering.h"
 #include "voice/VoiceController.h"
@@ -87,6 +88,7 @@ int main(int argc, char **argv) {
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
     qmlRegisterUncreatableType<ApiKeyTransfer>("BetterFlash.Native", 1, 0, "KeyTransfer", "Use the application transfer controller");
+    qmlRegisterUncreatableType<SyncTokenTransfer>("BetterFlash.Native", 1, 0, "SyncTokenTransfer", "Use tokenTransfer");
     qmlRegisterType<PitStopDismissKeys>("BetterFlash.Native", 1, 0, "PitStopDismissKeys");
     qmlRegisterType<RemoteModelCatalog>("BetterFlash.Native", 1, 0, "RemoteModelCatalog");
     qmlRegisterSingletonType<LocalFilePaths>("BetterFlash.Native", 1, 0, "LocalFilePaths",
@@ -250,6 +252,7 @@ int main(int argc, char **argv) {
     CheckpointSummary checkpointSummary(&ai);
     StudyAssistant studyAssistant(&ai, &app);
     SyncController sync(&app, media.rootPath());
+    SyncTokenTransfer tokenTransfer(&sync);
     VoiceController voice(nullptr, &apiKeys);
     QObject::connect(&voice, &VoiceController::errorOccurred, &diagnostics, [&diagnostics](const QString &code, const QString &message) {
         const QString path = diagnostics.record(QStringLiteral("warning"), QStringLiteral("voice.error"),
@@ -338,6 +341,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("checkpointSummary"), &checkpointSummary);
     engine.rootContext()->setContextProperty(QStringLiteral("studyAssistant"), &studyAssistant);
     engine.rootContext()->setContextProperty(QStringLiteral("sync"), &sync);
+    engine.rootContext()->setContextProperty(QStringLiteral("tokenTransfer"), &tokenTransfer);
     engine.rootContext()->setContextProperty(QStringLiteral("media"), &media);
     engine.rootContext()->setContextProperty(QStringLiteral("shortcuts"), &shortcuts);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &application,
